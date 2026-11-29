@@ -205,27 +205,30 @@ impl ScheduleItem {
             && self.days[today.weekday()]
     }
 
-    /// `IsSchedulableInFuture`: the next ticked day counting today, at this time of day, if it lies strictly inside the dates. The end
-    /// date is its own midnight, so the whole end day is outside.
-    pub fn is_schedulable_in_future(&self, now: &LocalDateTime) -> Option<LocalDateTime> {
-        let mut next = *now;
-        let mut days = 0;
-        while !self.days[Date::of(&next).weekday()] {
-            next = plus_days(next, 1);
-            days += 1;
-            if days == 7 {
+    /// `GetNextStartDateTime` (VIX-4040), behind `NextStartDateTime` and `IsSchedulableInFuture`: the first start strictly after `now`,
+    /// on a ticked day within the dates, end day included, or nothing when none remains.
+    pub fn next_start(&self, now: &LocalDateTime) -> Option<LocalDateTime> {
+        let today = Date::of(now);
+        let mut date = if today < self.start_date { self.start_date } else { today };
+        if date > self.end_date {
+            return None;
+        }
+        if date.at(self.start_time) <= *now {
+            if date == self.end_date {
                 return None;
             }
+            date = date.plus_days(1);
         }
-        (self.start_date.midnight() < next && self.end_date.midnight() > next).then_some(next)
-    }
-
-    /// `NextStartDateTime`, for the status line only. KEEP: nothing once the time of day has passed the start time, though a later
-    /// day would run.
-    pub fn next_start(&self, now: &LocalDateTime) -> Option<LocalDateTime> {
-        let next = self.is_schedulable_in_future(now)?;
-        let time_of_day = TimeOfDay::of(&next).seconds() * 1000 + i64::from(next.millisecond);
-        (self.start_time.seconds() * 1000 > time_of_day).then(|| Date::of(&next).at(self.start_time))
+        for _ in 0..7 {
+            if self.days[date.weekday()] {
+                return Some(date.at(self.start_time));
+            }
+            if date == self.end_date {
+                break;
+            }
+            date = date.plus_days(1);
+        }
+        None
     }
 
     /// The `Schedule` column (F49).
@@ -525,31 +528,48 @@ mod tests {
         assert!(!item.should_start(&at(2018, 12, 27, 1, 0, 0)));
     }
 
+    /// Upstream's `ScheduleItemNextStartTests` (VIX-4040). 2026-11-30 is a Monday.
     #[test]
-    fn the_next_start_follows_the_originals_odd_rule() {
-        let item = owners_item();
-        // Before the start time on a day inside the dates.
-        assert_eq!(item.next_start(&at(2018, 12, 26, 9, 0, 0)), Some(at(2018, 12, 26, 19, 7, 0)));
-        // Past the start time: nothing, though tomorrow would run.
-        assert_eq!(item.next_start(&at(2018, 12, 26, 19, 7, 0)), None);
-        assert_eq!(item.next_start(&at(2018, 12, 26, 20, 0, 0)), None);
-        // The start date must already be past; its own midnight isn't.
-        assert_eq!(item.next_start(&at(2018, 12, 25, 0, 0, 0)), None);
-        assert_eq!(item.next_start(&at(2018, 12, 25, 0, 0, 1)), Some(at(2018, 12, 25, 19, 7, 0)));
-        assert_eq!(item.next_start(&at(2018, 12, 24, 9, 0, 0)), None);
-        // All through the end day.
-        assert_eq!(item.next_start(&at(2019, 1, 1, 9, 0, 0)), None);
-        assert_eq!(item.next_start(&at(2018, 12, 31, 9, 0, 0)), Some(at(2018, 12, 31, 19, 7, 0)));
-
-        // Only Saturdays: from Wednesday the 26th, the 29th.
-        let mut saturdays = item.clone();
-        saturdays.days = [false, false, false, false, false, false, true];
-        assert_eq!(saturdays.next_start(&at(2018, 12, 26, 9, 0, 0)), Some(at(2018, 12, 29, 19, 7, 0)));
-        assert_eq!(saturdays.is_schedulable_in_future(&at(2018, 12, 26, 20, 0, 0)), Some(at(2018, 12, 29, 20, 0, 0)));
-        assert_eq!(saturdays.next_start(&at(2018, 12, 26, 20, 0, 0)), None);
-        let mut never = item.clone();
-        never.days = [false; 7];
-        assert_eq!(never.is_schedulable_in_future(&at(2018, 12, 26, 9, 0, 0)), None);
+    fn the_next_start_is_the_first_future_start_in_the_dates() {
+        let item = |first: Date, last: Date, start: TimeOfDay| ScheduleItem { start_date: first, end_date: last, start_time: start, ..ScheduleItem::default() };
+        let only = |mut item: ScheduleItem, allowed: &[usize]| {
+            item.days = std::array::from_fn(|day| allowed.contains(&day));
+            item
+        };
+        let at_seconds = |hour, minute, second| TimeOfDay { hour, minute, second };
+        // Single day, later today.
+        let single = item(date(2026, 11, 30), date(2026, 11, 30), time(17, 30));
+        assert_eq!(single.next_start(&at(2026, 11, 30, 9, 0, 0)), Some(at(2026, 11, 30, 17, 30, 0)));
+        // Later today on the final day.
+        let final_day = item(date(2026, 11, 28), date(2026, 11, 30), time(17, 30));
+        assert_eq!(final_day.next_start(&at(2026, 11, 30, 9, 0, 0)), Some(at(2026, 11, 30, 17, 30, 0)));
+        // The first day is still ahead.
+        let future = item(date(2026, 12, 2), date(2026, 12, 4), time(9, 0));
+        assert_eq!(future.next_start(&at(2026, 11, 30, 21, 0, 0)), Some(at(2026, 12, 2, 9, 0, 0)));
+        // Today's start has passed and tomorrow is allowed.
+        let tomorrow = item(date(2026, 11, 30), date(2026, 12, 2), time(17, 0));
+        assert_eq!(tomorrow.next_start(&at(2026, 11, 30, 18, 0, 0)), Some(at(2026, 12, 1, 17, 0, 0)));
+        // The next allowed weekday.
+        let thursdays = only(item(date(2026, 11, 30), date(2026, 12, 4), time(9, 0)), &[4]);
+        assert_eq!(thursdays.next_start(&at(2026, 11, 30, 21, 0, 0)), Some(at(2026, 12, 3, 9, 0, 0)));
+        // The same weekday, seven days on.
+        let mondays = only(item(date(2026, 11, 30), date(2026, 12, 7), time(17, 0)), &[1]);
+        assert_eq!(mondays.next_start(&at(2026, 11, 30, 17, 0, 0)), Some(at(2026, 12, 7, 17, 0, 0)));
+        // Exactly the start on the last day.
+        let last = item(date(2026, 11, 30), date(2026, 11, 30), time(17, 0));
+        assert_eq!(last.next_start(&at(2026, 11, 30, 17, 0, 0)), None);
+        // No weekday ticked.
+        let never = only(item(date(2026, 11, 30), date(2026, 12, 7), time(17, 0)), &[]);
+        assert_eq!(never.next_start(&at(2026, 11, 30, 9, 0, 0)), None);
+        // The next allowed weekday is past the end date.
+        let outside = only(item(date(2026, 11, 30), date(2026, 12, 2), time(17, 0)), &[4]);
+        assert_eq!(outside.next_start(&at(2026, 11, 30, 9, 0, 0)), None);
+        // Expired.
+        let expired = item(date(2026, 11, 29), date(2026, 11, 30), time(17, 0));
+        assert_eq!(expired.next_start(&at(2026, 12, 1, 9, 0, 0)), None);
+        // Seconds count, as in playback (the stored time has no milliseconds).
+        let seconds = item(date(2026, 11, 30), date(2026, 11, 30), at_seconds(17, 30, 15));
+        assert_eq!(seconds.next_start(&at(2026, 11, 30, 9, 0, 0)), Some(at(2026, 11, 30, 17, 30, 15)));
     }
 
     #[test]

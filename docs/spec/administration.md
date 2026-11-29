@@ -381,7 +381,7 @@ The sequencer listens too: on `Closing` it closes its context; on `Open` it open
 
 **F56. Scheduler > Enabled.** *Do*: click, which toggles the check. *Does*: `_data.IsEnabled = checked`, `_executor.CheckSchedule()`, `SaveModuleConfigAsync()` (`SuperSchedulerModule.cs:128-135`). The tick is set from the stored value before the handler is attached, so loading does not fire it (`:129-130`). *Default*: false (`SuperSchedulerData.cs:13`); the owner's is false. *Persist*: the module store, at once. *Mac*: `Toggle("Enabled", isOn:)` in the `CommandMenu`, which shows a check.
 
-**Off then on does not resume the schedule** (**KEEP**). Off runs `Stop(false)`, which sets `ManuallyDisabled` and stops any running item at once, then hides the status window (`ScheduleExecutor.cs:192-196`, `:208-219`). On again sets `Enabled`, shows the window and puts every item back to `Waiting` (`:183-190`), but only the status window's start button clears `ManuallyDisabled` (`:221-225`, `App/SuperScheduler/StatusForm.cs:185-189`). Until it is pressed no item is processed (`ScheduleExecutor.cs:199`) and the status reads `All Show Disabled` (`ScheduleExecutor.cs:127-130`). The flag is not saved, so a restart clears it. Rust's scheduler service keeps the same flag, separately from `IsEnabled`.
+**Off then on resumes the schedule** (VIX-4040). Off runs `StopScheduledShows(false)`, which stops any running item at once without setting `ManuallyDisabled`, then hides the status window. On again clears `ManuallyDisabled`, sets `Enabled`, shows the window, puts every item back to `Waiting` and processes the schedule in the same check, refreshing the status (`ScheduleExecutor.cs` `CheckScheduleInUIThread`). Only the status window's Stop buttons set `ManuallyDisabled`; Start, or Enabled off and on, clears it. The flag is not saved, so a restart clears it. Rust's scheduler service keeps the same flag, separately from `IsEnabled`.
 
 **F57. Scheduler Status window.** *Does*: visible exactly while the schedule is enabled (`ScheduleExecutor.cs:50-53`, `:167-178`), so enabling it, or launching with it enabled, opens a window by itself. Title `Scheduler Status`. Its close box is refused (`App/SuperScheduler/StatusForm.cs:109-112`), so unticking Enabled is the only way to hide it. Each move stores `StatusForm_Position` in the module data (`:104-107`), read back on load (`:37`), and that reaches the disk only with the next module save; the owner's is 90,204. The executor checks every `CheckIntervalInSeconds` (default and minimum 1) and logs through logger `Scheduler` (`ScheduleExecutor.cs:12`, `:85-95`, `SuperSchedulerData.cs:19-33`). *Mac*: `Window(id: "scheduler-status")` opened and closed by the same flag, with `windowShouldClose` returning false. Contents in the scheduler spec.
 
@@ -1039,7 +1039,7 @@ For the Scheduler (F56, F57), whoever writes that service, in `vixen-session`:
 ```text
 struct ScheduleExecutor                                          // port of ScheduleExecutor; ticks off the main actor (H16)
 .check_schedule(&mut self)                                       // the three branches of ScheduleExecutor.cs:180-206
-.stop(graceful); .start()                                        // stop sets manually_disabled, only start clears it (F56)
+.stop(graceful); .start()                                        // stop sets manually_disabled; start or Enabled off-then-on clears it (F56, VIX-4040)
 .is_enabled() -> bool; .manually_disabled() -> bool; .status_text() -> String
 ```
 
@@ -1245,7 +1245,7 @@ No window needed for any of these, except the last group. **Upstream tests cover
 
 **Reload (F119, Q18):** enable the scheduler, reload, disable it, save, load again from disk: it reads disabled. The same with the web server port.
 
-**Scheduler (F56):** enabled at launch: `manually_disabled` false, items processed. Off then on: `manually_disabled` true, status `All Show Disabled`, no item processed. Then `start()`: false, and items process again. A running item is stopped by off.
+**Scheduler (F56):** enabled at launch: `manually_disabled` false, items processed. Off then on: `manually_disabled` false and items process again at once (VIX-4040). `stop()` then: true, status `All Show Disabled`, no item processed, until `start()` or off then on. A running item is stopped by off.
 
 **`boot.rs`:** `parse_launch_options`: `no_controllers`, `no_execution`, `data_dir=/x` set their fields; `data_dir` alone gives none; `data_dir=/a=b` gives `/a`; `VIXEN_DATA` used when no argument, argument wins. `resolve_data_folder`: existing folder kept; a missing one falls back to the default. `ensure_directories` makes the five module folders.
 

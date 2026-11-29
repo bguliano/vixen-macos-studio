@@ -57,7 +57,8 @@ pub fn status_text(
     let next = items
         .iter()
         .filter(|(item, _, _)| item.enabled)
-        .filter_map(|(item, _, _)| item.next_start(now).filter(|at| at > now).map(|at| (at, item.show_id)))
+        // VIX-4040: one forecast per item picks the show and gives the time shown.
+        .filter_map(|(item, _, _)| item.next_start(now).map(|at| (at, item.show_id)))
         .min_by_key(|(at, _)| *at);
     match next {
         Some((at, show)) => {
@@ -476,20 +477,28 @@ impl Scheduler {
         logging::info(LOGGER, if on { "Schedule Enabled" } else { "Schedule Disabled" });
     }
 
+    /// `Stop`: stops the scheduled shows and suppresses automatic scheduling until Start.
     fn stop_all(&self, inner: &mut Inner, gracefully: bool, now: LocalDateTime) {
         inner.manually_disabled = true;
+        self.stop_scheduled_shows(inner, gracefully, now);
+    }
+
+    /// `StopScheduledShows` (VIX-4040).
+    fn stop_scheduled_shows(&self, inner: &mut Inner, gracefully: bool, now: LocalDateTime) {
         for slot in &mut inner.slots {
             stop_slot(&self.shared, slot, gracefully, now);
         }
     }
 
-    /// `CheckSchedule`.
+    /// `CheckScheduleInUIThread`.
     fn check(&self, inner: &mut Inner, now: LocalDateTime) {
         if inner.data.is_enabled && !inner.enabled {
+            // VIX-4040: turning the scheduler back on clears a manual stop, so the schedule resumes.
+            inner.manually_disabled = false;
             self.set_executor_enabled(inner, true);
         } else if !inner.data.is_enabled && inner.enabled {
-            // KEEP: this leaves the scheduler manually disabled, so turning it back on waits for Start.
-            self.stop_all(inner, false, now);
+            // VIX-4040: turning it off stops the shows without the manual-stop flag.
+            self.stop_scheduled_shows(inner, false, now);
             self.set_executor_enabled(inner, false);
         }
         if inner.enabled && !inner.manually_disabled {
@@ -558,7 +567,10 @@ impl Scheduler {
                 inner.last_check = Some(now);
                 self.check(&mut inner, now);
                 self.drain(&mut inner, now);
-                self.refresh_status(&mut inner, now);
+                // VIX-4040: the status is refreshed with each check while the scheduler is on.
+                if inner.enabled {
+                    self.refresh_status(&mut inner, now);
+                }
             }
             let seen = (self.status_of(&inner), self.shared.revision.load(Ordering::SeqCst), inner.data.clone());
             let changed = inner.told.as_ref() != Some(&seen);
@@ -887,7 +899,8 @@ mod tests {
         rig.at(at(2025, 12, 13, 21, 0, 2));
         assert_eq!(rig.scheduler.item_state(0), Some(State::Waiting));
         assert_eq!(*rig.runner.released.lock(), 1);
-        assert_eq!(rig.text(), "Nothing scheduled.... ");
+        // VIX-4040: tomorrow's start is up next.
+        assert_eq!(rig.text(), "Up Next: Xmas on 12/14/2025 7:00:00 PM");
         assert_eq!(
             rig.log(),
             [
@@ -1023,17 +1036,37 @@ mod tests {
     }
 
     #[test]
-    fn turning_enabled_off_stops_now_and_stays_manually_disabled() {
+    fn turning_enabled_off_stops_now_and_turning_it_on_resumes() {
         let rig = Rig::new(vec![full_show()], vec![evening()], at(2025, 12, 13, 19, 30, 0));
         rig.scheduler.tick(rig.clock.now());
         assert!(rig.scheduler.status().enabled);
         rig.scheduler.set_enabled(false);
         assert!(!rig.scheduler.status().enabled);
         assert_eq!(rig.log().last().unwrap(), "Show stopped immediately");
+        assert!(!rig.scheduler.status().can_start);
+        // VIX-4040: on again resumes the schedule at once, inside the window.
         rig.scheduler.set_enabled(true);
-        assert_eq!(rig.text(), "All Show Disabled");
-        assert_eq!(rig.scheduler.item_state(0), Some(State::Waiting));
         assert!(rig.scheduler.data().is_enabled);
+        assert_eq!(rig.scheduler.item_state(0), Some(State::Running));
+        assert_eq!(rig.text(), "Running: Xmas");
+        assert!(rig.scheduler.status().can_stop);
+    }
+
+    #[test]
+    fn turning_enabled_on_again_clears_a_manual_stop() {
+        let rig = Rig::new(vec![full_show()], vec![evening()], at(2025, 12, 13, 19, 30, 0));
+        rig.scheduler.tick(rig.clock.now());
+        rig.scheduler.stop(false);
+        assert_eq!(rig.text(), "All Show Disabled");
+        rig.poll();
+        assert_eq!(rig.scheduler.item_state(0), Some(State::Waiting));
+        // A manual stop holds while the scheduler stays on.
+        rig.at(at(2025, 12, 13, 19, 40, 0));
+        assert_eq!(rig.scheduler.item_state(0), Some(State::Waiting));
+        rig.scheduler.set_enabled(false);
+        rig.scheduler.set_enabled(true);
+        assert_eq!(rig.scheduler.item_state(0), Some(State::Running));
+        assert!(!rig.scheduler.status().can_start);
     }
 
     #[test]
@@ -1083,10 +1116,12 @@ mod tests {
         assert_eq!(status_text(true, &rows, &none, &noon), "All Show Disabled");
         let rows = [(&a, State::Waiting, None), (&b, State::Shutdown, Some("B"))];
         assert_eq!(status_text(false, &rows, &none, &noon), "Shutdown: B");
-        // KEEP: nothing is up next once today's start time has passed, or on the end date.
+        // VIX-4040: once today's start has passed, tomorrow's is up next; the end day counts; after its start nothing is left.
         let rows = [(&a, State::Waiting, None)];
-        assert_eq!(status_text(false, &rows, &none, &at(2025, 12, 13, 21, 30, 0)), "Nothing scheduled.... ");
-        assert_eq!(status_text(false, &rows, &none, &at(2025, 12, 31, 12, 0, 0)), "Nothing scheduled.... ");
+        assert_eq!(status_text(false, &rows, &none, &at(2025, 12, 13, 21, 30, 0)), "Up Next: Show not selected on 12/14/2025 7:00:00 PM");
+        assert_eq!(status_text(false, &rows, &none, &at(2025, 12, 31, 12, 0, 0)), "Up Next: Show not selected on 12/31/2025 7:00:00 PM");
+        assert_eq!(status_text(false, &rows, &none, &at(2025, 12, 31, 21, 30, 0)), "Nothing scheduled.... ");
+        assert_eq!(status_text(false, &rows, &none, &at(2025, 11, 20, 12, 0, 0)), "Up Next: Show not selected on 12/1/2025 7:00:00 PM");
         let mut off = evening();
         off.enabled = false;
         assert_eq!(status_text(false, &[(&off, State::Waiting, None)], &none, &noon), "Nothing scheduled.... ");
