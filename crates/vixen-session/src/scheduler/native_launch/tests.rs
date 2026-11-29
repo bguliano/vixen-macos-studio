@@ -140,8 +140,8 @@ fn non_waited_native_program_completes_on_start_and_tester_can_still_stop_it() {
     let pid: i32 = f.wait_file("pid").trim().parse().unwrap();
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
     assert!(result.try_recv().is_err());
-    // Program Output Window Close is unconditional, unlike scheduler Stop for a
-    // non-waited completed action. Both plain/native paths share Launched::stop.
+    // Stop is unconditional (upstream VIX-4039); the scheduler never stops a
+    // completed action, so only the tester's Close reaches this program.
     f.stop.store(true, Ordering::SeqCst);
     assert_eq!(result.recv_timeout(WAIT).unwrap(), "");
     assert_eq!(unsafe { libc::kill(pid, 0) }, -1);

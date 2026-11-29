@@ -200,12 +200,13 @@ pub fn split_command_line(text: &str) -> Vec<String> {
     args
 }
 
-/// A launched program. `stop` kills one that is being waited for; one the show didn't wait for is left alone (upstream kills it if it's
-/// still running at Stop Now, by an accident of bookkeeping).
+/// A launched program. As upstream's `LaunchAction` (VIX-4039), it holds the program only once it has started: one that couldn't
+/// start leaves nothing to stop, so stopping it is a no-op however often it's asked. `stop` kills a program that is still running,
+/// whether or not the item waits for it; the scheduler stops only actions that haven't completed, so a program it didn't wait for
+/// keeps running there, and the tester's Close stops it.
 pub struct Launched {
     child: Option<Arc<Mutex<Child>>>,
     stopped: Arc<AtomicBool>,
-    waiting: bool,
 }
 
 impl Launched {
@@ -213,24 +214,30 @@ impl Launched {
         Launched {
             child: None,
             stopped: Arc::new(AtomicBool::new(false)),
-            waiting: false,
         }
     }
 
-    /// The tester's Close: stops the program whether or not the item waits for it.
+    /// `LaunchAction.Stop`: kills the program if it started and is still running. One that has just exited is left as it is.
     pub fn kill(&mut self) {
         self.stopped.store(true, Ordering::SeqCst);
         if let Some(child) = &self.child {
-            let _ = child.lock().kill();
+            let mut child = child.lock();
+            if let Ok(None) = child.try_wait() {
+                if let Err(error) = child.kill() {
+                    logging::error(
+                        "Scheduler",
+                        "An error occurred while stopping launch process.",
+                        Some(&error.to_string()),
+                    );
+                }
+            }
         }
     }
 }
 
 impl RunningAction for Launched {
     fn stop(&mut self) {
-        if self.waiting {
-            self.kill();
-        }
+        self.kill();
     }
 }
 
@@ -265,7 +272,6 @@ pub fn launch(item: &ShowItem, result: Box<dyn FnOnce(String) + Send>, done: Don
         return Launched {
             child: None,
             stopped,
-            waiting,
         };
     }
     let spawned = {
@@ -316,7 +322,6 @@ pub fn launch(item: &ShowItem, result: Box<dyn FnOnce(String) + Send>, done: Don
     Launched {
         child: Some(child),
         stopped,
-        waiting,
     }
 }
 
@@ -397,6 +402,7 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(950));
     }
 
+    // Upstream's LaunchActionTests.WaitForExit_CapturesOutput_AndCompletes, and more.
     #[test]
     fn a_waited_program_reports_its_output_then_completes() {
         let (_handle, text, finished) = run(&launch_item("/bin/echo", "\"ho ho\" ho", true));
@@ -418,15 +424,23 @@ mod tests {
     }
 
     #[test]
-    fn a_program_that_isnt_waited_for_completes_on_start_and_survives_stop() {
-        let (mut handle, text, finished) = run(&launch_item(
+    fn a_program_that_isnt_waited_for_completes_on_start_and_runs_on() {
+        let (_handle, text, finished) = run(&launch_item(
             "/bin/sh",
             "-c \"sleep 0.4; echo late\"",
             false,
         ));
         assert!(finished.recv_timeout(Duration::from_millis(200)).is_ok());
-        handle.stop();
         assert_eq!(text.recv_timeout(LONG).unwrap(), "late\n");
+    }
+
+    // VIX-4039: upstream's Stop kills the program it started while it runs, waited for or not.
+    #[test]
+    fn stop_kills_a_program_that_isnt_waited_for() {
+        let (mut handle, text, finished) = run(&launch_item("/bin/sleep", "600", false));
+        assert!(finished.recv_timeout(Duration::from_millis(200)).is_ok());
+        handle.stop();
+        assert_eq!(text.recv_timeout(LONG).unwrap(), "");
     }
 
     #[test]
@@ -438,12 +452,19 @@ mod tests {
         assert_eq!(text.recv_timeout(LONG).unwrap(), "");
     }
 
+    // Upstream's LaunchActionTests.FailedStart_CompletesOnce_AndRepeatedStopIsSafe (VIX-4039).
     #[test]
-    fn a_program_that_cant_start_gives_its_reason_and_completes() {
-        let (mut handle, text, finished) = run(&launch_item("C:\\Windows\\notepad.exe", "", true));
-        assert!(finished.recv_timeout(LONG).is_ok());
-        assert!(!text.recv_timeout(LONG).unwrap().is_empty());
-        // GUARD: upstream's Close throws here.
-        handle.kill();
+    fn a_program_that_cant_start_completes_once_and_repeated_stop_is_safe() {
+        for wait in [false, true] {
+            let missing = std::env::temp_dir().join("missing-vix4039-launch");
+            let (mut handle, text, finished) =
+                run(&launch_item(missing.to_str().unwrap(), "", wait));
+            assert!(finished.recv_timeout(LONG).is_ok());
+            assert!(!text.recv_timeout(LONG).unwrap().trim().is_empty());
+            handle.stop();
+            handle.stop();
+            handle.kill();
+            assert!(finished.recv_timeout(Duration::from_millis(200)).is_err());
+        }
     }
 }
