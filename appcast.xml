@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 9</title>
+      <pubDate>Mon, 30 Nov 2026 02:17:00 GMT</pubDate>
+      <sparkle:version>8880</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.9</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Upstream VIX-4038: a Wave speed curve that rounds to zero still moves (7800d2b36)&lt;/li&gt;&lt;li&gt;VIX-4038 Updating Wave Speed Logic to ensure compatibility with existing sequences (a6f6706e0)&lt;/li&gt;&lt;li&gt;Upstream VIX-4040: turning the scheduler back on resumes it (e6a5f1ff8)&lt;/li&gt;&lt;li&gt;Upstream VIX-4040: forecast the next show across the dates and weekdays (0450cfa27)&lt;/li&gt;&lt;li&gt;VIX-4040 Record scheduler validation results (eb72f167c)&lt;/li&gt;&lt;li&gt;VIX-4040 Resume scheduling after menu enable (4ac6baa45)&lt;/li&gt;&lt;li&gt;VIX-4040 Fix scheduler next-show forecasting (eb17c9beb)&lt;/li&gt;&lt;li&gt;VIX-4040 Initial plan to resolve scheduler bug (c9ead938d)&lt;/li&gt;&lt;li&gt;Upstream VIX-4039: launch Stop kills the started program, waited for or not (06b2d39e6)&lt;/li&gt;&lt;li&gt;VIX-4039 Fix launch process stop handling (de7b8f59b)&lt;/li&gt;&lt;li&gt;VIX-4039 Fix warnings in modified files (d387d117f)&lt;/li&gt;&lt;li&gt;VIX-4039 Fix launch process stop handling (e3951bffb)&lt;/li&gt;&lt;li&gt;VIX-4039 Initial plan to implement fix (fbe895199)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.9/Vixen-Studio-3.13.4-studio-alpha.9.zip" sparkle:edSignature="AEbUVIO3XT5+OUjA88Xp8DjOqIrx7ll6HlyjCGEAoqbc0nOWptQe2Jwn3w5+acKi9yK0Frh/QjWmJd60tmr9Bw==" length="49221692" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 8</title>
       <pubDate>Thu, 26 Nov 2026 02:15:12 GMT</pubDate>
       <sparkle:version>8858</sparkle:version>
