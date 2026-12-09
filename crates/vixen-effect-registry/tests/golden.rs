@@ -1247,7 +1247,11 @@ fn layer_mixing() {
 
 macro_rules! golden_tests {
     ($($name:ident => $file:literal),* $(,)?) => {
-        $(#[test] fn $name() { run_effect($file); })*
+        $(#[test] fn $name() {
+            // tests/golden was rendered by the C# before upstream VIX-4053 changed Twinkle's wait between twinkles.
+            fx_basic::twinkle::GOLDEN_PRE_VIX_4053_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            run_effect($file);
+        })*
     };
 }
 

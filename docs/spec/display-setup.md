@@ -453,7 +453,7 @@ Items, in `Items.AddRange` order (ControllerTree.Designer.cs:67-80): Configure, 
   | Wire start | Zig Zag off | Zig Zag on |
   |---|---|---|
   | Bottom Left | no Order property at all | all leaves in tree order, `AddPatchingOrder(leaves, every)` |
-  | Bottom Right | `AddPatchingOrder(strings in order, each string's leaves reversed)` | same list with `every` |
+  | Bottom Right | `AddPatchingOrder(strings reversed, each string's leaves in order)` (VIX-4052; before it, strings in order with each string's leaves reversed) | same list with `every` |
 
   The Order logic does not look at Pixel Tree. If Bottom Right or Zig Zag was set and Pixel Tree then unticked, the disabled controls keep their values and still apply, so each string, being a leaf, gets an Order property. Also present in code but unreachable from this dialog (only the two radios exist, and FormClosed maps anything else to Bottom Left, :171-178): Top Left is strings reversed, leaves in order; Top Right is all leaves reversed (:113-120). The Rust function should take all four, matching `StartLocation` (StartLocation.cs).
 
@@ -1240,7 +1240,7 @@ Unit tests in Rust, without a window. Each list item gives inputs and expected v
 ### Templates
 
 - Megatree defaults: "Megatree" with leaves "Megatree S1".."Megatree S16", no Order. Second run: "Megatree - 2", "Megatree - 2 S1".
-- Megatree pixel, 3 strings, 2 pixels, Bottom Right, no zig zag: S1P2=1, S1P1=2, S2P2=3, S2P1=4, S3P2=5, S3P1=6. With zig zag every 2: S1P2=1, S1P1=2, S2P2=4, S2P1=3, S3P2=5, S3P1=6.
+- Megatree pixel, 3 strings, 2 pixels, Bottom Right, no zig zag (VIX-4052): S3P1=1, S3P2=2, S2P1=3, S2P2=4, S1P1=5, S1P2=6. With zig zag every 2: S3P1=1, S3P2=2, S2P2=3, S2P1=4, S1P1=5, S1P2=6.
 - Bottom Left no zig zag: no Order property. Bottom Left zig zag every 2: tree order 1, 2, 4, 3, 5, 6.
 - Pixel Grid defaults: "Grid 1", 20 "Grid 1 R{i}", each with 32 "Grid 1 R{i} C{j}": 661 nodes, 640 leaves, head Orientation Horizontal. Vertical: 32 "Grid 1 C{i}" (prefixes swapped), each with 20 "… R{j}", no Orientation.
 - Pixel Grid each corner and orientation against the F108 table.

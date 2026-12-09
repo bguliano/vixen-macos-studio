@@ -980,6 +980,114 @@ fn match_copies_size_and_proportions() {
     assert_eq!(xy(&b), before);
 }
 
+// Upstream VIX-4050 PreviewArchMatchPropertiesTests: an arch loaded from a saved preview matches and edits like a
+// new one (the C# crashed on the first edit after load).
+fn set_point(s: &mut Shape, id: &str, x: i32, y: i32) {
+    s.set_property(id, properties::PropertyValue::Point { x, y }, "").unwrap();
+}
+
+fn set_int(s: &mut Shape, id: &str, v: i32) {
+    s.set_property(id, properties::PropertyValue::Int(v), "").unwrap();
+}
+
+fn saved_arch() -> Shape {
+    let mut s = Shape::new_arch(p(0, 0), None, 1.0);
+    set_point(&mut s, "TopLeft", 120, 100);
+    set_point(&mut s, "BottomRight", 160, 120);
+    set_int(&mut s, "PixelSize", 3);
+    set_int(&mut s, "PixelCount", 7);
+    shape_from_xml(&s.to_xml_named("Shape"))
+}
+
+fn corner(s: &Shape, i: usize) -> (i32, i32, PointType) {
+    (s.points[i].x, s.points[i].y, s.points[i].point_type)
+}
+
+#[test]
+fn saved_arch_matches_dimensions_and_keeps_its_lights() {
+    let mut reference = Shape::new_arch(p(0, 0), None, 1.0);
+    set_point(&mut reference, "TopLeft", 10, 20);
+    set_point(&mut reference, "BottomRight", 90, 50);
+    set_int(&mut reference, "PixelSize", 5);
+    let mut target = saved_arch();
+    let ids: Vec<_> = target.pixels.iter().map(|q| q.node_id).collect();
+    target.match_shape(&reference);
+    assert_eq!((target.arch_width(), target.arch_height(), target.pixel_size()), (80, 30, 5));
+    assert_eq!((target.points[TL].x, target.points[TL].y), (120, 90));
+    assert_eq!((target.points[BR].x, target.points[BR].y), (200, 120));
+    assert_eq!((reference.points[TL].x, reference.points[TL].y), (10, 20));
+    assert_eq!((reference.points[BR].x, reference.points[BR].y), (90, 50));
+    assert_eq!(reference.pixel_size(), 5);
+    assert_eq!(target.pixels.len(), 7);
+    assert_eq!(target.pixels.iter().map(|q| q.node_id).collect::<Vec<_>>(), ids);
+    assert_eq!(corner(&target, TR), (200, 90, PointType::SizeTopRight));
+    assert_eq!(corner(&target, BL), (120, 120, PointType::SizeBottomLeft));
+    set_int(&mut target, "Width", 90);
+    set_int(&mut target, "Height", 40);
+    assert_eq!((target.points[TR].x, target.points[TR].y), (210, 80));
+}
+
+#[test]
+fn saved_arch_first_edit_synchronizes_corners() {
+    for op in 0..3 {
+        let mut target = saved_arch();
+        match op {
+            0 => set_int(&mut target, "Height", 30),
+            1 => set_point(&mut target, "TopLeft", 110, 90),
+            _ => set_point(&mut target, "BottomRight", 170, 130),
+        }
+        let tl = match op { 0 => (120, 90), 1 => (110, 90), _ => (120, 100) };
+        let br = if op == 2 { (170, 130) } else { (160, 120) };
+        assert_eq!((target.points[TL].x, target.points[TL].y), tl, "op {op}");
+        assert_eq!((target.points[BR].x, target.points[BR].y), br, "op {op}");
+        assert_eq!(corner(&target, TR), (br.0, tl.1, PointType::SizeTopRight), "op {op}");
+        assert_eq!(corner(&target, BL), (tl.0, br.1, PointType::SizeBottomLeft), "op {op}");
+    }
+}
+
+// Upstream VIX-4045 PreviewCustomPropMatchPropertiesTests: Match Properties keeps a custom prop's top-left corner in
+// place and copies the reference's size at every preview zoom level.
+fn match_prop(left: f64, top: f64, right: f64, bottom: f64, zoom: f64) -> Shape {
+    let mut s = Shape::new_custom_prop(1.0);
+    s.add_light_nodes(&CustomPropLightNode { node: Uuid::from_u128(9), light_size: 2, lights: vec![(left, top), (right, bottom)] });
+    s.layout();
+    s.set_zoom_level(zoom);
+    s
+}
+
+fn prop_location(s: &Shape, i: usize) -> (f64, f64) {
+    let ShapeKind::CustomProp(c) = &s.kind else { panic!("not a custom prop") };
+    let l = c.prop_pixels[i].location;
+    ((l.0 * 1e6).round() / 1e6, (l.1 * 1e6).round() / 1e6)
+}
+
+#[test]
+fn custom_prop_match_keeps_top_left_and_copies_size_at_any_zoom() {
+    for zoom in [1.0, 0.5, 2.0] {
+        let reference = match_prop(100.0, 50.0, 298.0, 148.0, zoom);
+        let mut target = match_prop(400.0, 300.0, 498.0, 348.0, zoom);
+        target.match_shape(&reference);
+        assert_eq!(prop_location(&target, 0), (400.0, 300.0), "zoom {zoom}");
+        assert_eq!(prop_location(&target, 1), (596.0, 396.0), "zoom {zoom}");
+        assert_eq!((target.left(), target.top()), ((400.0 * zoom) as i32, (300.0 * zoom) as i32), "zoom {zoom}");
+        // The reference doesn't change.
+        assert_eq!(prop_location(&reference, 0), (100.0, 50.0));
+        assert_eq!(prop_location(&reference, 1), (298.0, 148.0));
+        assert_eq!(reference.zoom_level, zoom);
+    }
+}
+
+#[test]
+fn custom_prop_match_copies_rotation_without_moving_a_zoomed_target() {
+    let mut reference = match_prop(100.0, 50.0, 298.0, 148.0, 0.5);
+    reference.set_rotation_angle(90);
+    let mut target = match_prop(400.0, 300.0, 498.0, 348.0, 0.5);
+    target.match_shape(&reference);
+    assert_eq!(target.rotation_angle, 90);
+    assert_eq!(prop_location(&target, 0), (400.0, 300.0));
+    assert_eq!(prop_location(&target, 1), (596.0, 396.0));
+}
+
 // ----- hit testing
 
 #[test]

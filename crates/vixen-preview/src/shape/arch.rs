@@ -105,17 +105,18 @@ impl Shape {
         self.points[BR].y.wrapping_sub(self.points[TL].y).wrapping_abs()
     }
 
-    /// `Width` setter.
+    /// `Width` setter. VIX-4050: re-derives the corner handles through the getters (`_ = TopRight`) instead of
+    /// writing them directly.
     pub(crate) fn set_arch_width(&mut self, value: i32) {
         self.points[BR].x = self.points[TL].x.wrapping_add(value);
-        self.points[TR].x = self.points[BR].x;
+        self.sync_arch_corners();
         self.layout();
     }
 
-    /// `Height` setter.
+    /// `Height` setter. VIX-4050: as `Width`.
     pub(crate) fn set_arch_height(&mut self, value: i32) {
         self.points[TL].y = self.points[BR].y.wrapping_sub(value);
-        self.points[TR].y = self.points[TL].y;
+        self.sync_arch_corners();
         self.layout();
     }
 

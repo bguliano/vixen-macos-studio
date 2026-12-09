@@ -1932,7 +1932,8 @@ impl DesignSession {
         ch
     }
 
-    /// `Unlock`.
+    /// `Unlock`. VIX-4044: unlocks while keeping the visible selection, and records only the items that were locked
+    /// (nothing locked, nothing to undo).
     pub fn unlock_selected(&mut self, all: bool) -> Change {
         let mut ch = Change::default();
         self.remove_hidden_from_selection(&mut ch);
@@ -1944,23 +1945,29 @@ impl DesignSession {
             }
             ch.selection_changed = true;
         } else if !self.selected_items.is_empty() {
-            let items = self.lock_entries(&self.selected_items);
-            self.push_undo(UndoAction::Lock { items }, &mut ch); //Start Undo Action.
-            for n in 0..self.selected_items.len() {
-                if let Some(i) = self.index_of(self.selected_items[n]) {
-                    self.data.display_items[i].shape.locked = false;
+            let changed: Vec<ShapeId> = self
+                .selected_items
+                .iter()
+                .copied()
+                .filter(|id| self.index_of(*id).is_some_and(|i| self.data.display_items[i].shape.locked))
+                .collect();
+            if !changed.is_empty() {
+                let items = self.lock_entries(&changed);
+                self.push_undo(UndoAction::Lock { items }, &mut ch);
+                for id in changed {
+                    if let Some(i) = self.index_of(id) {
+                        self.data.display_items[i].shape.locked = false;
+                    }
                 }
-                self.deselect_selected_display_item(&mut ch);
+                ch.selection_changed = true;
             }
-            self.selected_items.clear();
-            ch.selection_changed = true;
-        } else if let Some(id) = self.selected_item {
+        } else if let Some(id) = self.selected_item.filter(|id| self.index_of(*id).is_some_and(|i| self.data.display_items[i].shape.locked)) {
             let items = self.lock_entries(&[id]);
             self.push_undo(UndoAction::Lock { items }, &mut ch); //Start Undo Action.
             if let Some(i) = self.index_of(id) {
                 self.data.display_items[i].shape.locked = false;
             }
-            self.deselect_selected_display_item(&mut ch);
+            ch.selection_changed = true;
         }
         self.runs_dirty = true;
         self.end_update(&mut ch);
@@ -2025,6 +2032,9 @@ impl DesignSession {
                         item.shape.locked = if undo { *locked } else { !*locked };
                     }
                 }
+                // VIX-4044: the selection stays, less anything the lock change hid.
+                self.remove_hidden_from_selection(ch);
+                ch.selection_changed = true;
                 self.runs_dirty = true;
                 ch.overlay_changed = true;
             }

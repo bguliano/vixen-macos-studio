@@ -1,5 +1,6 @@
 //! Port of VixenModules.Effect.Twinkle.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::common::validate_static_and_gradient;
 use crate::generated::twinkle as gen;
 use vixen_effects::prelude::*;
@@ -148,27 +149,48 @@ fn scale_all(curve: &Curve, f: impl Fn(f64, f64) -> f64) -> Curve {
     crate::common::scaled_curve(curve, f)
 }
 
+/// Test hook for `vixen-effect-registry`'s golden test only: its Twinkle data was rendered by the C# before VIX-4053,
+/// so it switches back to the old clipped exponential wait to keep checking everything else Twinkle does against the C#.
+/// The new wait is checked by the VIX-4053 unit tests below. Never set by the app.
+#[doc(hidden)]
+pub static GOLDEN_PRE_VIX_4053_WAIT: AtomicBool = AtomicBool::new(false);
+
+/// `RandomGenerator.BoundedTwinkleScale` (VIX-4053): preserves the mean of the old clipped exponential waits.
+const BOUNDED_TWINKLE_SCALE: f64 = 1.21788989030505;
+
+/// `RandomGenerator.GetBoundedTwinkleWaitMilliseconds` (VIX-4053): a truncated exponential wait that never reaches
+/// the cap, so pixels no longer pile up on the cap and flash in sync. None where the C# throws (a cap <= 0).
+fn bounded_twinkle_wait_ms(maximum_ms: f64, unit_sample: f64) -> Option<f64> {
+    if maximum_ms <= 0.0 {
+        return None;
+    }
+    let probability = 1.0 - (-1.0 / BOUNDED_TWINKLE_SCALE).exp();
+    Some(maximum_ms * (-BOUNDED_TWINKLE_SCALE * (1.0 - unit_sample * probability).ln()))
+}
+
 impl Twinkle<'_> {
     /// `GenerateTwinkleData`. None where the C# throws (a non-positive mean).
     fn generate_twinkles(&mut self) -> Option<Vec<TwinkleDetails>> {
         let ts = self.ctx.time_span;
         let mut result = Vec::new();
         let coverage = (if self.avg_coverage <= 0 { 1.0 } else { self.avg_coverage as f64 }) / 100.0;
-        let mean = self.avg_pulse as f64 / coverage / 2.0;
         let max_between = self.avg_pulse as f64 / coverage;
         let max_var = ((self.pulse_variation as f64 / 100.0) * self.avg_pulse as f64) as i32;
-        // RandomGenerator.GetExponential(mean) throws for mean <= 0.
-        if mean <= 0.0 {
+        // RandomGenerator.GetBoundedTwinkleWaitMilliseconds throws for a cap <= 0.
+        if max_between <= 0.0 {
             return None;
         }
         let mut current = TimeSpan::ZERO;
         while current < ts {
-            // The C# draws from a static Marsaglia generator; a per-render generator gives the same distribution.
+            // The C# draws GetUniform() from a static Marsaglia generator; a per-render generator gives the same
+            // distribution. 1 - [0, 1) keeps the sample above zero, as GetUniform's is.
             let u = 1.0 - self.rand.next_double();
-            let mut next = mean * -u.ln();
-            if next > max_between {
-                next = max_between;
-            }
+            let next = if GOLDEN_PRE_VIX_4053_WAIT.load(Ordering::Relaxed) {
+                // GetExponential(max / 2), clamped to the max, as the C# did before VIX-4053.
+                (max_between / 2.0 * -u.ln()).min(max_between)
+            } else {
+                bounded_twinkle_wait_ms(max_between, u)?
+            };
             current += TimeSpan::from_ms(next);
             if current >= ts {
                 break;
@@ -453,5 +475,54 @@ mod tests {
         visibility(&p, &TargetInfo::detached(), &mut v);
         assert!(v.overrides.contains(&("StaticColor", true)));
         assert!(v.overrides.contains(&("DepthOfEffect", false)));
+    }
+
+    // Upstream VIX-4053 TwinkleWaitDistributionTests.
+    #[test]
+    fn bounded_wait_spreads_legacy_cap_starts() {
+        for coverage in 1..=5 {
+            let pixel_count = 800;
+            let pulse_ms = 400.0;
+            let window_ms = 50.0;
+            let cap = pulse_ms / (coverage as f64 / 100.0);
+            let (mut old_at_cap, mut updated_near_cap) = (0, 0);
+            for pixel in 0..pixel_count {
+                let unit = (pixel as f64 + 0.5) / pixel_count as f64;
+                let legacy = (-cap / 2.0 * (1.0 - unit).ln()).min(cap);
+                let updated = bounded_twinkle_wait_ms(cap, unit).unwrap();
+                if legacy >= cap {
+                    old_at_cap += 1;
+                }
+                assert!(updated > 0.0 && updated < cap);
+                if updated >= cap - window_ms {
+                    updated_near_cap += 1;
+                }
+            }
+            assert_eq!(old_at_cap, 108, "coverage {coverage}");
+            assert!(updated_near_cap <= 4, "coverage {coverage}: {updated_near_cap}");
+        }
+    }
+
+    #[test]
+    fn bounded_wait_preserves_legacy_expected_interval() {
+        let n = 10_000;
+        let sum: f64 = (0..n).map(|i| bounded_twinkle_wait_ms(1.0, (i as f64 + 0.5) / n as f64).unwrap()).sum();
+        let old_mean = (1.0 - (-2.0f64).exp()) / 2.0;
+        assert!((sum / n as f64 - old_mean).abs() <= 1e-8);
+    }
+
+    #[test]
+    fn bounded_wait_orders_samples_near_both_endpoints() {
+        let cap = 800.0;
+        let early = bounded_twinkle_wait_ms(cap, 1e-9).unwrap();
+        let middle = bounded_twinkle_wait_ms(cap, 0.5).unwrap();
+        let late = bounded_twinkle_wait_ms(cap, 1.0 - 1e-9).unwrap();
+        assert!(0.0 < early && early < middle && middle < late && late < cap);
+    }
+
+    #[test]
+    fn bounded_wait_rejects_nonpositive_cap() {
+        assert_eq!(bounded_twinkle_wait_ms(0.0, 0.5), None);
+        assert_eq!(bounded_twinkle_wait_ms(-1.0, 0.5), None);
     }
 }

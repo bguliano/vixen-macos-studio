@@ -242,14 +242,37 @@ impl Shape {
         self.layout();
     }
 
+    /// `Match`. VIX-4045: the size ratio and the scaling anchor come from `PropPixels` (unzoomed, unrotated), so the
+    /// prop's top-left corner stays in place at every preview zoom level.
     pub(crate) fn match_custom_prop(&mut self, other: &Shape) {
-        // Match size for now
-        let y_aspect = other.bottom().wrapping_sub(other.top()) as f64 / self.bottom().wrapping_sub(self.top()) as f64;
-        let x_aspect = other.right().wrapping_sub(other.left()) as f64 / self.right().wrapping_sub(self.left()) as f64;
+        // Match shows only offers shapes of the same type, so `other` is a custom prop (the C#'s null branch, the
+        // zoomed edges divided by the zoom, is unreachable here).
+        let reference = other.custom_prop_original_bounds().unwrap_or_default();
+        let target = self.custom_prop_original_bounds().unwrap_or_default();
+        let x_aspect = if target.width > 0.0 { reference.width / target.width } else { 1.0 };
+        let y_aspect = if target.height > 0.0 { reference.height / target.height } else { 1.0 };
         // match up the rotation angle and set it directly
         self.set_rotation_angle(other.rotation_angle);
-        let (l, t) = (self.left() as f64, self.top() as f64);
-        self.scale_custom_prop(x_aspect, y_aspect, l, t);
+        self.scale_custom_prop(x_aspect, y_aspect, target.x, target.y);
+    }
+
+    /// `GetOriginalBounds()` (VIX-4045): the union of every light in `PropPixels`, in original (unzoomed, unrotated)
+    /// coordinates. An empty prop is `Rect(0, 0, 0, 0)`, as `GetCombinedBounds` returns.
+    fn custom_prop_original_bounds(&self) -> Option<DRect> {
+        let ShapeKind::CustomProp(c) = &self.kind else { return None };
+        if c.prop_pixels.is_empty() {
+            return Some(DRect::default());
+        }
+        let (mut x_min, mut y_min) = (f64::INFINITY, f64::INFINITY);
+        let (mut x_max, mut y_max) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in &c.prop_pixels {
+            let (x, y, s) = (p.location.0, p.location.1, p.size as f64);
+            x_min = x_min.min(x);
+            y_min = y_min.min(y);
+            x_max = x_max.max(x + s);
+            y_max = y_max.max(y + s);
+        }
+        Some(DRect { x: x_min, y: y_min, width: x_max - x_min, height: y_max - y_min })
     }
 
     /// `Bounds`.

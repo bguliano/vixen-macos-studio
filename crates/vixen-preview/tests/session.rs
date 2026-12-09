@@ -455,6 +455,43 @@ fn a_locked_shape_needs_shift_to_select() {
 }
 
 #[test]
+fn unlocking_keeps_the_selection() {
+    // Upstream VIX-4044: Unlock keeps what is selected, records only the items that were locked, and undo keeps the
+    // selection too.
+    let (mut s, a, b, _) = three_lines();
+    s.edit_shape(a, |sh| sh.set_locked(true));
+    drag(&mut s, (50, 50), (250, 175), SHIFT);
+    assert_eq!(s.selected_items(), [a, b]);
+    let undo_before = s.num_undoable();
+    let ch = s.unlock_selected(false);
+    assert!(ch.selection_changed);
+    assert!(!s.item(a).unwrap().shape.locked());
+    assert_eq!(s.selected_items(), [a, b], "still selected");
+    assert_eq!(s.num_undoable(), undo_before + 1);
+    s.undo();
+    assert!(s.item(a).unwrap().shape.locked());
+    assert!(!s.item(b).unwrap().shape.locked(), "b was never locked, so undo leaves it alone");
+    assert_eq!(s.selected_items(), [a, b], "undo keeps the selection");
+    // Nothing locked in the selection: nothing to undo.
+    s.edit_shape(a, |sh| sh.set_locked(false));
+    let undo_before = s.num_undoable();
+    s.unlock_selected(false);
+    assert_eq!(s.num_undoable(), undo_before);
+
+    // A single selected item.
+    let (mut s, _, b, _) = three_lines();
+    s.edit_shape(b, |sh| sh.set_locked(true));
+    click(&mut s, 150, 150, SHIFT);
+    assert_eq!(s.selected_item(), Some(b));
+    s.key_down(Key::U, CTRL);
+    assert!(!s.item(b).unwrap().shape.locked());
+    assert_eq!(s.selected_item(), Some(b), "still selected");
+    let undo_before = s.num_undoable();
+    s.key_down(Key::U, CTRL);
+    assert_eq!(s.num_undoable(), undo_before, "an unlocked item records nothing");
+}
+
+#[test]
 fn hiding_locked_shapes_makes_them_untouchable_and_undrawn() {
     let (mut s, _, b, _) = three_lines();
     click(&mut s, 150, 150, NONE);

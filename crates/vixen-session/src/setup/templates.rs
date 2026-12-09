@@ -233,7 +233,8 @@ pub fn generate_template(tree: &mut SetupTree, params: &TemplateParams) -> Resul
             let every = zig_zag_every(params);
             let order: Option<Vec<Nid>> = match start {
                 StartLocation::BottomLeft => zig_zag.then(|| g.leaves(head)),
-                StartLocation::BottomRight => Some(g.strings_each_reversed(head)),
+                // VIX-4052: Bottom Right starts at the bottom of the rightmost string (strings in reverse, pixels in order).
+                StartLocation::BottomRight => Some(g.strings_reversed(head)),
                 StartLocation::TopLeft => Some(g.strings_reversed(head)),
                 StartLocation::TopRight => Some(g.all_leaves_reversed(head)),
             };
@@ -464,15 +465,54 @@ mod tests {
     }
 
     #[test]
-    fn megatree_bottom_right_orders_each_string_backwards() {
+    fn megatree_bottom_right_starts_at_the_bottom_of_the_rightmost_string() {
+        // Upstream VIX-4052 MegatreePatchingOrderTests.BottomRightWithoutZigZag / WithZigZag.
         let mut t = SetupTree::new();
         let head = run(&mut t, &pixel_tree(StartLocation::BottomRight, false)).head.unwrap();
-        // S1P1, S1P2, S2P1, S2P2, S3P1, S3P2 in tree order.
-        assert_eq!(orders(&t, head), some(&[2, 1, 4, 3, 6, 5]));
+        // S1P1, S1P2, S2P1, S2P2, S3P1, S3P2 in tree order; walk order is S3P1, S3P2, S2P1, S2P2, S1P1, S1P2.
+        assert_eq!(orders(&t, head), some(&[5, 6, 3, 4, 1, 2]));
         let mut t = SetupTree::new();
         let head = run(&mut t, &pixel_tree(StartLocation::BottomRight, true)).head.unwrap();
-        // Walk order is S1P2, S1P1, S2P2, S2P1, S3P2, S3P1, numbered 1, 2, 4, 3, 5, 6.
-        assert_eq!(orders(&t, head), some(&[2, 1, 3, 4, 6, 5]));
+        // Zig Zag alternates the strings from right to left: S3 up, S2 down, S1 up.
+        assert_eq!(orders(&t, head), some(&[5, 6, 4, 3, 1, 2]));
+    }
+
+    #[test]
+    fn megatree_bottom_right_five_by_five_matches_upstream() {
+        let tree = |zig_zag| TemplateParams::Megatree {
+            name: "T".into(),
+            strings: 5,
+            string_prefix: "S".into(),
+            pixel: true,
+            pixels: 5,
+            pixel_prefix: "P".into(),
+            start: StartLocation::BottomRight,
+            zig_zag,
+        };
+        // Names sorted by patching order, as upstream's test reads them.
+        let walk = |zig_zag| {
+            let mut t = SetupTree::new();
+            let head = run(&mut t, &tree(zig_zag)).head.unwrap();
+            let mut leaves = Vec::new();
+            t.collect_leaves(head, &mut leaves);
+            let mut named: Vec<(i32, String)> = leaves
+                .iter()
+                .zip(orders(&t, head))
+                .map(|(n, o)| (o.unwrap(), t.node(*n).name.trim_start_matches("T ").replace(' ', "")))
+                .collect();
+            named.sort();
+            named.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(",")
+        };
+        assert_eq!(
+            walk(false),
+            "S5P1,S5P2,S5P3,S5P4,S5P5,S4P1,S4P2,S4P3,S4P4,S4P5,S3P1,S3P2,S3P3,S3P4,S3P5,\
+             S2P1,S2P2,S2P3,S2P4,S2P5,S1P1,S1P2,S1P3,S1P4,S1P5"
+        );
+        assert_eq!(
+            walk(true),
+            "S5P1,S5P2,S5P3,S5P4,S5P5,S4P5,S4P4,S4P3,S4P2,S4P1,S3P1,S3P2,S3P3,S3P4,S3P5,\
+             S2P5,S2P4,S2P3,S2P2,S2P1,S1P1,S1P2,S1P3,S1P4,S1P5"
+        );
     }
 
     #[test]
@@ -513,7 +553,7 @@ mod tests {
         assert_eq!(orders(&t, head), some(&[1, 2, 4]));
         let mut t = SetupTree::new();
         let head = run(&mut t, &plain_tree(StartLocation::BottomRight, false)).head.unwrap();
-        assert_eq!(orders(&t, head), some(&[1, 2, 3]));
+        assert_eq!(orders(&t, head), some(&[3, 2, 1]));
         let mut t = SetupTree::new();
         let head = run(&mut t, &plain_tree(StartLocation::BottomLeft, false)).head.unwrap();
         assert!(orders(&t, head).iter().all(Option::is_none));
