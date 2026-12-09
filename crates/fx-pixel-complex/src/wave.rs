@@ -5,6 +5,14 @@ use crate::generated::wave as gen;
 use std::collections::VecDeque;
 use vixen_effects::prelude::*;
 
+// STUDIO-BEGIN wave-speed-vix-4038-golden: golden hook for the Wave speed Studio keeps (B110)
+/// Test hook for `vixen-effect-registry`'s golden test only: its Wave data was rendered by the C# before VIX-4038,
+/// so it switches back to the old rounded speed to keep checking everything else Wave does against the C#.
+/// The VIX-4038 speed is checked by `speed_rounding_to_zero_still_moves`. Never set by the app.
+#[doc(hidden)]
+pub static GOLDEN_PRE_VIX_4038_SPEED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// STUDIO-END wave-speed-vix-4038-golden
+
 pub static DESCRIPTOR: EffectDescriptor = EffectDescriptor {
     render,
     visibility: Some(visibility),
@@ -640,10 +648,17 @@ impl Wave {
 
     /// `CalculateWaveSpeed`.
     fn wave_speed(&self, w: &Waveform, pos: f64, allow_zero: bool) -> i32 {
-        let mut speed = Wave::scale_i(&w.speed, pos, MAX_WAVE_VELOCITY.wrapping_mul(self.speed_increment), 0);
-        if speed == 0 && !allow_zero {
+        // STUDIO-BEGIN wave-speed-vix-4038: keeps upstream VIX-4038, which official Vixen dropped (Braden, B110)
+        // The raw speed from the curve, before rounding (VIX-4038).
+        let raw_speed = scale_curve_to_value(w.speed.get_value(pos), MAX_WAVE_VELOCITY.wrapping_mul(self.speed_increment) as f64, 0.0);
+        let mut speed = raw_speed.round_ties_even() as i32;
+        // Only a curve that is really at zero stops the wave; one that merely rounds to zero still moves,
+        // so sequences made before zero speed was allowed render as they did.
+        let pre_vix_4038 = GOLDEN_PRE_VIX_4038_SPEED.load(std::sync::atomic::Ordering::Relaxed);
+        if speed == 0 && (!allow_zero || (raw_speed != 0.0 && !pre_vix_4038)) {
             speed = 1;
         }
+        // STUDIO-END wave-speed-vix-4038
         speed
     }
 
@@ -960,6 +975,35 @@ mod tests {
         DESCRIPTOR.set_marks(&mut p, &t);
         assert_eq!(p.records("WaveformData")[0].guid("MarkCollectionId"), marks[0].id);
     }
+
+    // STUDIO-BEGIN wave-speed-vix-4038-test: Studio keeps upstream VIX-4038 (B110)
+    /// VIX-4038: a speed curve that rounds to zero still moves the wave; only a curve at zero stops it.
+    #[test]
+    fn speed_rounding_to_zero_still_moves() {
+        let e = Wave {
+            param_waves: Vec::new(),
+            marks: Vec::new(),
+            waves: Vec::new(),
+            rand: Rand::default(),
+            buffer_ht: 0,
+            buffer_wi: 0,
+            speed_increment: 1,
+            frame_50ms: 0,
+            frame_time: 0,
+            max_pixels_per_string: 0,
+        };
+        let mut w = Waveform::from_params(&Params::defaults(&gen::WAVEFORM_PARAMS), &[]);
+        let speed_at = |w: &mut Waveform, level: f64, allow_zero: bool| {
+            w.speed = Curve::flat(level);
+            e.wave_speed(w, 50.0, allow_zero)
+        };
+        // Max velocity 10: a 4% curve is 0.4, which rounds to 0.
+        assert_eq!(speed_at(&mut w, 4.0, true), 1);
+        assert_eq!(speed_at(&mut w, 0.0, true), 0);
+        assert_eq!(speed_at(&mut w, 0.0, false), 1);
+        assert_eq!(speed_at(&mut w, 50.0, true), 5);
+    }
+    // STUDIO-END wave-speed-vix-4038-test
 
     #[test]
     fn snake_forces_prime_wave() {

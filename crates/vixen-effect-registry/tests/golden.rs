@@ -1250,6 +1250,7 @@ macro_rules! golden_tests {
         $(#[test] fn $name() {
             // tests/golden was rendered by the C# before upstream VIX-4053 changed Twinkle's wait between twinkles.
             fx_basic::twinkle::GOLDEN_PRE_VIX_4053_WAIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            fx_pixel_complex::wave::GOLDEN_PRE_VIX_4038_SPEED.store(true, std::sync::atomic::Ordering::Relaxed); // STUDIO: golden data predates VIX-4038, which Studio keeps (B110)
             run_effect($file);
         })*
     };
