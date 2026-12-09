@@ -317,6 +317,26 @@ fn enabling_persists_and_removed_folders_become_invalid() {
 }
 
 #[test]
+fn unlinking_a_dev_copy_brings_the_installed_plugin_back() {
+    // B112: an installed plugin vanished from registry.json after its dev folder was linked and unlinked.
+    let sandbox = Sandbox::new("devover");
+    let source = sandbox.plugin("devover", &["normal"], json!({}));
+    let id = "com.example.devover";
+    let host = PluginHost::new(&sandbox.root(), options()).unwrap();
+    host.install(&source).unwrap();
+    assert_eq!(host.info(id).unwrap()["source"], json!("installed"));
+    host.link_dev(&source).unwrap();
+    assert_eq!(host.info(id).unwrap()["source"], json!("dev"));
+    host.unlink_dev(id).unwrap();
+    let info = host.info(id).unwrap();
+    assert_eq!((info["source"].clone(), info["enabled"].clone()), (json!("installed"), json!(true)));
+    assert_eq!(host.state(id), Some(State::Running));
+    drop(host);
+    let registry: serde_json::Value = serde_json::from_slice(&std::fs::read(sandbox.root().join("registry.json")).unwrap()).unwrap();
+    assert_eq!(registry["plugins"][id]["source"], json!("installed"));
+}
+
+#[test]
 fn start_enabled_starts_installed_plugins_in_the_background() {
     let sandbox = Sandbox::new("installed");
     let source = sandbox.plugin("installed", &["normal"], json!({}));

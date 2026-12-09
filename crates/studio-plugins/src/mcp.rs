@@ -64,7 +64,7 @@ pub fn tools() -> Vec<Value> {
         tool("plugin_enable", &format!("Enable and start a plugin; remembered across launches. {manage}"), json!({"id": id, "confirm": confirm}), &["id", "confirm"], false),
         tool("plugin_disable", &format!("Stop and disable a plugin; its controllers stay in the show with health \"Needs plugin … — it is disabled\". {manage}"), json!({"id": id, "confirm": confirm}), &["id", "confirm"], false),
         tool("plugin_link_dev", &format!("Link a development folder (absolute path) and start the plugin in it; Studio restarts it whenever a file in the folder changes. {manage}"), json!({"path": {"type": "string"}, "confirm": confirm}), &["path", "confirm"], false),
-        tool("plugin_unlink_dev", &format!("Stop a linked development plugin and remove the link; the folder is left alone. {manage}"), json!({"id": id, "confirm": confirm}), &["id", "confirm"], false),
+        tool("plugin_unlink_dev", &format!("Stop a linked development plugin and remove the link; the folder is left alone. An installed copy of the same plugin that the link stood in for comes back (and starts if it was enabled). {manage}"), json!({"id": id, "confirm": confirm}), &["id", "confirm"], false),
         tool("plugin_reload", &format!("Stop a plugin, read its manifest again, forget earlier crashes and start it when enabled. {manage}"), json!({"id": id, "confirm": confirm}), &["id", "confirm"], false),
     ]
 }

@@ -463,7 +463,8 @@ impl PluginHost {
         Ok(json!({"id": id, "removed": true, "keptData": registry.data_dir(id).to_string_lossy(), "keptLog": registry.log_path(id).to_string_lossy()}))
     }
 
-    /// Removes a development link (the folder itself is left alone).
+    /// Removes a development link (the folder itself is left alone). An installed copy of the same plugin that the link
+    /// stood in for comes back, and starts when it was enabled.
     pub fn unlink_dev(&self, id: &str) -> Result<(), String> {
         ensure_owner(&self.inner)?;
         let is_dev = self.inner.registry().record(id).is_some_and(|r| r.source == PluginSource::Dev);
@@ -471,8 +472,12 @@ impl PluginHost {
             return Err(format!("{id} is not a linked development folder"));
         }
         stop(&self.inner, id)?;
-        self.inner.registry().remove_record(id)?;
+        let restored = self.inner.registry().unlink_dev(id)?;
         self.refresh();
+        if restored.is_some_and(|r| r.enabled) {
+            // A start that fails shows as the plugin's lastError; the unlink itself is done.
+            let _ = reload(&self.inner, id);
+        }
         Ok(())
     }
 

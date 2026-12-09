@@ -3,7 +3,7 @@
 //! ```text
 //! Plugins/                      (0700)
 //!   .lock                       held (flock) by the one process that runs plugins; holds its pid
-//!   registry.json               {"version":1,"plugins":{"<id>":{"enabled","source":"installed"|"dev","version"?,"path"?,"sha256"?}}}
+//!   registry.json               {"version":1,"plugins":{"<id>":{"enabled","source":"installed"|"dev","version"?,"path"?,"sha256"?,"installed"?}}}
 //!   <id>/<version>/vixen-plugin.json   installed plugins
 //!   data/<id>/                  each plugin's pluginDataDir
 //!   logs/<id>.log               each plugin's log
@@ -11,6 +11,9 @@
 //!
 //! A plugin folder found on disk without a registry entry is listed but disabled: only an install (which shows the
 //! permissions) or the user enables it.
+//!
+//! A development folder linked over an installed plugin with the same id keeps the installed entry under `installed`
+//! in its own entry, and unlinking puts it back, so linking and unlinking never drops an installed plugin.
 //!
 //! The app and a headless `vixen-studio-mcp` can both open this folder. The first to take `.lock` owns it: only the
 //! owner writes `registry.json` and starts plugins. Any other opener is read-only and re-reads the registry from disk;
@@ -213,6 +216,12 @@ impl Registry {
         if let Some(sha256) = &record.sha256 {
             value["sha256"] = json!(sha256);
         }
+        // A dev entry keeps the installed entry it stands in for (enabling or disabling it rewrites the entry).
+        if record.source == Source::Dev {
+            if let Some(installed) = self.records.get(id).and_then(|v| v.get("installed")).filter(|v| v.is_object()) {
+                value["installed"] = installed.clone();
+            }
+        }
         self.records.insert(id.to_string(), value);
         self.save()
     }
@@ -220,6 +229,24 @@ impl Registry {
     pub fn remove_record(&mut self, id: &str) -> Result<(), String> {
         self.records.remove(id);
         self.save()
+    }
+
+    /// Removes a development link. When the link stood in for an installed copy of the same plugin, that installed
+    /// entry comes back (returned); otherwise the entry goes.
+    pub fn unlink_dev(&mut self, id: &str) -> Result<Option<Record>, String> {
+        let installed = self.records.get(id).and_then(|v| v.get("installed")).and_then(Value::as_object).cloned();
+        match installed {
+            Some(installed) => {
+                self.records.insert(id.to_string(), Value::Object(installed));
+                let record = self.record(id).filter(|r| r.source == Source::Installed && r.version.is_some());
+                if record.is_none() {
+                    self.records.remove(id);
+                }
+                self.save()?;
+                Ok(record)
+            }
+            None => self.remove_record(id).map(|_| None),
+        }
     }
 
     fn save(&self) -> Result<(), String> {
@@ -249,7 +276,23 @@ impl Registry {
         }
         let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
         let manifest = Manifest::load(&folder)?;
-        self.set_record(&manifest.id, &Record { enabled: true, source: Source::Dev, version: None, path: Some(folder), sha256: None })?;
+        // Linking over an installed plugin keeps its entry, for unlinking to put back.
+        let before = self.records.get(&manifest.id).cloned();
+        if let Some(previous) = self.record(&manifest.id).filter(|r| r.source == Source::Installed && r.version.is_some()) {
+            let mut installed = json!({"enabled": previous.enabled, "source": Source::Installed.as_str(), "version": previous.version});
+            if let Some(sha256) = previous.sha256 {
+                installed["sha256"] = json!(sha256);
+            }
+            self.records.insert(manifest.id.clone(), json!({"source": Source::Dev.as_str(), "installed": installed}));
+        }
+        let linked = self.set_record(&manifest.id, &Record { enabled: true, source: Source::Dev, version: None, path: Some(folder), sha256: None });
+        if let Err(why) = linked {
+            match before {
+                Some(before) => self.records.insert(manifest.id.clone(), before),
+                None => self.records.remove(&manifest.id),
+            };
+            return Err(why);
+        }
         Ok(manifest)
     }
 
@@ -440,6 +483,49 @@ mod tests {
             fs::remove_dir_all(dir).unwrap();
         }
         fs::remove_file(&link).unwrap();
+    }
+
+    #[test]
+    fn unlinking_a_dev_folder_linked_over_an_installed_plugin_puts_the_installed_one_back() {
+        // B112: linking and unlinking a dev copy of an installed plugin used to drop it from registry.json.
+        let root = temp("registry-dev-over-installed");
+        let dev = temp("registry-dev-over-installed-folder");
+        let id = "com.example.lamp";
+        write_manifest(&root.join(id).join("1.2.0"), id, "1.2.0");
+        write_manifest(&dev, id, "1.3.0");
+        let mut registry = Registry::open(&root).unwrap();
+        let installed = Record { enabled: true, source: Source::Installed, version: Some("1.2.0".into()), path: None, sha256: Some("ab".repeat(32)) };
+        registry.set_record(id, &installed).unwrap();
+
+        registry.link_dev(&dev).unwrap();
+        assert_eq!(registry.record(id).unwrap().source, Source::Dev);
+        // Disabling and enabling the dev link rewrites its entry; the installed one must survive that too.
+        registry.set_enabled(id, false).unwrap();
+        registry.set_enabled(id, true).unwrap();
+        // Linking again (say after moving the folder) keeps it as well.
+        registry.link_dev(&dev).unwrap();
+        // And it survives a restart: another opener reads it from disk.
+        drop(registry);
+        let mut registry = Registry::open(&root).unwrap();
+
+        assert_eq!(registry.unlink_dev(id).unwrap(), Some(installed.clone()));
+        drop(registry);
+        let reopened = Registry::open(&root).unwrap();
+        assert_eq!(reopened.record(id), Some(installed));
+        let found = reopened.discover();
+        assert_eq!((found[0].source, found[0].enabled), (Source::Installed, true));
+        assert_eq!(found[0].manifest.as_ref().unwrap().version, Version::new(1, 2, 0));
+        drop(reopened);
+
+        // A dev folder that never stood in for an installed plugin just goes.
+        let mut registry = Registry::open(&root).unwrap();
+        registry.remove_record(id).unwrap();
+        registry.link_dev(&dev).unwrap();
+        assert_eq!(registry.unlink_dev(id).unwrap(), None);
+        assert_eq!(registry.record(id), None);
+        for dir in [&root, &dev] {
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
