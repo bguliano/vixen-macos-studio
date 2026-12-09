@@ -45,12 +45,15 @@ struct StudioShowWindow: View {
         StudioSplitView {
             sidebar
         } detail: {
-            detail
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if !StudioPluginsModel.shared.missing.isEmpty {
-                        StudioPluginBanner(missing: StudioPluginsModel.shared.missing)
-                    }
+            // A row of its own above the section, not a `safeAreaInset`: the Display and Controllers pane's AppKit split
+            // views ignore safe-area insets, so an inset banner drew over their title and inspector (B115).
+            VStack(spacing: 0) {
+                if !StudioPluginsModel.shared.missing.isEmpty {
+                    StudioPluginBanner(missing: StudioPluginsModel.shared.missing)
                 }
+                detail
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .navigationTitle(admin.profileName ?? "Vixen Studio")
         .navigationSubtitle(admin.version.versionName)
