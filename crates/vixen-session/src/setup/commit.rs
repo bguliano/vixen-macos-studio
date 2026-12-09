@@ -163,6 +163,16 @@ impl SetupSession {
         for f in self.filters.iter().filter(|f| f.alive) {
             remove.remove(&(f.type_id, f.instance_id));
         }
+        // STUDIO-BEGIN plugins-orphan-data: plugin controller data with no controller goes too (B113)
+        let controllers: HashSet<Uuid> = self.controllers.iter().filter(|c| c.alive).map(|c| c.instance_id).collect();
+        for e in self.system.module_store.instance_entries() {
+            if e.data_model_type() == Some(vixen_output::modules::studio_external::DATA_MODEL_TYPE) {
+                if let Some(key) = e.module_type().zip(e.module_instance()).filter(|(_, i)| !controllers.contains(i)) {
+                    remove.insert(key);
+                }
+            }
+        }
+        // STUDIO-END plugins-orphan-data
         self.system.module_store.remove_instances(&remove);
 
         if self.dirty.filters {

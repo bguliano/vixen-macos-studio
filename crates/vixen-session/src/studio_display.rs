@@ -535,6 +535,11 @@ impl StudioDisplay {
         session.studio_materialize();
         core.apply_display(session.system.clone());
         session.dirty = Default::default();
+        // B113: the working copy stays open, and what it added is in the system now, so deleting it later must drop its module data.
+        for c in session.controllers.iter_mut().filter(|c| c.alive) {
+            c.is_new = false;
+            c.config_changed = false;
+        }
         if preview_changed {
             // A template's linked preview shape (studio_props::add_linked) rides in the same publication.
             core.mark_preview_changed();
@@ -836,6 +841,41 @@ mod tests {
         assert_eq!(core.system.read().tree.len(), 1);
         core.studio_display.execute(&core, "display_undo", &json!({}), false).unwrap();
         assert_eq!(core.system.read().tree.len(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn a_controller_added_and_deleted_in_one_pane_visit_leaves_no_module_data() {
+        // B113: the pane stays open after publishing, so a controller it added is no longer new once published.
+        let root = std::env::temp_dir().join(format!("studio-pane-orphan-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let mut pane = SetupSession::open(&core);
+        let slot = pane.add_controller(vixen_output::ids::DUMMY_LIGHTING, "", 2).unwrap();
+        let (type_id, instance_id) = (pane.controllers[slot as usize].type_id, pane.controllers[slot as usize].instance_id);
+        core.studio_display.publish_setup(&core, &mut pane, core.display.revision(), false, None).unwrap();
+        assert!(core.system.read().module_store.instance(type_id, instance_id).is_some());
+        pane.delete_controllers(Some(&core), &[slot]);
+        core.studio_display.publish_setup(&core, &mut pane, core.display.revision(), false, None).unwrap();
+        assert!(core.system.read().controllers.is_empty());
+        assert!(core.system.read().module_store.instance(type_id, instance_id).is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn a_save_drops_plugin_controller_data_with_no_controller() {
+        // B113: profiles saved before the fix can still carry an orphan entry; the next display save drops it.
+        let root = std::env::temp_dir().join(format!("studio-pane-prune-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let (type_id, instance_id) = (Uuid::new_v4(), Uuid::new_v4());
+        {
+            use vixen_output::modules::studio_external::{ASSEMBLY_NAME, DATA_MODEL_TYPE};
+            let data = vixen_xml::XElement::new("", "PluginControllerData");
+            let mut system = core.system.read().clone();
+            system.module_store.set_instance(vixen_io::ModuleEntry::new(DATA_MODEL_TYPE, &type_id, &instance_id, ASSEMBLY_NAME, data));
+            core.apply_display(system);
+        }
+        let mut pane = SetupSession::open(&core);
+        pane.add_element(None, "Arch");
+        core.studio_display.publish_setup(&core, &mut pane, core.display.revision(), false, None).unwrap();
+        assert!(core.system.read().module_store.instance(type_id, instance_id).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
     #[test]

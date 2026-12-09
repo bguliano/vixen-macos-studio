@@ -471,6 +471,10 @@
   "file": "crates/vixen-output/src/modules/mod.rs",
   "hash": "79bdd3fb6c196349"
  },
+ "block:plugins-orphan-data": {
+  "file": "crates/vixen-session/src/setup/commit.rs",
+  "hash": "b3b0a0b7b33c4960"
+ },
  "block:plugins-shutdown": {
   "file": "app/Sources/VixenApp/VixenApp.swift",
   "hash": "857d07c643198b8f"
