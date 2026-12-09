@@ -262,7 +262,7 @@ impl AppCore {
         }
         progress.report(70, "Config loaded");
 
-        if options.open_execution {
+        if options.open_execution && crate::studio_live_output::open_at_launch() { // STUDIO: Live Output reopens the way the user left it
             core.execution().open();
         }
         logging::info(SYSTEM_LOGGER, "Vixen System successfully started.");

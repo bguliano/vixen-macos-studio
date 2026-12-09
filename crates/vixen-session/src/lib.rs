@@ -102,6 +102,7 @@ pub mod studio_preview;
 // STUDIO-END authoring-modules
 
 pub mod studio_live; // STUDIO: explicit locally gated agent hardware operations
+pub mod studio_live_output; // STUDIO: Live Output reopens the way the user left it (B122)
 
 pub mod studio_schedule; // STUDIO: the Schedule pane's live show and schedule edits, list and next runs
 

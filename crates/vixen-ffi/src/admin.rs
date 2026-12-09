@@ -510,11 +510,13 @@ impl VixenCore {
     /// `OpenExecution`. Call it off the main actor, since starting a device can block on a serial port.
     pub fn execution_open(&self) {
         self.inner.execution().open();
+        vixen_session::studio_live_output::remember(&self.inner); // STUDIO: remember the user's Live Output choice for the next launch
     }
 
     /// `CloseExecution`. Call it off the main actor.
     pub fn execution_close(&self) {
         self.inner.execution().close();
+        vixen_session::studio_live_output::remember(&self.inner); // STUDIO: remember the user's Live Output choice for the next launch
     }
 
     pub fn subscribe_execution(&self, listener: Box<dyn ExecutionStateListener>) {
