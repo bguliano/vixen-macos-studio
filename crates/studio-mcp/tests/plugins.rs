@@ -124,9 +124,14 @@ fn mcp_tools_md_and_the_plugin_docs_match_tools_list() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let base = std::env::temp_dir().join(format!("studio-mcp-plugins-docs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
+    // A fresh profile with show-copy's system data: show-copy itself links Media into the real show, and motif_list
+    // boots the profile, which fails on a dangling link (B114).
+    std::fs::create_dir_all(base.join("show/SystemData")).unwrap();
+    for file in ["SystemConfig.xml", "ModuleStore.xml"] {
+        std::fs::copy(profile().join("SystemData").join(file), base.join("show/SystemData").join(file)).unwrap();
+    }
     let host: &'static studio_plugins::PluginHost = Box::leak(Box::new(studio_plugins::PluginHost::new(&base.join("Plugins"), Default::default()).unwrap()));
-    let mut server = studio_mcp::Server::open(&profile()).unwrap().with_plugin_host(host);
+    let mut server = studio_mcp::Server::open(&base.join("show")).unwrap().with_plugin_host(host);
     server.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}})).unwrap();
     let tools = server.dispatch(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
     let tools: Vec<Value> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| !t["name"].as_str().unwrap().starts_with("plugin__")).cloned().collect();
@@ -159,8 +164,8 @@ fn mcp_tools_md_and_the_plugin_docs_match_tools_list() {
         }
     }
     // The agent guide and gap analysis (B73) name only real tools (and built-in motifs) in backticks.
-    let motifs = server.dispatch(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"motif_list","arguments":{}}})).unwrap();
-    let motifs: Value = serde_json::from_str(motifs["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let (error, motifs) = call(&mut server, 3, "motif_list", json!({}));
+    assert!(!error, "motif_list: {motifs}");
     let motif_names: Vec<String> = motifs["motifs"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect();
     for page in ["studio/MCP-AGENT-GUIDE.md", "studio/MCP-AGENT-GAPS.md"] {
         let text = std::fs::read_to_string(repo.join(page)).unwrap();
