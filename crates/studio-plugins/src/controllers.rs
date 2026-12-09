@@ -101,13 +101,30 @@ pub fn write_data(ids: &ModuleIds, manifest: &Manifest, config: &Value) -> XElem
 
 /// Replaces the `<Config>` text, keeping everything else in the element as it was.
 pub fn set_config_text(data: &mut XElement, config: &Value) {
-    let text = XElement::with_text("", "Config", config.to_string());
-    match data.child_mut("Config") {
-        Some(existing) => *existing = text,
+    set_child_text(data, "Config", config.to_string());
+}
+
+/// Replaces the `<PluginVersion>` text: the controller moves to that version of its plugin.
+pub fn set_plugin_version(data: &mut XElement, version: &Version) {
+    set_child_text(data, "PluginVersion", version.to_string());
+}
+
+fn set_child_text(data: &mut XElement, name: &str, text: String) {
+    let child = XElement::with_text("", name, text);
+    match data.child_mut(name) {
+        Some(existing) => *existing = child,
         None => {
-            data.push(text);
+            data.push(child);
         }
     }
+}
+
+/// The installed version of the controller's plugin when it is newer than the one the controller was set up with
+/// (#72). Under 0.x every minor release is outside the range the show needs (`^0.2.0` refuses 0.3.0), so the controller
+/// has to move to the new version: `reconfigure` does that once its configuration checks out against the new schema.
+fn newer_installed(data: &PluginData, found: &TypeInfo) -> Option<Version> {
+    let recorded = data.plugin_version.as_deref().and_then(|v| Version::parse(v).ok())?;
+    (found.plugin_id == data.plugin_id && found.version > recorded).then(|| found.version.clone())
 }
 
 // ---- What the host knows about plugin types ---------------------------------------------------------------------
@@ -333,6 +350,8 @@ enum Command {
 /// What the module and its worker share.
 struct Shared {
     settings: Mutex<Value>,
+    /// The plugin version the controller is set up with: an edit can move it to a newer installed one.
+    version: Mutex<Option<String>>,
     outputs: AtomicUsize,
 }
 
@@ -354,6 +373,7 @@ impl PluginOutputModule {
         let data = PluginData::read(&config.data);
         let controller = host.upgrade().and_then(|inner| find_type(&inner, &config.ids.type_id)).map(|t| t.controller);
         let settings = data.as_ref().and_then(|d| d.config.clone().ok()).unwrap_or_else(|| json!({}));
+        let version = data.as_ref().and_then(|d| d.plugin_version.clone());
         let instance = Arc::new(Instance {
             id: config.ids.instance_id.to_string(),
             plugin_id: data.as_ref().map(|d| d.plugin_id.clone()).unwrap_or_default(),
@@ -372,7 +392,11 @@ impl PluginOutputModule {
             data,
             host,
             instance,
-            shared: Arc::new(Shared { settings: Mutex::new(settings), outputs: AtomicUsize::new(0) }),
+            shared: Arc::new(Shared {
+                settings: Mutex::new(settings),
+                version: Mutex::new(version),
+                outputs: AtomicUsize::new(0),
+            }),
             encoding: controller.as_ref().map_or(Encoding::U8, Encoding::preferred),
             worker: None,
             seq: 0,
@@ -505,6 +529,9 @@ impl OutputModule for PluginOutputModule {
         }
         let data = PluginData::read(&config.data);
         let settings = data.as_ref().and_then(|d| d.config.clone().ok());
+        if let Some(data) = &data {
+            *lock(&self.shared.version) = data.plugin_version.clone();
+        }
         self.config = config;
         self.data = data;
         if let Some(settings) = settings {
@@ -560,6 +587,11 @@ const TICK: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(5);
 
 impl Worker {
+    /// The module data as it is now: an edit may have moved the controller to a newer version of its plugin.
+    fn data(&self) -> PluginData {
+        PluginData { plugin_version: lock(&self.shared.version).clone(), ..self.data.clone() }
+    }
+
     fn run(self, commands: Receiver<Command>) {
         let gate = gate(&self.instance.id);
         let _turn = lock(&gate);
@@ -596,7 +628,7 @@ impl Worker {
                 continue;
             };
             let process = crate::host::running_process(&inner, &self.data.plugin_id);
-            let problem = problem(&inner, &self.type_id, &self.data);
+            let problem = problem(&inner, &self.type_id, &self.data());
             if process.is_none() && problem.is_none() && Instant::now() >= retry_at && crate::host::start_for_controller(&inner, &self.data.plugin_id) {
                 retry_at = Instant::now() + TICK * 5;
             }
@@ -786,6 +818,9 @@ impl ExternalControllers for PluginControllers {
             "pluginVersion": data.as_ref().and_then(|d| d.plugin_version.clone()),
             "versionRange": data.as_ref().map(PluginData::version_range),
             "installedVersion": found.as_ref().map(|t| t.version.to_string()),
+            // A newer version of the plugin is installed and the saved configuration checks out against it: configuring
+            // the controller (even with the same settings) moves it there, as the inspector's Update button does.
+            "updateTo": update_to(data.as_ref(), found.as_ref()).map(|v| v.to_string()),
             "pluginState": found.as_ref().map(|t| t.state.as_str()),
             "config": data.as_ref().and_then(|d| d.config.clone().ok()),
             "configSchema": found.as_ref().map(|t| t.controller.config_schema.clone()),
@@ -802,6 +837,8 @@ impl ExternalControllers for PluginControllers {
         .to_string()
     }
 
+    /// Also moves the controller to a newer installed version of its plugin (#72), since `settings` were just checked
+    /// against that version's schema; the next save writes the new range to `StudioPlugins.json`.
     fn reconfigure(&self, config: &ExternalConfig, settings: &str) -> Result<XElement, String> {
         let errors = |list: Vec<crate::schema::FieldError>| Value::Array(list.iter().map(crate::schema::FieldError::to_json).collect()).to_string();
         let one = |message: &str| errors(vec![crate::schema::FieldError { field: "/".into(), message: message.into() }]);
@@ -819,6 +856,9 @@ impl ExternalControllers for PluginControllers {
         }
         let mut data = config.to_xml();
         set_config_text(&mut data, &settings);
+        if let Some(version) = PluginData::read(&data).and_then(|d| newer_installed(&d, &found)) {
+            set_plugin_version(&mut data, &version);
+        }
         Ok(data)
     }
 
@@ -848,6 +888,14 @@ impl ExternalControllers for PluginControllers {
             eprintln!("studio-plugins: couldn't write {}: {why}", crate::profile::FILE);
         }
     }
+}
+
+/// [`newer_installed`], when the controller's saved configuration is valid against that version's schema.
+fn update_to(data: Option<&PluginData>, found: Option<&TypeInfo>) -> Option<Version> {
+    let (data, found) = (data?, found?);
+    let config = data.config.as_ref().ok()?;
+    let version = newer_installed(data, found)?;
+    crate::schema::validate(&found.controller.config_schema, config).is_empty().then_some(version)
 }
 
 // ---- Output counts and settings actions -------------------------------------------------------------------------

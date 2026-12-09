@@ -568,7 +568,8 @@ impl PluginHost {
     }
 
     /// The plugins `profile`'s show needs (its StudioPlugins.json) and whether each is installed, enabled and recent
-    /// enough: `{plugins: [{id, versionRange, installedVersion, state, satisfied, message?}]}`.
+    /// enough: `{plugins: [{id, versionRange, installedVersion, state, satisfied, newerInstalled, message?}]}`.
+    /// `newerInstalled`: the installed version is past the range, so the show's controllers can move to it.
     pub fn requirements(&self, profile: &Path) -> Result<Value, String> {
         let requirements = crate::profile::read(profile)?;
         let slots = self.inner.slots();
@@ -579,9 +580,15 @@ impl PluginHost {
                 let slot = slots.get(&need.id);
                 let version = slot.and_then(|s| s.manifest.as_ref()).map(|m| m.version.clone());
                 let satisfied = slot.is_some_and(Slot::runnable) && version.as_ref().is_some_and(|v| range.matches(v));
+                let newer = !satisfied && version.as_ref().is_some_and(|v| range.is_older_than(v));
                 let message = match (slot, &version) {
                     _ if satisfied => None,
                     (None, _) | (Some(_), None) => Some(format!("Needs plugin {} {} — not installed", need.id, need.version_range)),
+                    // A newer release (under 0.x, every minor one): the controllers move to it when configured (#72).
+                    (Some(_), Some(v)) if range.is_older_than(v) => Some(format!(
+                        "Needs plugin {} {} — version {v} is installed, which is newer: choose Update to {v} on its controllers",
+                        need.id, need.version_range
+                    )),
                     (Some(_), Some(v)) if !range.matches(v) => Some(format!("Needs plugin {} {} — version {v} is installed", need.id, need.version_range)),
                     (Some(slot), Some(_)) => Some(format!("Needs plugin {} — it is {}", need.id, slot.state.as_str())),
                 };
@@ -591,6 +598,7 @@ impl PluginHost {
                     "installedVersion": version.map(|v| v.to_string()),
                     "state": slot.map(|s| s.state.as_str()),
                     "satisfied": satisfied,
+                    "newerInstalled": newer,
                     "message": message,
                 })
             })

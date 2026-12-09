@@ -228,7 +228,10 @@ Each save also writes `SystemData/StudioPlugins.json`, listing the plugins the s
 (`^major.minor` of the version each was set up with, `^0.minor.patch` for 0.x). Opened where the plugin is missing,
 disabled, too old or crashed, the controller and its patches stay, its health says `Needs plugin Lamp Output
 (com.example.lamp) ^1.2 — not installed` (or `— it is disabled`, `— version 1.1.0 is installed`), nothing is sent, and
-the show window shows a banner. Installing or enabling the plugin brings it back without any edit.
+the show window shows a banner. Installing or enabling the plugin brings it back without any edit. When a *newer*
+version outside the range is installed (under 0.x, every minor release), the controller moves to it once its settings
+check out against the new `configSchema`: the inspector's **Update to 0.3.0** button, or `controller_configure` with
+its settings, does it as one Undo step, and the next save writes the new range. A controller never moves down.
 
 ## Live output and agents
 

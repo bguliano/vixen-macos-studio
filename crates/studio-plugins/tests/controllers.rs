@@ -375,7 +375,7 @@ fn a_profile_creates_configures_saves_and_commissions_a_plugin_controller() {
     assert!(store.contains("<PluginId>com.example.lamp</PluginId>") && store.contains(&format!("moduleType=\"{TYPE_ID}\"")), "{store}");
     assert!(store.contains("10.0.0.7"));
     let needs = host.requirements(&root).unwrap();
-    assert_eq!(needs["plugins"], json!([{"id": "com.example.lamp", "versionRange": "^2.3", "installedVersion": "2.3.0", "state": "running", "satisfied": true, "message": null}]));
+    assert_eq!(needs["plugins"], json!([{"id": "com.example.lamp", "versionRange": "^2.3", "installedVersion": "2.3.0", "state": "running", "satisfied": true, "newerInstalled": false, "message": null}]));
 
     // Live output: an agent may start a plugin controller like E1.31/DDP once allowed; then a commissioning test
     // reaches the plugin as frames.
@@ -410,6 +410,73 @@ fn a_profile_creates_configures_saves_and_commissions_a_plugin_controller() {
     run("profile_save", json!({"confirm": true})).unwrap();
     let after = std::fs::read_to_string(root.join("SystemData/ModuleStore.xml")).unwrap();
     assert_eq!(module_entry(&after), module_entry(&store));
+    drop(core);
+}
+
+/// #72: a show set up with 0.2.0 needs `^0.2.0`, which 0.3.0 isn't in. Configuring the controller (even with the
+/// settings it has) moves it to the newer installed version once they check out against it, a running controller comes
+/// back, and the next save writes the new range.
+#[test]
+fn a_newer_plugin_version_takes_over_its_controllers_when_they_are_configured() {
+    let _turn = turn();
+    let sandbox = Sandbox::new("upgrade");
+    let host = sandbox.host();
+    host.link_dev(&sandbox.plugin("lamp-0.2", "0.2.0", &[], &["u8"])).unwrap();
+    register(&host);
+    let root = sandbox.base.join("Profile");
+    let core = vixen_session::app::AppCore::open(root.clone(), false).unwrap();
+    let run = |name: &str, args: Value| core.studio_display.execute(&core, name, &args, false).map(|r| r["result"].clone());
+    let controller = run("controller_create", json!({"name": "Lamps", "typeId": TYPE_ID, "outputs": 3})).unwrap()["id"].as_str().unwrap().to_string();
+    let settings = json!({"host": "10.0.0.7", "port": 5000});
+    run("controller_configure", json!({"id": controller, "config": settings})).unwrap();
+    run("profile_save", json!({"confirm": true})).unwrap();
+    assert_eq!(host.requirements(&root).unwrap()["plugins"][0]["versionRange"], "^0.2.0");
+
+    // A running controller set up with 0.2.0.
+    let (config, mut module) = new_module(Uuid::new_v4());
+    module.set_output_count(3);
+    module.start();
+    wait_until("the controller to run", || module.status() == ModuleStatus::Running);
+
+    // 0.3.0 replaces 0.2.0: both stop, and both say a newer version is there.
+    host.unlink_dev("com.example.lamp").unwrap();
+    host.link_dev(&sandbox.plugin("lamp-0.3", "0.3.0", &[], &["u8"])).unwrap();
+    wait_until("the version problem", || matches!(module.status(), ModuleStatus::Error(m) if m.ends_with("— version 0.3.0 is installed")));
+    let needs = host.requirements(&root).unwrap()["plugins"][0].clone();
+    assert_eq!((needs["satisfied"].clone(), needs["newerInstalled"].clone()), (json!(false), json!(true)));
+    assert!(needs["message"].as_str().unwrap().contains("which is newer: choose Update to 0.3.0 on its controllers"), "{needs}");
+    let describe = |config: &ControllerConfig| {
+        let ControllerConfig::External(external) = config else { unreachable!() };
+        serde_json::from_str::<Value>(&studio_external::describe(external).unwrap()).unwrap()
+    };
+    let plugin = describe(&config);
+    assert_eq!((plugin["pluginVersion"].clone(), plugin["updateTo"].clone()), (json!("0.2.0"), json!("0.3.0")));
+
+    // Configuring with the same settings moves the controller to 0.3.0; saving writes `^0.3.0`.
+    let configured = run("controller_configure", json!({"id": controller, "config": settings})).unwrap();
+    let plugin = &configured["controller"]["plugin"];
+    assert_eq!((plugin["pluginVersion"].clone(), plugin["updateTo"].clone(), plugin["problem"].clone()), (json!("0.3.0"), Value::Null, Value::Null), "{plugin}");
+    run("profile_save", json!({"confirm": true})).unwrap();
+    assert!(std::fs::read_to_string(root.join("SystemData/ModuleStore.xml")).unwrap().contains("<PluginVersion>0.3.0</PluginVersion>"));
+    let needs = host.requirements(&root).unwrap()["plugins"][0].clone();
+    assert_eq!((needs["versionRange"].clone(), needs["satisfied"].clone(), needs["newerInstalled"].clone()), (json!("^0.3.0"), json!(true), json!(false)));
+
+    // The running module takes the moved data without a restart and sends again.
+    let ControllerConfig::External(external) = &config else { unreachable!() };
+    let mut data = external.data.clone();
+    *data.child_mut("PluginVersion").unwrap() = XElement::with_text("", "PluginVersion", "0.3.0");
+    let moved = ControllerConfig::External(ExternalConfig { ids: external.ids, data });
+    module.set_config(moved.clone()).unwrap();
+    wait_until("the controller to come back", || module.status() == ModuleStatus::Running);
+    module.stop();
+
+    // An older version installed later isn't offered: the controller never moves down.
+    host.unlink_dev("com.example.lamp").unwrap();
+    host.link_dev(&sandbox.plugin("lamp-0.1", "0.1.0", &[], &["u8"])).unwrap();
+    let plugin = describe(&moved);
+    assert_eq!((plugin["pluginVersion"].clone(), plugin["updateTo"].clone()), (json!("0.3.0"), Value::Null));
+    let configured = run("controller_configure", json!({"id": controller, "config": settings})).unwrap();
+    assert_eq!(configured["controller"]["plugin"]["pluginVersion"], "0.3.0");
     drop(core);
 }
 

@@ -70,6 +70,11 @@ What P2 settled:
   controller itself survives there with its outputs.
 - **Requirements.** Each system save rewrites `StudioPlugins.json` from the plugin controllers in the show, needing
   `^major.minor` of the version each was set up with (`^0.minor.patch` for 0.x).
+- **Newer plugin installed** (#72; under 0.x every minor release is outside the range): `controller_configure`
+  (the inspector's Update to 0.3.0 button re-applies the current settings) moves `PluginVersion` up to the installed
+  version once the settings check out against its schema, and the next save writes the new range. The controller's
+  `plugin` description has `updateTo` while that move is possible, `plugin_required` says `newerInstalled` and the
+  banner says to update the controllers. A controller never moves to an older version.
 - **Missing, disabled, too old or crashed plugin:** the controller, its outputs and patches stay; health is `error`
   with `Needs plugin Lamp Output (com.example.lamp) ^1.2 — not installed` (or `— version 1.1.0 is installed`, `— it
   is disabled`); nothing is sent. Installing or enabling the plugin brings it back without an edit.

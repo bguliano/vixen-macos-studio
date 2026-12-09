@@ -503,7 +503,7 @@ impl Server {
 }
 /// What the show window's missing-plugin banner reads.
 fn required_tool() -> Value {
-    json!({"name":"plugin_required","description":"The plugins this show's controllers need (its SystemData/StudioPlugins.json, rewritten on every save) and whether each is ready: id, versionRange, installedVersion, state, satisfied and, when not, message (\"Needs plugin … — not installed\"). The show window shows a banner while any isn't satisfied.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}})
+    json!({"name":"plugin_required","description":"The plugins this show's controllers need (its SystemData/StudioPlugins.json, rewritten on every save) and whether each is ready: id, versionRange, installedVersion, state, satisfied, newerInstalled (a newer version than the range is installed: controller_configure moves each of its controllers to it, then a save updates the range) and, when not satisfied, message (\"Needs plugin … — not installed\"). The show window shows a banner while any isn't satisfied.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}})
 }
 
 fn controller_action_tool() -> Value {

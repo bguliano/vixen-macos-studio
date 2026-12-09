@@ -27,7 +27,9 @@ plugin is installed at a time: installing another replaces it. Uninstalling keep
   settings working, **major** when a show's saved settings or behaviour would change.
 - Shows record what they need: each save writes `StudioPlugins.json` with `^major.minor` of the version each controller
   was set up with (`^0.minor.patch` while you're at 0.x). A show set up with 1.2.0 accepts 1.2.x and 1.9.0 but says
-  "Needs plugin … ^1.2 — version 1.1.0 is installed" with 1.1.0, and won't take 2.0.0.
+  "Needs plugin … ^1.2 — version 1.1.0 is installed" with 1.1.0, and won't take 2.0.0 until its controllers are updated
+  to it (the inspector's Update button, which checks their settings against your new `configSchema`). At 0.x each minor
+  release needs that update, so ship 1.0.0 once your settings are stable.
 - **Keep `typeId` and `id` forever.** Shows store them. A new major version keeps reading the settings older versions
   wrote: normalise them in `controller.create` (answer the upgraded `config`) instead of refusing them.
 - `apiVersion`: `^1.0` works with every Studio speaking plugin API 1.x. API minor versions only add; a breaking change

@@ -122,6 +122,19 @@ impl Range {
         })
     }
 
+    /// Whether the range is older than `version`: it is outside the range and above every alternative's lower bounds
+    /// (0.3.0 for `^0.2.0`).
+    pub fn is_older_than(&self, version: &Version) -> bool {
+        !self.matches(version)
+            && self.alternatives.iter().all(|all| {
+                all.iter().all(|(op, bound)| match op {
+                    Op::Ge => version >= bound,
+                    Op::Gt | Op::Eq => version > bound,
+                    Op::Le | Op::Lt => true,
+                })
+            })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -235,6 +248,16 @@ mod tests {
 
     fn ok(range: &str, version: &str) -> bool {
         Range::parse(range).unwrap().matches(&v(version))
+    }
+
+    #[test]
+    fn a_range_is_older_than_versions_past_it_only() {
+        let range = Range::parse("^0.2.0").unwrap();
+        assert!(range.is_older_than(&v("0.3.0")) && range.is_older_than(&v("1.0.0")));
+        assert!(!range.is_older_than(&v("0.2.5")) && !range.is_older_than(&v("0.1.9")));
+        let major = Range::parse("^1.2").unwrap();
+        assert!(major.is_older_than(&v("2.0.0")) && !major.is_older_than(&v("1.1.0")) && !major.is_older_than(&v("1.4.0")));
+        assert!(Range::parse("=1.0.0").unwrap().is_older_than(&v("1.0.1")));
     }
 
     #[test]

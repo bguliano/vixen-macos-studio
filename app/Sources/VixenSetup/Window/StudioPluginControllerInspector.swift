@@ -163,9 +163,18 @@ struct StudioPluginControllerInspector: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Manage Plugins…") {
-                    UserDefaults.standard.set(StudioSettingsTab.plugins, forKey: StudioSettingsTab.storageKey)
-                    openSettings()
+                HStack(spacing: StudioMetrics.spacingXS) {
+                    // A newer version of the plugin is installed and these settings suit it (#72): re-applying them moves
+                    // the controller to it, one step on Undo, and the next save updates the version the show needs.
+                    if let version = plugin.updateTo {
+                        Button("Update to \(version)") { update(info) }
+                        .help("Use version \(version) of \(plugin.pluginName ?? "the plugin") for this controller, keeping its settings")
+                        .accessibilityIdentifier("studio.pluginController.update")
+                    }
+                    Button("Manage Plugins…") {
+                        UserDefaults.standard.set(StudioSettingsTab.plugins, forKey: StudioSettingsTab.storageKey)
+                        openSettings()
+                    }
                 }
                 .controlSize(.small)
             }
@@ -553,6 +562,11 @@ struct StudioPluginControllerInspector: View {
         }
     }
 
+    /// Moves the controller to the newer installed plugin version (`plugin.updateTo`) by re-applying its settings.
+    private func update(_ info: PluginInfo) {
+        apply(info.plugin.config?.jsonText ?? "{}", to: info.id)
+    }
+
     /// Runs a settings action: the plugin's tool works out new settings (it may scan the network), which then apply like
     /// an edit, one step on Undo.
     private func runAction(_ action: PluginAction) {
@@ -669,6 +683,11 @@ struct StudioPluginControllerInspector: View {
                 guard let pending = pendingRemoval, let id = info?.id else { return "FAIL nothing pending" }
                 pendingRemoval = nil
                 apply(pending.config, to: id, removePatched: true)
+            case "update":
+                guard let info, let version = info.plugin.updateTo else { return "FAIL nothing to update to" }
+                update(info)
+                for _ in 0..<50 where self.info?.plugin.pluginVersion != version { try? await Task.sleep(for: .milliseconds(100)) }
+                return "version=\(self.info?.plugin.pluginVersion ?? "") updateTo=\(self.info?.plugin.updateTo ?? "") problem=\(self.info?.plugin.problem ?? "")"
             case "keepSettings":
                 pendingRemoval = nil
                 await refresh(reset: true)
@@ -711,6 +730,8 @@ struct StudioPluginControllerInspector: View {
         let pluginName: String?
         let pluginVersion: String?
         let installedVersion: String?
+        /// A newer installed version the controller can move to with its current settings.
+        let updateTo: String?
         let config: JSONValue?
         let configSchema: JSONValue?
         let frameEncoding: String?
