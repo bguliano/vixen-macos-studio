@@ -116,10 +116,13 @@ impl DataPaths {
         self.root.join("VixenApplicationData.xml")
     }
 
-    /// `Paths._BuildDataDirectories`: creates the folders Vixen expects to exist.
-    pub fn ensure_directories(&self) -> Result<(), IoError> {
+    /// `Paths._BuildDataDirectories`: creates the folders Vixen expects to exist. The root must be made; below it, a folder that is a
+    /// link to something missing (Media on an unplugged drive) is skipped and returned, so the profile still opens, as upstream's
+    /// `Helper.EnsureDirectory` ignores a folder it can't make. Any other failure stops it.
+    pub fn ensure_directories(&self) -> Result<Vec<PathBuf>, IoError> {
+        std::fs::create_dir_all(&self.root).map_err(|e| IoError::io(&self.root, e))?;
+        let mut dangling = Vec::new();
         for dir in [
-            self.root.clone(),
             self.sequence_dir(),
             self.sequence_backup_dir(),
             self.media_dir(),
@@ -132,10 +135,23 @@ impl DataPaths {
         .into_iter()
         .chain(MODULE_DATA_FOLDERS.iter().map(|name| self.module_data_dir().join(name)))
         {
-            std::fs::create_dir_all(&dir).map_err(|e| IoError::io(&dir, e))?;
+            if dangling.iter().any(|link| dir.starts_with(link)) {
+                continue;
+            }
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                if !is_dangling_link(&dir) {
+                    return Err(IoError::io(&dir, e));
+                }
+                dangling.push(dir);
+            }
         }
-        Ok(())
+        Ok(dangling)
     }
+}
+
+/// A symbolic link whose target doesn't exist.
+fn is_dangling_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && std::fs::metadata(path).is_err()
 }
 
 fn shared_logs_dir_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -174,6 +190,27 @@ mod tests {
         assert!(paths.sequence_backup_dir().is_dir());
         assert!(paths.element_template_dir().is_dir());
         assert!(paths.effect_defaults_dir().is_dir());
+    }
+
+    #[test]
+    fn a_dangling_media_link_is_skipped_not_fatal() {
+        let dir = crate::test_dir("paths-dangling-media");
+        let paths = DataPaths::new(dir.join("Vixen 3"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        std::os::unix::fs::symlink(dir.join("unplugged drive/Media"), paths.media_dir()).unwrap();
+        assert_eq!(paths.ensure_directories().unwrap(), vec![paths.media_dir()]);
+        assert!(paths.media_dir().symlink_metadata().unwrap().file_type().is_symlink(), "the link is left alone");
+        assert!(!dir.join("unplugged drive").exists(), "nothing is made at the link's target");
+        assert!(paths.module_data_dir().join("Video").is_dir() && paths.effect_defaults_dir().is_dir());
+    }
+
+    #[test]
+    fn a_file_in_a_folder_s_place_still_fails() {
+        let dir = crate::test_dir("paths-file-in-place");
+        let paths = DataPaths::new(dir.join("Vixen 3"));
+        std::fs::create_dir_all(paths.root()).unwrap();
+        std::fs::write(paths.media_dir(), b"").unwrap();
+        assert!(paths.ensure_directories().is_err());
     }
 
     #[test]

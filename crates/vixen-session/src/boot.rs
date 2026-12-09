@@ -227,7 +227,9 @@ impl AppCore {
         logging::info(SYSTEM_LOGGER, "Vixen System starting up...");
         progress.report(10, "Preparing modules");
         let paths = DataPaths::new(trim_trailing_separator(root));
-        paths.ensure_directories()?;
+        for link in paths.ensure_directories()? {
+            logging::warn(SYSTEM_LOGGER, &format!("{} links to a folder that isn't there (a disconnected drive?); its files are missing until it's back.", link.display()));
+        }
         progress.report(20, "Loading modules");
 
         progress.report(30, "Loading system config");
@@ -995,6 +997,20 @@ mod tests {
         assert!(core.save_module_config().unwrap());
         assert!(dir.join("SystemData/SystemConfig.xml").is_file());
         assert!(dir.join("SystemData/ModuleStore.xml").is_file());
+    }
+
+    #[test]
+    fn a_profile_whose_media_links_to_a_missing_drive_still_opens_and_says_so() {
+        let dir = temp_dir("dangling-media");
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("Media");
+        std::os::unix::fs::symlink(dir.with_extension("unplugged").join("Media"), &media).unwrap();
+        logging::take_captured();
+        let core = start(&dir, muted());
+        let warning = format!("Warn|Vixen.Sys.VixenSystem|{} links to a folder that isn't there", media.display());
+        assert!(logging::take_captured().iter().any(|line| line.starts_with(&warning)));
+        assert!(media.symlink_metadata().unwrap().file_type().is_symlink());
+        drop(core);
     }
 
     #[test]
