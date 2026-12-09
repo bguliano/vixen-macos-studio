@@ -103,9 +103,21 @@ def audit(app: Path, resources: Path, required_arch: str) -> dict:
     if not source_files:
         errors.append(f"No source resources found: {resources}")
     total_bytes = 0
+    # STUDIO-BEGIN studio-icon-bundle-check: build_app.sh drops vanilla's icon and puts Studio's logo on the web page (B111)
+    studio_dropped = {Path("AppIcon.icns")}
+    studio_swapped = {Path("wwwroot/images/V3Logo.png"): resources / "images/StudioWebLogo.png"}
+    # STUDIO-END studio-icon-bundle-check
     for source in source_files:
         relative = source.relative_to(resources)
         target = bundled / relative
+        # STUDIO-BEGIN studio-icon-bundle-check-loop: check the Studio icon swap instead of vanilla's bytes (B111)
+        if relative in studio_dropped:
+            if target.exists():
+                errors.append(f"Vanilla resource should be dropped: {relative}")
+            total_bytes += source.stat().st_size
+            continue
+        source = studio_swapped.get(relative, source)
+        # STUDIO-END studio-icon-bundle-check-loop
         if not inside(target, app):
             errors.append(f"Resource resolves outside the bundle: {relative}")
         elif not target.is_file():

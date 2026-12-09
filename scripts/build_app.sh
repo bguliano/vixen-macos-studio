@@ -133,6 +133,10 @@ if [ -d "$WORK/swift/$CONFIG/Sparkle.framework" ]; then
 fi
 # STUDIO-END sparkle-bundle
 cp -R app/Resources/. "$APP/Contents/Resources/"
+# STUDIO-BEGIN studio-icon-bundle: Studio's logo on the web page (wwwroot stays byte-identical to upstream) and no vanilla icon (B111)
+cp app/Resources/images/StudioWebLogo.png "$APP/Contents/Resources/wwwroot/images/V3Logo.png"
+rm -f "$APP/Contents/Resources/AppIcon.icns"
+# STUDIO-END studio-icon-bundle
 cp "$ROOT/target/media-tools/bin/ffmpeg" "$ROOT/target/media-tools/bin/ffprobe" "$APP/Contents/Helpers/"
 mkdir -p "$APP/Contents/Resources/MediaTools"
 cp "$ROOT/target/media-tools/provenance/manifest.json" \

@@ -12,7 +12,7 @@ struct CheckForUpdatesSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("\(admin.version.versionName) Installed").font(.headline)
             HStack(alignment: .top, spacing: 16) {
-                if let image = VixenResources.image("images/VixenImage.png") {
+                if let image = VixenResources.image("images/StudioLogo.png") { // STUDIO: Studio's own logo (B111)
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()

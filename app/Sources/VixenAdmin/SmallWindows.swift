@@ -12,7 +12,7 @@ struct AboutView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 24) {
-                if let image = VixenResources.image("images/VixenImage.png") {
+                if let image = VixenResources.image("images/StudioLogo.png") { // STUDIO: Studio's own logo (B111)
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()

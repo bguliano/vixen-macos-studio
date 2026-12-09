@@ -62,6 +62,15 @@ Where Studio redesigned a window, it usually added its own view and left vanilla
 bypassed, so merges stay clean. Those pairs are listed in [`studio/replaced-views.txt`](studio/replaced-views.txt).
 After a merge, `scripts/studio_sync.sh` lists any of them vanilla changed, so the change can be ported by hand.
 
+## Icon and logo
+
+Studio has its own icon: the Vixen Lights mark redrawn with a midnight background and an RGB light ring (B111).
+`studio/branding/make_icon.py` generates it from vanilla's `app/Resources/AppIcon.icns`; its output ships as
+`app/Resources/StudioAppIcon.icns` (the app and the disk image's volume icon), `app/Resources/images/StudioLogo.png`
+(About and Check for Updates) and `app/Resources/images/StudioWebLogo.png`, which `scripts/build_app.sh` puts over the
+web page's `V3Logo.png` in the bundle only, so `wwwroot` stays byte-identical to upstream. Vanilla's `AppIcon.icns` and
+logos stay in the tree untouched, so merges never conflict on them; the bundle drops `AppIcon.icns`.
+
 ## Engine changes
 
 Studio may change the Rust engine (`crates/`). Each change is marked as above, and listed in the table below with the

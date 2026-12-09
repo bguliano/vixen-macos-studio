@@ -4,8 +4,8 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>Vixen</string>
-    <key>CFBundleIconFile</key><string>AppIcon</string>
-    <!-- STUDIO-BEGIN app-identity: own bundle id and name, so Studio installs beside vanilla with its own preferences -->
+    <!-- STUDIO-BEGIN app-identity: own bundle id, name and icon, so Studio installs beside vanilla with its own preferences -->
+    <key>CFBundleIconFile</key><string>StudioAppIcon</string>
     <key>CFBundleIdentifier</key><string>io.github.bguliano.vixen-macos-studio</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Vixen Studio</string>

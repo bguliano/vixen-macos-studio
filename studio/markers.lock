@@ -17,7 +17,7 @@
  },
  "block:app-identity": {
   "file": "app/Info.plist",
-  "hash": "357f99168b05089a"
+  "hash": "bf85010afacbbb6b"
  },
  "block:authoring-modules": {
   "file": "crates/vixen-session/src/lib.rs",
@@ -198,6 +198,10 @@
  "block:display-materialize": {
   "file": "crates/vixen-session/src/setup/commit.rs",
   "hash": "73786ef58dc7140c"
+ },
+ "block:dmg-volume-icon": {
+  "file": "scripts/make_dmg.sh",
+  "hash": "e2c409db4d13c4ec"
  },
  "block:dock-minimums": {
   "file": "app/Sources/VixenSequencer/SequencerContent.swift",
@@ -727,6 +731,18 @@
   "file": "app/Sources/VixenSequencer/StatusBarView.swift",
   "hash": "034b2e867c197250"
  },
+ "block:studio-icon-bundle": {
+  "file": "scripts/build_app.sh",
+  "hash": "90d4f0512b4bd5d9"
+ },
+ "block:studio-icon-bundle-check": {
+  "file": "scripts/check_app_bundle.py",
+  "hash": "c6fcf14788ecd627"
+ },
+ "block:studio-icon-bundle-check-loop": {
+  "file": "scripts/check_app_bundle.py",
+  "hash": "ef9250128fc79eb3"
+ },
  "block:studio-members-absent": {
   "file": "crates/vixen-io/src/params.rs",
   "hash": "f4a30f6507116225"
@@ -951,9 +967,17 @@
   "file": "app/Sources/VixenAdmin/AdministrationScene.swift",
   "hash": "c7fe51e34fda5910"
  },
+ "line:app/Sources/VixenAdmin/CheckForUpdatesSheet.swift:e84ed6eacd78f479": {
+  "file": "app/Sources/VixenAdmin/CheckForUpdatesSheet.swift",
+  "hash": "e84ed6eacd78f479"
+ },
  "line:app/Sources/VixenAdmin/SmallWindows.swift:8f1f7c3c23bd229a": {
   "file": "app/Sources/VixenAdmin/SmallWindows.swift",
   "hash": "8f1f7c3c23bd229a"
+ },
+ "line:app/Sources/VixenAdmin/SmallWindows.swift:e84ed6eacd78f479": {
+  "file": "app/Sources/VixenAdmin/SmallWindows.swift",
+  "hash": "e84ed6eacd78f479"
  },
  "line:app/Sources/VixenApp/VixenApp.swift:233796539a6cd025": {
   "file": "app/Sources/VixenApp/VixenApp.swift",

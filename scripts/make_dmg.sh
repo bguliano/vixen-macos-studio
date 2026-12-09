@@ -16,6 +16,10 @@ trap 'rm -rf "$STAGE"' EXIT
 echo "==> Disk image"
 ditto "$APP" "$STAGE/Vixen Studio.app"  # STUDIO: Studio's app name
 ln -s /Applications "$STAGE/Applications"
+# STUDIO-BEGIN dmg-volume-icon: the mounted disk image shows Studio's icon (B111)
+cp "$APP/Contents/Resources/StudioAppIcon.icns" "$STAGE/.VolumeIcon.icns"
+SetFile -a C "$STAGE"
+# STUDIO-END dmg-volume-icon
 rm -f "$DMG"
 hdiutil create -quiet -volname "Vixen Studio" -srcfolder "$STAGE" -fs APFS -format ULFO -ov "$DMG"  # STUDIO: Studio's volume name
 codesign --force --timestamp --sign "$IDENTITY" "$DMG"
