@@ -26,6 +26,8 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const REGISTRY_FILE: &str = "registry.json";
 pub const LOCK_FILE: &str = ".lock";
@@ -74,7 +76,7 @@ pub struct Registry {
     /// A note for the host log, e.g. that a damaged registry was set aside.
     pub warning: Option<String>,
     /// `Plugins/.lock`, flocked while this registry owns the folder. `None` means another process owns it.
-    lock: Option<fs::File>,
+    lock: Option<FolderLock>,
 }
 
 /// Creates `dir` (and parents) and makes it 0700, refusing a symlink in its place.
@@ -129,7 +131,7 @@ pub fn read_json(path: &Path, max: u64) -> Result<Option<Value>, String> {
 impl Registry {
     pub fn open(root: &Path) -> Result<Registry, String> {
         private_dir(root)?;
-        let lock = try_lock(root)?;
+        let lock = try_lock(root, RELEASED_LOCK_WAIT)?;
         let (records, warning) = load(root, lock.is_some());
         Ok(Registry { root: root.to_path_buf(), records, warning, lock })
     }
@@ -147,7 +149,7 @@ impl Registry {
     /// now; `Err` only for an unexpected lock failure.
     pub fn try_own(&mut self) -> Result<bool, String> {
         if self.lock.is_none() {
-            self.lock = try_lock(&self.root)?;
+            self.lock = try_lock(&self.root, Duration::ZERO)?;
             if self.lock.is_some() {
                 self.reload();
             }
@@ -174,10 +176,7 @@ impl Registry {
         if self.lock.is_some() {
             return Some(std::process::id());
         }
-        let mut text = String::new();
-        let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(self.root.join(LOCK_FILE)).ok()?;
-        file.take(32).read_to_string(&mut text).ok()?;
-        text.trim().parse().ok()
+        pid_in(&self.root.join(LOCK_FILE))
     }
 
     /// Why a change can't be made here: another process owns the folder.
@@ -400,10 +399,46 @@ fn load(root: &Path, owner: bool) -> (Map<String, Value>, Option<String>) {
     (records.into_iter().filter(|(id, value)| valid_plugin_id(id) && value.is_object()).collect(), warning)
 }
 
-/// Takes `root/.lock` without waiting and writes this pid into it. `Ok(None)` when another open file holds it.
-/// Rust opens files close-on-exec, so plugin processes never inherit (and so never keep) the lock.
-fn try_lock(root: &Path) -> Result<Option<fs::File>, String> {
+/// The plugin folders whose `.lock` a registry in this process holds right now (canonical paths).
+static HELD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How long [`Registry::open`] waits out a lock this process gave up but a starting child still holds.
+const RELEASED_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// `Plugins/.lock`, flocked. Dropping it gives the folder up.
+struct FolderLock {
+    key: PathBuf,
+    _file: fs::File,
+}
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        // Forgotten before the file closes, so an opener that still finds the lock taken knows it is on its way out.
+        held().retain(|k| k != &self.key);
+    }
+}
+
+/// The pid written into `.lock`, if it can be read.
+fn pid_in(path: &Path) -> Option<u32> {
+    let mut text = String::new();
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    file.take(32).read_to_string(&mut text).ok()?;
+    text.trim().parse().ok()
+}
+
+/// Takes `root/.lock` and writes this pid into it. `Ok(None)` when another open file holds it.
+///
+/// Rust opens files close-on-exec, so a plugin never keeps the lock once it runs. But a child that another thread is
+/// starting holds a copy of every descriptor between fork and exec, so a lock this process has just given up can
+/// stay taken for a moment. With `wait`, a lock that names this process while no registry here holds it is retried
+/// for up to `wait`; a lock held by another process, or by another registry in this one, is never waited for.
+fn try_lock(root: &Path, wait: Duration) -> Result<Option<FolderLock>, String> {
     let path = root.join(LOCK_FILE);
+    let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -413,15 +448,27 @@ fn try_lock(root: &Path) -> Result<Option<fs::File>, String> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    let deadline = Instant::now() + wait;
+    loop {
+        // Taken and recorded under one guard, so no opener here sees a fresh lock as one on its way out.
+        let mut holders = held();
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            holders.push(key.clone());
+            break;
+        }
         let error = std::io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::EWOULDBLOCK) => Ok(None),
-            _ => Err(format!("{}: {error}", path.display())),
-        };
+        if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
+            return Err(format!("{}: {error}", path.display()));
+        }
+        let released_here = !holders.contains(&key) && pid_in(&path) == Some(std::process::id());
+        drop(holders);
+        if !released_here || Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
     let _ = file.set_len(0).and_then(|_| file.write_all(std::process::id().to_string().as_bytes()));
-    Ok(Some(file))
+    Ok(Some(FolderLock { key, _file: file }))
 }
 
 #[cfg(test)]
@@ -536,6 +583,31 @@ mod tests {
         fs::write(root.join(REGISTRY_FILE), registry.to_string()).unwrap();
         let found = Registry::open(&root).unwrap().discover();
         assert_eq!(found.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["com.example.ok"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_lock_given_up_here_but_still_held_by_a_starting_child_is_waited_out() {
+        // B117: a child another thread was starting held a copy of the lock's descriptor after the host that took it
+        // was dropped, so the next host opened read-only. A clone of the descriptor stands in for the child's copy.
+        let root = temp("registry-released");
+        let mut first = Registry::open(&root).unwrap();
+        let copy = first.lock.as_ref().unwrap()._file.try_clone().unwrap();
+        first.release();
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(copy);
+        });
+        let started = Instant::now();
+        let second = Registry::open(&root).unwrap();
+        assert!(second.owns(), "the next opener came up read-only");
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        child.join().unwrap();
+        // A registry that still holds the lock is not waited for.
+        let started = Instant::now();
+        assert!(!Registry::open(&root).unwrap().owns());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        drop(second);
         fs::remove_dir_all(&root).unwrap();
     }
 
