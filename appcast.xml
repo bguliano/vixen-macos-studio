@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 10</title>
+      <pubDate>Wed, 09 Dec 2026 19:35:43 GMT</pubDate>
+      <sparkle:version>8890</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 10</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.10</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B122: Live Output reopens the way it was left (8706abc0d)&lt;/li&gt;&lt;li&gt;Backlog B117: wait out a plugin lock a starting child still holds (1f5505dc6)&lt;/li&gt;&lt;li&gt;Backlog B113: orphan plugin controller data no longer stays in ModuleStore.xml (e211f9d1b)&lt;/li&gt;&lt;li&gt;Backlog B111: Vixen Studio&amp;#x27;s own app icon (35589999d)&lt;/li&gt;&lt;li&gt;Backlog B112: linking a dev folder over an installed plugin no longer drops it from registry.json (5996b7467)&lt;/li&gt;&lt;li&gt;Backlog B119: a profile whose Media links to a missing drive still opens (aa85024ee)&lt;/li&gt;&lt;li&gt;Backlog B115: missing-plugin banner pushes the section down instead of overlapping it (75b4a68b3)&lt;/li&gt;&lt;li&gt;Backlog B114: studio-mcp docs test runs on a fresh profile (b3c4c45fd)&lt;/li&gt;&lt;li&gt;Plugins: move controllers to a newer installed plugin version (002634965)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.10/Vixen-Studio-3.13.4-studio-alpha.10.zip" sparkle:edSignature="YgdhEEvf6A9QjQfxAjsx61iHnsu9ZsOI7UrrEch6ON2WUiMp639xNvXwBwO7Un7TJm4TpSsVJkH6RND99/9jDg==" length="49849125" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 9</title>
       <pubDate>Mon, 30 Nov 2026 02:17:00 GMT</pubDate>
       <sparkle:version>8880</sparkle:version>
