@@ -51,6 +51,8 @@ ONSET_WINDOW_MS = 25.0
 PRESETS = {
     "default": {},
     "aligned": {"onsetMode": "aligned"},  # B92: attack-timed low band, quiet gate, beats and onsets onto the 16th grid
+    "checked": {"beatMode": "checked"},  # B129: kick-checked beat phase, fresh bar count at tempo changes, fills, beat lag
+    "checked-aligned": {"beatMode": "checked", "onsetMode": "aligned"},  # B129 + B92 together
 }
 
 

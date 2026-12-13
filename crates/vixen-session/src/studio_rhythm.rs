@@ -45,6 +45,45 @@ pub(super) struct Analysis {
     pub sections: Vec<Section>,
     /// Tempo segments: (first bar, bpm).
     pub tempo_map: Vec<(usize, f64)>,
+    /// What beatMode "checked" changed; None in classic.
+    pub repair: Option<BeatRepair>,
+}
+
+/// How music_rhythm places beats and bars. Classic (the default) is the tracker's beats as regrid repairs them. Checked
+/// (opt-in, B129, being evaluated with scripts/studio_beat_benchmark.py) also moves long stretches the tracker followed
+/// on the off-beat back onto the kick, counts bars afresh after a tempo change, takes drum fills as a sign of the next
+/// bar's 1, and moves each beat onto the onsets around it (the tracker's beats run 15-25 ms early).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BeatMode {
+    #[default]
+    Classic,
+    Checked,
+}
+
+impl BeatMode {
+    pub const NAMES: [&str; 2] = ["classic", "checked"];
+
+    /// The beatMode argument of music_rhythm.
+    pub fn from_args(a: &Value) -> Result<BeatMode, String> {
+        match a.get("beatMode").map(|v| v.as_str()) {
+            None | Some(Some("classic")) => Ok(BeatMode::Classic),
+            Some(Some("checked")) => Ok(BeatMode::Checked),
+            _ => Err("beatMode must be \"classic\" or \"checked\"".into()),
+        }
+    }
+}
+
+/// What beatMode "checked" did, for music_rhythm's beatRepair.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct BeatRepair {
+    /// Stretches (first and last moved beat, ms) moved by half a beat onto the kick.
+    pub half_beat: Vec<(f64, f64)>,
+    /// Beats where a tempo change starts a fresh bar count.
+    pub tempo_cuts: Vec<f64>,
+    /// Drum fills that pointed at a downbeat.
+    pub fills: usize,
+    /// Median move of the beats onto the onsets (ms; positive = later).
+    pub beat_shift: f64,
 }
 
 /// Bars from the tracker's downbeats (the last bar as long as the median), each with its beats, tempo and level.
@@ -442,13 +481,20 @@ fn fit(grid: &[f64], detected: &[onsets::Onset], from: f64, to: f64) -> f64 {
 /// its onsets better.
 /// The downbeat is the beat phase (of 4) where the level jumps (sections enter on 1), the low hits fall on 1 and 3
 /// and the backbeat (mid) on 2 and 4, with the tracker's own bar phase breaking ties. Returns bar starts and beats.
-fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected: &[onsets::Onset]) -> (Vec<f64>, Vec<f64>) {
+/// With `checked` (beatMode "checked"), off-beat stretches are first moved onto the kick (kick_phase), each tempo change
+/// starts a fresh bar count, and drum fills count towards the bar phase; `repair` says what changed.
+fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected: &[onsets::Onset], mut repair: Option<&mut BeatRepair>) -> (Vec<f64>, Vec<f64>) {
     let Some((start, end)) = music_span(samples, sr) else { return (bar_starts.to_vec(), beats.to_vec()) };
     let mut periods: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
     let dominant = percentile(periods.clone(), 0.5);
     let mut beats: Vec<f64> = beats.iter().copied().filter(|t| *t >= start - 0.25 * dominant && *t < end).collect();
     if beats.len() < 16 || dominant <= 0.0 {
         return (bar_starts.to_vec(), beats);
+    }
+    if let Some(r) = repair.as_deref_mut() {
+        let (moved, spans) = kick_phase(&beats, detected);
+        beats = moved;
+        r.half_beat = spans;
     }
     periods = beats.windows(2).map(|w| w[1] - w[0]).collect();
     let steady = |i: usize| periods[i..i + 8].iter().all(|p| (p / dominant - 1.0).abs() <= 0.06);
@@ -511,6 +557,11 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
             }
         }
     }
+    if let Some(r) = repair.as_deref_mut() {
+        r.tempo_cuts = tempo_cuts(&beats);
+        cuts.extend(r.tempo_cuts.iter().map(|t| t - 1.0));
+    }
+    let (fills, in_fill) = if repair.is_some() { fill_ends(&beats, detected) } else { (vec![0.0; beats.len()], vec![false; beats.len()]) };
     // Beat phase, chosen on each side of a repaired breakdown (whose length need not be whole bars): level jumps of 3 dB
     // or more (capped at 12) a beat apart, skipping the music's first entrance, and the low/mid balance on each beat.
     cuts.sort_by(f64::total_cmp);
@@ -523,10 +574,27 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
         if to <= from {
             continue;
         }
-        let (mut entrance, mut backbeat, mut hits) = ([0.0; 4], [0.0; 4], 0.0);
+        if repair.is_some() {
+            // A fresh count (after a tempo change, or a stretch moved by half a beat) takes the tracker's bar phase in
+            // that passage when it has one: the previous passage's phase doesn't carry over a count that may have slipped.
+            let own = bar_starts.iter().find_map(|b| (from..to).find(|i| (beats[*i] - b).abs() < 0.25 * dominant)).map(|i| i % 4);
+            prior = own.or(prior);
+        }
+        let (mut entrance, mut backbeat, mut hits, mut fill) = ([0.0; 4], [0.0; 4], 0.0, [0.0; 4]);
         for i in from..to {
-            if i > 0 && i + 1 < beats.len() && beats[i] > start + 2.0 * dominant {
-                let rise = level(samples, sr, beats[i], beats[i + 1]) - level(samples, sr, beats[i - 1], beats[i]);
+            fill[i % 4] += fills[i];
+            // A fill's burst of drums is no entrance (it starts on beat 3 or 4, not on 1).
+            if i > 0 && i + 1 < beats.len() && beats[i] > start + 2.0 * dominant && !in_fill[i] {
+                let jump = |k: usize| level(samples, sr, beats[k], beats[k + 1]) - level(samples, sr, beats[k - 1], beats[k]);
+                let mut rise = jump(i);
+                // Checked: only what a jump adds to the same beat's jump a bar before or after (the smaller, fills left
+                // out), so a groove that is louder on one beat of every bar (a syncopated kick after 3) is no entrance,
+                // while a build that rises bar after bar still is.
+                if repair.is_some() && rise > 3.0 {
+                    let near = [i.checked_sub(4).filter(|k| *k >= 1), Some(i + 4).filter(|k| k + 1 < beats.len())];
+                    let usual = near.into_iter().flatten().filter(|k| !in_fill[*k]).map(jump).reduce(f64::min);
+                    rise -= usual.unwrap_or(0.0).max(0.0);
+                }
                 entrance[i % 4] += (rise - 3.0).clamp(0.0, 9.0);
             }
             let (low, mid) = (hit(detected, 0, beats[i]), hit(detected, 1, beats[i]));
@@ -540,10 +608,13 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
         let backbeat = backbeat.map(|b| (b / (0.25 * hits).max(1.0)).clamp(-1.0, 1.0));
         let phase = (0..4)
             .max_by(|a, b| {
-                let score = |p: usize| entrance[p] + 0.5 * backbeat[p] + if prior == Some(p) { 0.3 } else { 0.0 };
+                let score = |p: usize| entrance[p] + 0.5 * backbeat[p] + FILL_WEIGHT * fill[p] + if prior == Some(p) { 0.3 } else { 0.0 };
                 score(*a).total_cmp(&score(*b))
             })
             .unwrap_or(0);
+        if let Some(r) = repair.as_deref_mut() {
+            r.fills += (from..to).filter(|i| i % 4 == phase && fills[*i] > 0.0).count();
+        }
         starts.extend((from..to).filter(|i| i % 4 == phase).map(|i| beats[i]));
         prior = Some(phase);
         from = to;
@@ -551,9 +622,158 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
     (starts, beats)
 }
 
+/// Beats each side of a beat over which kick_phase weighs the kick on the beat against the kick on the half-beat.
+const PHASE_WINDOW: usize = 16;
+/// The shortest stretch (beats) kick_phase moves: a few bars of a song whose kick plays off the beat stay as tracked.
+const PHASE_RUN: usize = 32;
+/// The half-beats must carry this many times the beats' low-band strength, and PHASE_MARGIN more per beat.
+const PHASE_RATIO: f64 = 1.3;
+const PHASE_MARGIN: f64 = 0.15;
+
+/// Vixen's tracker sometimes follows the off-beat through a whole passage (Sandstorm: off-beat bass and hats outweigh the
+/// kick in its broadband onset function). Where, over PHASE_RUN beats or more, the low band (the kick) hits clearly harder
+/// on the half-beats than on the beats, those beats move to the half-beats; the stretch extends beat by beat while the
+/// next beat beyond it still has the stronger kick on its half-beat (the tracker drifts in and out over a few beats). At each seam a beat closer than 0.7 of the local period to the previous one goes and a gap of
+/// 1.5 periods or more gets evenly spaced beats. Returns the beats and the moved stretches (first and last moved beat).
+fn kick_phase(beats: &[f64], detected: &[onsets::Onset]) -> (Vec<f64>, Vec<(f64, f64)>) {
+    let n = beats.len();
+    if n < PHASE_RUN {
+        return (beats.to_vec(), Vec::new());
+    }
+    let half_of = |i: usize| if i + 1 < n { (beats[i] + beats[i + 1]) / 2.0 } else { beats[i] + (beats[i] - beats[i - 1]) / 2.0 };
+    let on: Vec<f64> = beats.iter().map(|t| hit(detected, 0, *t)).collect();
+    let half: Vec<f64> = (0..n).map(|i| hit(detected, 0, half_of(i))).collect();
+    let sums = |a: usize, b: usize| (on[a..b].iter().sum::<f64>(), half[a..b].iter().sum::<f64>());
+    let flag: Vec<bool> = (0..n)
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(PHASE_WINDOW), (i + PHASE_WINDOW + 1).min(n));
+            let (o, h) = sums(a, b);
+            h >= PHASE_RATIO * o && (h - o) / (b - a) as f64 >= PHASE_MARGIN
+        })
+        .collect();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !flag[i] {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && flag[j] {
+            j += 1;
+        }
+        if j - i >= PHASE_RUN {
+            let (mut a, mut b) = (i, j);
+            while a > 0 && half[a - 1] > on[a - 1] {
+                a -= 1;
+            }
+            while b < n && half[b] > on[b] {
+                b += 1;
+            }
+            spans.push((a, b));
+        }
+        i = j;
+    }
+    if spans.is_empty() {
+        return (beats.to_vec(), Vec::new());
+    }
+    let mut moved = beats.to_vec();
+    for &(a, b) in &spans {
+        for k in a..b {
+            moved[k] = half_of(k);
+        }
+    }
+    let periods: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+    let local = |k: usize| percentile(periods[k.saturating_sub(4)..(k + 4).min(periods.len())].to_vec(), 0.5);
+    let mut out: Vec<f64> = Vec::with_capacity(n);
+    for (k, &t) in moved.iter().enumerate() {
+        if let Some(&last) = out.last() {
+            let (gap, period) = (t - last, local(k));
+            if gap < 0.7 * period {
+                continue;
+            }
+            let count = (gap / period).round() as usize;
+            out.extend((1..count).map(|m| last + gap * m as f64 / count as f64));
+        }
+        out.push(t);
+    }
+    (out, spans.iter().map(|(a, b)| (moved[*a], moved[b - 1])).collect())
+}
+
+/// Where the tempo changes by more than 8% between the 4 beat periods before a beat and the 4 after it (the biggest such
+/// change within 8 beats): the beats that start the new tempo. A tracker crossing a tempo change often gains or loses a
+/// beat or two, so the bar count starts afresh there.
+fn tempo_cuts(beats: &[f64]) -> Vec<f64> {
+    let p: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+    // Found on the middle two of the 4 periods each side (a stray period doesn't count), placed on the means (the
+    // exact beat where the new tempo starts).
+    let change = |i: usize, f: fn(&[f64]) -> f64| (f(&p[i..i + 4]) / f(&p[i - 4..i])).ln().abs();
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let mut cuts = Vec::new();
+    let mut i = 4;
+    while i + 4 <= p.len() {
+        if change(i, median4) > 0.08f64.ln_1p() {
+            let best = (i..(i + 8).min(p.len() - 3)).max_by(|a, b| change(*a, mean).total_cmp(&change(*b, mean))).unwrap_or(i);
+            cuts.push(beats[best]);
+            i = best + 8;
+        } else {
+            i += 1;
+        }
+    }
+    cuts
+}
+
+/// The mean of the middle two of four periods.
+fn median4(p: &[f64]) -> f64 {
+    let mut v = p.to_vec();
+    v.sort_by(f64::total_cmp);
+    (v[1] + v[2]) / 2.0
+}
+
+/// How much a drum fill counts towards the bar phase, per fill (one capped entrance counts 1).
+const FILL_WEIGHT: f64 = 0.5;
+
+/// Drum fills: runs of one to four beats with at least two more mid/high onsets (strength 0.2 or more) each than the
+/// passage's usual beat, followed by a beat back to normal, where fills lead (the next bar's 1). Returns per beat how
+/// strongly it ends a fill (0..1, by how far the last fill beat stands above the beat after it) and whether it is part of
+/// one. Counts from just before each beat (the tracker's beats run early).
+fn fill_ends(beats: &[f64], detected: &[onsets::Onset]) -> (Vec<f64>, Vec<bool>) {
+    let n = beats.len();
+    let hits: Vec<f64> = detected.iter().filter(|o| o.band > 0 && o.strength >= 0.2).map(|o| o.time_ms).collect();
+    let count = |from: f64, to: f64| (hits.partition_point(|t| *t < to - 10.0) - hits.partition_point(|t| *t < from - 10.0)) as f64;
+    let density: Vec<f64> = (0..n).map(|i| count(beats[i], beats.get(i + 1).copied().unwrap_or(beats[i] + (beats[i] - beats[i.max(1) - 1])))).collect();
+    let usual = percentile(density.clone(), 0.5);
+    let dense: Vec<bool> = density.iter().map(|d| *d >= usual + 2.0).collect();
+    let (mut ends, mut in_fill) = (vec![0.0; n], vec![false; n]);
+    let mut i = 0;
+    while i < n {
+        if !dense[i] {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < n && dense[j] {
+            j += 1;
+        }
+        if j - i <= 4 && j < n {
+            let excess = density[j - 1] - usual.max(density[j]);
+            ends[j] = ((excess - 1.0) / 3.0).clamp(0.0, 1.0);
+            in_fill[i..j].iter_mut().for_each(|f| *f = true);
+        }
+        i = j;
+    }
+    (ends, in_fill)
+}
+
+#[cfg(test)]
 pub(super) fn analyze(samples: &[f32], sample_rate: u32, bar_starts: &[f64], beats: &[f64], detected: &[onsets::Onset]) -> Analysis {
+    analyze_beats(samples, sample_rate, bar_starts, beats, detected, BeatMode::Classic)
+}
+
+fn analyze_beats(samples: &[f32], sample_rate: u32, bar_starts: &[f64], beats: &[f64], detected: &[onsets::Onset], beat: BeatMode) -> Analysis {
     let sr = f64::from(sample_rate);
-    let (bar_starts, beats) = regrid(samples, sr, bar_starts, beats, detected);
+    let mut repair = (beat == BeatMode::Checked).then(BeatRepair::default);
+    let (bar_starts, beats) = regrid(samples, sr, bar_starts, beats, detected, repair.as_mut());
     let bars = bars(samples, sr, &bar_starts, &beats);
     let starts: Vec<f64> = bars.iter().map(|b| b.start).collect();
     let grid = onsets::slot_grid(&starts, detected);
@@ -595,7 +815,7 @@ pub(super) fn analyze(samples: &[f32], sample_rate: u32, bar_starts: &[f64], bea
     let group_threshold = (threshold - 0.08).max(0.72);
     let sections = if n == 0 { Vec::new() } else { sections(&s, &bars, &grid, &boundaries(&novelty(&s, &bars)), group_threshold) };
     let tempo_map = tempo_map(&bars);
-    Analysis { bars, grid, repeat_of, repeats, sections, tempo_map }
+    Analysis { bars, grid, repeat_of, repeats, sections, tempo_map, repair }
 }
 
 /// Onsets at most this far from a 16th of music_rhythm's grid are moved onto it (onsetMode "aligned").
@@ -721,9 +941,15 @@ pub(super) fn snap_onsets(bar_starts: &[f64], detected: &mut Vec<onsets::Onset>)
 /// Onsets and the rhythm analysis in a mode: classic is detect + analyze; aligned detects with attack timing and the
 /// quiet gate, analyzes, then snaps the onsets to the analysis's 16th grid and rebuilds the slot table from them.
 pub(super) fn analyze_with(samples: &[f32], sample_rate: u32, bar_starts: &[f64], beats: &[f64], mode: onsets::Mode) -> (Vec<onsets::Onset>, Analysis, Option<Aligned>) {
+    analyze_modes(samples, sample_rate, bar_starts, beats, mode, BeatMode::Classic)
+}
+
+/// analyze_with in a beat mode too: checked repairs the beats in regrid and re-phases them onto the onsets as aligned
+/// mode does, leaving classic onsets as they are.
+pub(super) fn analyze_modes(samples: &[f32], sample_rate: u32, bar_starts: &[f64], beats: &[f64], mode: onsets::Mode, beat: BeatMode) -> (Vec<onsets::Onset>, Analysis, Option<Aligned>) {
     let mut detected = onsets::detect_with(samples, sample_rate, mode.options());
-    let mut analysis = analyze(samples, sample_rate, bar_starts, beats, &detected);
-    if mode == onsets::Mode::Classic || analysis.bars.is_empty() {
+    let mut analysis = analyze_beats(samples, sample_rate, bar_starts, beats, &detected, beat);
+    if (mode == onsets::Mode::Classic && beat == BeatMode::Classic) || analysis.bars.is_empty() {
         return (detected, analysis, None);
     }
     // Re-phase the repaired beats onto the onsets, then rebuild the bars from them (bar indices, so sections and repeats,
@@ -738,6 +964,13 @@ pub(super) fn analyze_with(samples: &[f32], sample_rate: u32, bar_starts: &[f64]
     let grid_shift = percentile(all.iter().zip(&moved).map(|(a, b)| b - a).collect(), 0.5);
     let sr = f64::from(sample_rate);
     analysis.bars = bars(samples, sr, &starts, &moved);
+    if let Some(r) = analysis.repair.as_mut() {
+        r.beat_shift = grid_shift;
+    }
+    if mode == onsets::Mode::Classic {
+        analysis.grid = onsets::slot_grid(&starts, &detected);
+        return (detected, analysis, None);
+    }
     let mut aligned = snap_onsets(&starts, &mut detected);
     aligned.grid_shift = grid_shift;
     analysis.grid = onsets::slot_grid(&starts, &detected);
@@ -754,6 +987,8 @@ pub(super) fn alignment_json(aligned: &Aligned) -> Value {
     out.insert("beatShiftMs".into(), json!(round(aligned.grid_shift, 1)));
     Value::Object(out)
 }
+
+pub(super) const BEAT_REPAIR_FORMAT: &str = "beatMode checked: halfBeatMs = stretches [first, last moved beat] the tracker followed on the off-beat, moved half a beat onto the kick (the low band hit clearly harder on the half-beats for 32 beats or more); tempoCutsMs = beats where a tempo change starts a fresh bar count; fillDownbeats = downbeats that follow a drum fill (fills count towards which beat is 1); beatShiftMs = median move of the beats onto the onsets around them (the tracker's beats run 15-25 ms early). Beats, downbeats and the slot table in this result are the repaired ones.";
 
 pub(super) const ALIGNMENT_FORMAT: &str = "onsetMode aligned: low-band onsets timed to the hit's 200-500 Hz attack (up to 30 ms earlier), low picks dropped where the bass is near silent, each beat moved (up to 30 ms) onto the onsets around it (the tracker's beats run 15-25 ms early; beatShiftMs is the median move, and downbeats/beats in this result are the moved ones), and onsets within 5 ms of a 16th of music_rhythm's bar grid moved onto it (only in bands whose confidence is 0.25 or more). gridAlignment per band, measured before snapping: onsets on or after the first bar, how many lie within 8 ms of a 16th, how many were snapped, the median offset from the nearest 16th (positive = late), and confidence 0..1 = how much more often than chance the band's onsets fall within 8 ms of a 16th.";
 
@@ -978,11 +1213,11 @@ struct Run {
     aligned: Option<Aligned>,
 }
 
-fn run(core: &AppCore, media: &str, mode: onsets::Mode) -> Result<Run, String> {
+fn run(core: &AppCore, media: &str, mode: onsets::Mode, beat: BeatMode) -> Result<Run, String> {
     let audio = analysis_audio(core, media)?;
     let duration = audio.duration().total_ms();
     let (_, bar_starts, beats) = track(&audio)?;
-    let (detected, analysis, aligned) = analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
+    let (detected, analysis, aligned) = analyze_modes(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode, beat);
     if analysis.bars.is_empty() {
         return Err("No bars were detected in this media (too short, or no steady beat)".into());
     }
@@ -1026,7 +1261,8 @@ fn estimated_sections(analysis: &Analysis, duration: f64) -> Vec<Value> {
 pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
     let (media, shared) = source(core, a)?;
     let mode = onsets::Mode::from_args(a)?;
-    let Run { audio, duration, detected, analysis, aligned, .. } = run(core, &media, mode)?;
+    let beat = BeatMode::from_args(a)?;
+    let Run { audio, duration, detected, analysis, aligned, .. } = run(core, &media, mode, beat)?;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
     let (from, to) = match a.get("rangeMs").and_then(Value::as_array) {
         Some(r) => (r[0].as_f64().unwrap_or(0.0), r[1].as_f64().unwrap_or(f64::MAX)),
@@ -1124,6 +1360,16 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
         out["gridAlignment"] = alignment_json(aligned);
         out["gridAlignmentFormat"] = json!(ALIGNMENT_FORMAT);
     }
+    if let Some(r) = &analysis.repair {
+        out["beatMode"] = json!("checked");
+        out["beatRepair"] = json!({
+            "halfBeatMs": r.half_beat.iter().map(|(a, b)| json!([round(*a, 0), round(*b, 0)])).collect::<Vec<_>>(),
+            "tempoCutsMs": r.tempo_cuts.iter().map(|t| round(*t, 0)).collect::<Vec<_>>(),
+            "fillDownbeats": r.fills,
+            "beatShiftMs": round(r.beat_shift, 1),
+        });
+        out["beatRepairFormat"] = json!(BEAT_REPAIR_FORMAT);
+    }
     if include("energy") {
         let step = a.get("energyStepMs").and_then(Value::as_f64).unwrap_or(250.0);
         let samples = audio.mono();
@@ -1187,7 +1433,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
 /// music_rhythm's slot table, 8, 4 for beats, 1 for downbeats), from the same repaired downbeats, extended back to 0 at
 /// the first bar's spacing. Sorted.
 pub(super) fn grid_points(core: &AppCore, media: &str, per_bar: usize) -> Result<Vec<f64>, String> {
-    Ok(bar_grid(&run(core, media, onsets::Mode::Classic)?.analysis.bars, per_bar))
+    Ok(bar_grid(&run(core, media, onsets::Mode::Classic, BeatMode::Classic)?.analysis.bars, per_bar))
 }
 
 fn bar_grid(bars: &[Bar], per_bar: usize) -> Vec<f64> {
@@ -1214,7 +1460,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
             Some(_) => filename(a, "media")?,
             None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio; pass media, or give every section a startMs")?,
         };
-        Some(run(core, &media, onsets::Mode::Classic)?)
+        Some(run(core, &media, onsets::Mode::Classic, BeatMode::Classic)?)
     } else {
         None
     };
@@ -1308,7 +1554,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
     }))
 }
 
-pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250); sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's 16ths; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. Reads only; no playback.";
+pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250); sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's 16ths; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. beatMode \"checked\" (opt-in; default \"classic\") moves passages the tracker followed on the off-beat onto the kick, restarts the bar count at tempo changes, takes drum fills as a sign of the next bar's 1 and moves beats onto the onsets around them (the tracker's run ~20 ms early); it adds beatRepair (halfBeatMs, tempoCutsMs, fillDownbeats, beatShiftMs). Reads only; no playback.";
 
 pub(super) const SECTION_MARKS_DESCRIPTION: &str = "Write named section marks (intro, verse, chorus, bridge, drop, outro or any name) to a sequence as one mark collection, in one undo step: each mark starts a section, lasts until the next, and its text is the section's name. sections [{name, startMs|bar}] gives them (bar is a 1-based bar number from music_rhythm, placed on that bar's downbeat); without sections the estimate from music_rhythm is written. The collection is \"Sections\" unless collection names another; an existing collection of that name is replaced (replace:false refuses instead). music_rhythm reads the collection back, so hand-moved or retyped marks are what later analysis reports. Returns the collection id and each section's start, end and bar.";
 
@@ -1324,6 +1570,7 @@ pub(super) fn rhythm_schema() -> Value {
         "sectionsCollection": {"type":"string","minLength":1,"maxLength":256,"examples":["Sections"]},
         "onsetMode": onset_mode_schema(),
         "beatChecks": {"type":"boolean","description":"true adds per-bar beat checks (checks on each bar row: on/off-beat onset strength and 16th-grid share per band, hits on and between beats, a tempo-octave hint) and sectionChecks (the same per section, with a phase verdict). Default false."},
+        "beatMode": {"type":"string","enum":BeatMode::NAMES,"description":"classic (default): the tracker's beats as repaired. checked (opt-in, being evaluated): also moves passages tracked on the off-beat onto the kick, restarts the bar count at tempo changes, uses drum fills for the bar's 1 and moves beats onto the onsets (~20 ms later); adds beatRepair."},
     })
 }
 
@@ -1619,6 +1866,87 @@ mod tests {
     }
 
     #[test]
+    fn kick_phase_moves_an_off_beat_stretch_onto_the_kick() {
+        // 120 beats of 500 ms; the kick (low) on every beat, an off-beat bass (low, weaker) and hats (high) between.
+        let truth: Vec<f64> = (0..120).map(|k| 1000.0 + 500.0 * k as f64).collect();
+        let mut detected: Vec<onsets::Onset> = truth.iter().flat_map(|t| [onset(*t, 0, 0.9), onset(t + 250.0, 0, 0.3), onset(t + 250.0, 2, 0.9)]).collect();
+        detected.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        // The tracker follows the off-beat from beat 40 to beat 99: a slip of half a beat in, and back out.
+        let mut tracked: Vec<f64> = truth[..40].to_vec();
+        tracked.extend(truth[40..100].iter().map(|t| t + 250.0));
+        tracked.extend(&truth[100..]);
+        let (beats, spans) = kick_phase(&tracked, &detected);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        // Within a beat of the slips (the seam beats themselves are off the kick on either side).
+        assert!((spans[0].0 - truth[40]).abs() <= 500.0 && (spans[0].1 - truth[99]).abs() <= 500.0, "{spans:?}");
+        // Every beat is back on the kick, none lost or doubled at the seams.
+        assert_eq!(beats.len(), truth.len(), "{beats:?}");
+        assert!(beats.iter().zip(&truth).all(|(b, t)| (b - t).abs() < 1.0), "{beats:?}");
+        // Beats already on the kick stay as they are, and so does a short off-beat stretch (8 bars or less).
+        assert_eq!(kick_phase(&truth, &detected).0, truth);
+        let mut short = truth.clone();
+        short[40..64].iter_mut().for_each(|t| *t += 250.0);
+        assert!(kick_phase(&short, &detected).1.is_empty());
+    }
+
+    #[test]
+    fn tempo_cuts_mark_where_the_tempo_changes() {
+        let mut beats: Vec<f64> = (0..30).map(|k| 600.0 * k as f64).collect();
+        let last = *beats.last().unwrap();
+        beats.extend((1..30).map(|k| last + 450.0 * k as f64));
+        assert_eq!(tempo_cuts(&beats), vec![last]);
+        // A steady tempo with a little jitter has none.
+        let steady: Vec<f64> = (0..60).map(|k| 500.0 * k as f64 + if k % 3 == 0 { 8.0 } else { 0.0 }).collect();
+        assert!(tempo_cuts(&steady).is_empty());
+    }
+
+    #[test]
+    fn fills_point_at_the_next_bar() {
+        // 8 bars of 4 beats: hats on the 8ths (high), snare on 2 and 4 (mid); bar 4 ends with two beats of 16th snares.
+        let beats: Vec<f64> = (0..32).map(|k| 500.0 * k as f64).collect();
+        let mut detected = Vec::new();
+        for (k, &t) in beats.iter().enumerate() {
+            if k == 14 || k == 15 {
+                detected.extend((0..4).map(|s| onset(t + 125.0 * s as f64, 1, 0.8)));
+                detected.extend((0..4).map(|s| onset(t + 125.0 * s as f64 + 1.0, 2, 0.8)));
+            } else {
+                detected.extend([onset(t, 2, 0.6), onset(t + 250.0, 2, 0.6)]);
+                if k % 2 == 1 {
+                    detected.push(onset(t + 1.0, 1, 0.7));
+                }
+            }
+        }
+        detected.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+        let (ends, in_fill) = fill_ends(&beats, &detected);
+        let pointed: Vec<usize> = (0..32).filter(|i| ends[*i] > 0.0).collect();
+        assert_eq!(pointed, vec![16]);
+        assert!(ends[16] >= 0.9, "{}", ends[16]);
+        assert_eq!((0..32).filter(|i| in_fill[*i]).collect::<Vec<_>>(), vec![14, 15]);
+    }
+
+    #[test]
+    fn checked_beats_rephase_early_beats_and_keep_classic_onsets() {
+        let (samples, bars, beats) = song(&[(4, 2000.0, false), (12, 2000.0, true)]);
+        let early = |v: &[f64]| v.iter().map(|t| t - 20.0).collect::<Vec<_>>();
+        let (detected, a, aligned) = analyze_modes(&samples, SR, &early(&bars), &early(&beats), onsets::Mode::Classic, BeatMode::Checked);
+        assert!(aligned.is_none());
+        assert_eq!(detected, onsets::detect(&samples, SR));
+        let repair = a.repair.expect("checked mode reports its repair");
+        assert!((repair.beat_shift - 20.0).abs() <= 4.0, "{repair:?}");
+        assert!(repair.half_beat.is_empty() && repair.tempo_cuts.is_empty(), "{repair:?}");
+        assert_eq!(a.bars.len(), 16);
+        for (bar, truth) in a.bars.iter().zip(&bars).skip(4) {
+            assert!((bar.start - truth).abs() <= 4.0, "{} vs {truth}", bar.start);
+        }
+        // The slot table follows the moved bars: the chorus hats sit in the even slots.
+        assert!(a.grid[8][2].iter().enumerate().all(|(s, v)| (*v >= 0.5) == (s % 2 == 0)), "{}", slot_text(&a.grid[8][2]));
+        // Classic stays as it was, without a repair.
+        let (_, c, _) = analyze_modes(&samples, SR, &early(&bars), &early(&beats), onsets::Mode::Classic, BeatMode::Classic);
+        assert!(c.repair.is_none());
+        assert!((c.bars[8].start - (bars[8] - 20.0)).abs() <= 1.0);
+    }
+
+    #[test]
     fn onset_mode_is_optional_on_the_tools() {
         use super::super::execute;
         let root = std::env::temp_dir().join(format!("studio-onset-mode-{}", uuid::Uuid::new_v4()));
@@ -1631,6 +1959,9 @@ mod tests {
             assert_eq!(aligned, fail(tool, json!({"media":"missing.mp3"})));
             assert_ne!(aligned, fail(tool, json!({"media":"missing.mp3","onsetMode":"snap"})));
         }
+        let checked = fail("music_rhythm", json!({"media":"missing.mp3","beatMode":"checked"}));
+        assert_eq!(checked, fail("music_rhythm", json!({"media":"missing.mp3"})));
+        assert!(fail("music_rhythm", json!({"media":"missing.mp3","beatMode":"kick"})).contains("beatMode"));
         core.studio_display.stop();
         drop(core);
         let _ = std::fs::remove_dir_all(root);

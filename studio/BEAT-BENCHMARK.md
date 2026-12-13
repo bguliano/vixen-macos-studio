@@ -15,7 +15,7 @@ scripts/studio_beat_benchmark.py --self-test                # the scoring arithm
 ```
 
 `--detector` picks a named preset (`PRESETS` in the script) and `--detector-args` adds any `music_rhythm` arguments, so
-an opt-in detector option (B92's `onsetMode: "aligned"`, preset `aligned`) is scored on the same songs as the default. `--songs` limits the run,
+an opt-in detector option (B92's `onsetMode: "aligned"`, preset `aligned`; B129's `beatMode: "checked"`, preset `checked`) is scored on the same songs as the default. `--songs` limits the run,
 `--min-strength` ignores weaker onsets. Songs missing from the Media folder are skipped with a note.
 
 ## References (`studio/benchmark/beats/`)
@@ -206,6 +206,52 @@ What it shows:
   chorus kick and off-beat bass weigh alike in the low band, so it says `unclear` (not `on`); the second chorus comes
   out `off`. Fewer than half of Sandstorm's off-beat bars are flagged per bar, so an agent should read `sectionChecks`
   and the bands' `balance`, not single bars.
+
+## B129's opt-in: `--detector checked` (`beatMode: "checked"`)
+
+`music_rhythm`'s `beatMode: "checked"` repairs the beat grid itself (B129), with the classic onsets left as they are:
+- **Off-beat stretches move onto the kick.** Where, for 32 beats or more, the low band hits clearly harder on the
+  half-beats than on the beats (1.3 times and 0.15 per beat more, over 16 beats each side), those beats move half a beat;
+  the seams are re-spaced so no beat is lost or doubled.
+- **A tempo change starts a fresh bar count** (the 4 periods before and after a beat differ by more than 8%): the
+  tracker often gains or loses a beat while it catches up, so the bar phase is chosen again after it, from the tracker's
+  own bar phase in that passage.
+- **Drum fills point at the next 1**: one to four beats with two or more extra mid/high onsets each, followed by a beat
+  back to normal, count towards that beat being a downbeat (half as much as a full section entrance), and a fill's own
+  burst no longer counts as an entrance. A level jump now only counts by what it adds to the same beat's jump a bar
+  before or after, so a groove that is louder on one beat of every bar is no entrance.
+- **Beats move onto the onsets** around them, as aligned mode does (B92's rephase), fixing the tracker's 15-25 ms lag
+  (B131).
+
+`beatRepair` in the result lists the moved stretches, tempo cuts, fill downbeats and the median beat move. Brackets:
+change against the default (2026-12-13, `studio` at 6f09191af; the default scores exactly as the baseline above).
+
+| Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
+|---|---|---|---|---|---|---|---|
+| christmas-canon | real, low | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
+| run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -5.2 (7.5) | 153.2 | 100% (+0.00) of 120 |
+| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 75% (+0.00) of 8 |
+| synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +1.8 (3.0) | 72.0 | 100% (+0.00) of 16 |
+| synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.2 | 100% (+0.00) of 22 |
+| synthetic-rock-tempo-change | synthetic, exact | 0.93 (-0.01) | 0.93 / 0.93 | 0.64 double | -0.0 (0.6) | 120.4 | 60% (+0.25) of 20 |
+| wizards-in-winter | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 double | +16.7 (11.4) | 148.4 | 100% (+0.00) of 113 |
+
+The onset table is unchanged (classic onsets). `--detector checked-aligned` (both opt-ins) scores the same beats
+(Sandstorm 0.90, rock downbeats 60%) on top of aligned mode's onset table, unchanged from the aligned run above.
+
+What it shows:
+- **Sandstorm is on the beat**: beat F 0.25 to 0.89. Both loud sections (about 31-85 s and 146-222 s) were tracked on
+  the off-beat and move; the drumless intro and the breakdown stay as tracked. The same test finds no stretch to move on
+  any other song (the closest, Wizards in Winter's intro, leans that way for under 32 beats).
+- **The beat lag is gone** where the grid is clear: -19..-23 ms to -1..+2 ms on the synthetic tracks, -20 to -5 ms on
+  Run Rudolph Run. Wizards in Winter and Christmas Canon move to +17 and +21 ms, as in aligned mode (their references
+  may sit early).
+- **Syncopated rock downbeats 35% to 60%**: after the tempo change the fills put the bars right (bars 9-20). The first
+  7 bars (before the change, no fill) still follow the tracker's bar phase, which is on beat 3 there: the groove alone
+  (kick on 1, 3 and the and of 3) doesn't say which kick is 1. The classic 35% was partly luck: its single bar count
+  slipped two beats at the tempo change.
+- Christmas Canon's double tempo is unchanged: checked mode corrects phase, not the metrical level (B126's checks
+  report that).
 
 ## Comparing a detector change
 
