@@ -1685,7 +1685,8 @@ impl DesignSession {
 
     // ----- keyboard
 
-    /// `OnKeyDown`. Plus and Minus need Control, as do the letter keys.
+    /// `OnKeyDown`. Plus and Minus need Control, as do the letter keys. Every key ends with `EndUpdate`, so a nudged
+    /// shape and its handles redraw at once, single selection included (VIX-4047).
     pub fn key_down(&mut self, key: Key, m: Modifiers) -> Change {
         let mut ch = Change::default();
         let only_ctrl = m.only_ctrl();

@@ -371,6 +371,24 @@ fn nudging_moves_by_one() {
     assert_scene_fresh(&s);
 }
 
+/// VIX-4047: a nudge of the single selected shape redraws it and its handles right away.
+#[test]
+fn nudging_one_shape_redraws_it_and_its_handles() {
+    let (mut s, a, _, _) = three_lines();
+    click(&mut s, 150, 100, NONE);
+    let before: Vec<[f32; 2]> = s.overlay().squares.iter().map(|q| q.center).collect();
+    assert!(!before.is_empty(), "the selected line shows its select points");
+    let ch = s.key_down(Key::Right, NONE);
+    assert!(ch.overlay_changed);
+    assert_eq!(ch.scene.len(), 1);
+    assert_eq!(left_top(&s, a), (101, 100));
+    let after: Vec<[f32; 2]> = s.overlay().squares.iter().map(|q| q.center).collect();
+    let moved: Vec<[f32; 2]> = before.iter().map(|c| [c[0] + 1.0, c[1]]).collect();
+    assert_eq!(after, moved, "the select points follow the shape");
+    assert_eq!(s.overlay().circles[0].center, [151.0, 90.0], "and so does the rotate handle");
+    assert_scene_fresh(&s);
+}
+
 // ----- resize and rotate handles
 
 #[test]
