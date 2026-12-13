@@ -5,7 +5,7 @@
 //! Sequence… (`vixen-ffi` `studio_marks_from_sequence.rs`) and the agent tool `marks_import_from_sequence` both build their candidates
 //! here and add them through the panel's import commit, one step on the sequence's Undo.
 use super::marks_panel::apply;
-use super::{filename, mark_effects::sequence_audio, rhythm::grid_points, string};
+use super::{beat_grid, filename, mark_effects::sequence_audio, rhythm::{beat_grid_points, grid_points}, string};
 use crate::{app::AppCore, marks as logic, sequence::SequenceSession};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -367,6 +367,10 @@ pub(super) fn music_grid(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a
         Some(_) => filename(a, "media")?,
         None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio to take a grid from; pass media, a profile Media filename")?,
     };
+    // The sequence's own Beat Grid (B127) when it is that audio's.
+    if let Some(grid) = beat_grid::for_media(&shared.lock(), &media) {
+        return Ok(Some(beat_grid_points(&grid, per_bar)));
+    }
     Ok(Some(grid_points(core, &media, per_bar)?))
 }
 

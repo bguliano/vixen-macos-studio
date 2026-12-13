@@ -53,11 +53,18 @@ pub(super) fn onset_marks(
     let prefix = if a.get("prefix").is_some() { string(a, "prefix")? } else { "Onsets" };
     let (detected, aligned) = match onsets::Mode::from_args(a)? {
         onsets::Mode::Classic => (onsets::detect(audio.mono(), audio.sample_rate()), None),
-        mode => {
-            let (_, bar_starts, beats) = super::track(&audio)?;
-            let (detected, _, aligned) = super::rhythm::analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
-            (detected, aligned)
-        }
+        mode => match super::beat_grid::for_media(&shared.lock(), &media) {
+            // Snapped to the sequence's Beat Grid (B127) when it has one.
+            Some(grid) => {
+                let (detected, _, aligned) = super::rhythm::analyze_fixed(audio.mono(), audio.sample_rate(), &grid.bar_starts(), &grid.beats, mode);
+                (detected, aligned)
+            }
+            None => {
+                let (_, bar_starts, beats) = super::track(&audio)?;
+                let (detected, _, aligned) = super::rhythm::analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
+                (detected, aligned)
+            }
+        },
     };
     let mut s = shared.lock();
     let length = s.length().total_ms();

@@ -161,7 +161,7 @@ walkthrough in [MCP-AGENT-GAPS.md](MCP-AGENT-GAPS.md); before these tools it too
 Beats, downbeats and hits from `music_rhythm` are estimates, and every placer above inherits their errors. This is how
 an agent reviews them before building, using `music_rhythm`'s beat checks and the checks of the beat benchmark
 (`scripts/studio_beat_benchmark.py`, results in [BEAT-BENCHMARK.md](BEAT-BENCHMARK.md)). It is a procedure, not a tool
-yet: the gaps it runs into are listed at the end and queued as backlog items.
+yet: corrections are written with `sequence_beat_grid` (step 7).
 
 1. **Read the song once:** `music_rhythm` with `include:["bars","onsets","sections"]` and `beatChecks:true`. Note
    `tempoMap` (a change that doesn't come back is fine; a short detour in the middle of a steady song, as on Sandstorm's
@@ -188,13 +188,22 @@ yet: the gaps it runs into are listed at the end and queued as backlog items.
    (count how many beats, it can change across a breakdown).
 6. **Quiet stretches.** Onsets in a band during a stretch where `energy` (or the band's own level, `energy.bands` with
    `energyBands:true`, B128) is far below the song's loud level are suspect; don't put effects on them.
-7. **Correct, then check again.** Today the only correction that sticks is sections: `sequence_section_marks` with the
-   right starts (by `startMs` where the bar numbers are wrong). For beats, write the corrected times as a new mark
-   collection with `marks_create` (one undo step) and point `effects_on_marks` at it; `music_rhythm` itself re-tracks
-   every time and won't see the correction. Record each correction (section, what was wrong, by how much) in your notes so it can
-   become a benchmark reference.
+7. **Correct, then check again.** Beats: `sequence_beat_grid` writes the sequence's `Beat Grid` mark collection (one
+   mark per beat, text `1` on a downbeat) and corrects it, one undo step per call. Once it exists, `music_rhythm`
+   (`beatSource: "Beat Grid"`), `music_analyze` and `sequence_onset_marks` with the `sequenceId`, `sequence_music_marks`
+   (so `effects_on_marks` snaps to the corrected beats) and the porting grid use it as given instead of re-tracking.
+   - `action:"write"` first: the grid as tracked now (`onsetMode:"aligned"` or `beatMode:"checked"` for beats already
+     moved onto the onsets), or `beatsMs`/`downbeatsMs` when you have the times.
+   - Early or late beats (`gridOffsetMs`, `beatLagMs`): `shift` with `shiftMs` (positive = later), e.g. `20`.
+   - `phase: "off"`: `flipPhase` (half a beat later; `toward:"earlier"` for earlier) over that section's `rangeMs`.
+   - `octaveHint` 2 or 0.5: `double` or `halve` over the section's `rangeMs`.
+   - Entrances landing on beat 2, 3 or 4: `barPhase` with that `bar` and `beat` (bars as `music_rhythm` numbers them
+     now); it counts bars of four from there to the end, or to `rangeMs`'s end.
+   - `clear` empties the grid; `music_rhythm` with `trackedBeats:true` shows the tracker's beats without clearing it.
+   Sections: `sequence_section_marks` with the right starts (by `startMs` where the bar numbers are wrong). Re-run
+   step 1 after each correction (the checks now measure the corrected beats) and undo one that made them worse.
+   Record each correction (section, what was wrong, by how much) in your notes so it can become a benchmark reference.
 
-Gaps before this can be a tool (backlog items, B125 follow-ups): there is no corrected beat grid an agent can write that
-`music_rhythm` and the onset tools read back (as `Sections` marks are), with shift, phase, tempo-octave and
-bar-phase-from-bar-N edits as one undo step. The per-bar checks of steps 2-4 are `beatChecks` (B126); how often they are right
+The gaps the first version of this procedure ran into are closed: band energy is `energyBands` (B128) and the corrected
+beat grid is `sequence_beat_grid` (B127). The per-bar checks of steps 2-4 are `beatChecks` (B126); how often they are right
 on the benchmark songs is in [BEAT-BENCHMARK.md](BEAT-BENCHMARK.md#beat-checks-b126).
