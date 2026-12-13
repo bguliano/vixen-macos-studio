@@ -10,6 +10,7 @@ cargo build -p studio-mcp                                   # the helper the sco
 scripts/studio_beat_benchmark.py --markdown                 # score today's detector (target/show-copy/Media)
 scripts/studio_beat_benchmark.py --json new.json --compare studio/benchmark/baseline-default.json   # against the baseline
 scripts/studio_beat_benchmark.py --detector aligned --compare studio/benchmark/baseline-default.json   # B92's opt-in
+scripts/studio_beat_benchmark.py --beat-checks --markdown   # also score music_rhythm's per-bar beat checks (B126)
 scripts/studio_beat_benchmark.py --self-test                # the scoring arithmetic and the synthetic renderer
 ```
 
@@ -164,6 +165,47 @@ What it shows:
   the attack re-timing drops some genuine soft low hits: worth a look before the default flips.
 - Phase and tempo-octave errors (Sandstorm on the off-beat, Canon at double tempo) and the rock track's downbeats are
   unchanged: aligned mode corrects timing, not the grid's choice.
+
+## Beat checks (B126)
+
+`music_rhythm` with `beatChecks: true` adds per-bar checks an agent reads instead of doing arithmetic on the onset lists
+(the beat review in [MCP-AGENT-GUIDE.md](MCP-AGENT-GUIDE.md), steps 2-4): per band the on-beat vs off-beat onset
+strength (within 20 ms of beats vs half-beats) and the share of onsets within 8 ms of the bar's 16ths; low/mid hits per
+beat on and between beats; a `phase` verdict (on / off / unclear) and an `octaveHint` (0.5 / 1 / 2); the same summed per
+section in `sectionChecks`. They measure around the beats moved by `beatLagMs`, the song's median onset offset from its
+beats and half-beats (11-18 ms on these songs): at the tracker's own beat times the 20 ms windows missed most on-beat
+hits (the synthetic electro track's phase was called wrong in every bar before the lag was added).
+
+`--beat-checks` scores them per bar against the reference: for each bar, the reference says whether its tracked beats
+are at the right tempo octave (0.5, 1 or 2 times the reference beat, within 20%) and, at the right octave, on the beat
+(within a fifth of a beat of reference beats) or off it (30-50% away). "Phase right" is of the bars with a verdict
+(`unclear` and `unknown` don't count), "off-beat bars flagged" of the bars that really are off-beat.
+
+2026-12-13, default detector:
+
+| Song | Bars | Phase called (of known) | Phase right | Off-beat bars flagged | Octave hinted (of known) | Octave right | Wrong-octave bars flagged |
+|---|---|---|---|---|---|---|---|
+| christmas-canon | 95 | 0 of 0 | – | 0 of 0 | 87 of 95 | 49% | 43 of 95 |
+| run-rudolph-run | 120 | 116 of 120 | 99% | 0 of 0 | 120 of 120 | 98% | 0 of 0 |
+| sandstorm | 125 | 70 of 114 | 80% | 38 of 84 | 107 of 119 | 98% | 0 of 0 |
+| synthetic-ballad-72 | 16 | 13 of 15 | 100% | 0 of 0 | 13 of 15 | 100% | 0 of 0 |
+| synthetic-electro-128 | 23 | 16 of 22 | 100% | 0 of 0 | 20 of 22 | 100% | 0 of 0 |
+| synthetic-rock-tempo-change | 20 | 18 of 18 | 100% | 0 of 0 | 19 of 19 | 95% | 0 of 1 |
+| wizards-in-winter | 113 | 86 of 112 | 80% | 0 of 0 | 112 of 113 | 94% | 0 of 1 |
+
+With `--detector aligned` the same except Sandstorm: phase right 86%, 56 of 86 off-beat bars flagged (attack-timed low
+onsets separate the kick from the off-beat bass better).
+
+What it shows:
+- **The octave hint is right in 93-100% of bars** wherever the tracker has the right tempo, and flags Christmas Canon's
+  double tempo in 45% of its bars and 4 of its 5 sections (`sectionChecks`). The hint for 0.5 rests on "nothing between
+  the beats at 100+ BPM, beats 2 and 4 weaker": B125's other songs have 0.5-1.7 low/mid hits between beats per beat in every section with a beat,
+  Canon 0.08-0.13. One Sandstorm breakdown section (sparse hits) gets a wrong 0.5.
+- **Phase verdicts are right in 99-100% of called bars on clear material** (the rock and synthetic tracks, Run Rudolph
+  Run) and 80% on Sandstorm and Wizards in Winter. On Sandstorm the check sees what the detector sees: in the first
+  chorus kick and off-beat bass weigh alike in the low band, so it says `unclear` (not `on`); the second chorus comes
+  out `off`. Fewer than half of Sandstorm's off-beat bars are flagged per bar, so an agent should read `sectionChecks`
+  and the bands' `balance`, not single bars.
 
 ## Comparing a detector change
 

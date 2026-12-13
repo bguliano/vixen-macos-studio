@@ -159,23 +159,30 @@ walkthrough in [MCP-AGENT-GAPS.md](MCP-AGENT-GAPS.md); before these tools it too
 ## Reviewing beats section by section (planned AI-assisted pass)
 
 Beats, downbeats and hits from `music_rhythm` are estimates, and every placer above inherits their errors. This is how
-an agent reviews them before building, using only today's tools and the checks of the beat benchmark
+an agent reviews them before building, using `music_rhythm`'s beat checks and the checks of the beat benchmark
 (`scripts/studio_beat_benchmark.py`, results in [BEAT-BENCHMARK.md](BEAT-BENCHMARK.md)). It is a procedure, not a tool
 yet: the gaps it runs into are listed at the end and queued as backlog items.
 
-1. **Read the song once:** `music_rhythm` with `include:["bars","onsets","sections"]`. Note `tempoMap` (a change that
-   doesn't come back is fine; a short detour in the middle of a steady song, as on Sandstorm's breakdown, is suspect)
-   and the sections. Work one section at a time with `rangeMs`.
-2. **Tempo octave.** Count onsets per beat in the loudest band: a beat with almost no low or mid hits on it and strong
-   hits halfway between means the tracker runs at double tempo (Christmas Canon: 133 BPM for a 66 BPM ballad); hits on
-   every other beat only means half tempo. The benchmark's "other level F" is this check against a reference.
-3. **Beat phase (on-beat or off-beat).** Sum the strengths of low onsets within 20 ms of each beat and of each half-beat
-   (the "and"). In music with a kick, the beat side must win clearly; if the "and" wins for a whole section, the beats
-   sit on the off-beat (today's detector does this on most of Sandstorm, where the off-beat bass and hats outweigh the
-   kick in broadband flux). Mid onsets on 2 and 4 stronger than on 1 and 3 confirm a backbeat, and so the phase.
-4. **Grid fit.** The share of each band's onsets within 8 ms of the bar's 16th slots (the slot table shows them, the
-   `onsets` list gives exact times): in produced music 60-100% in the high band is normal; a share near chance (about
-   25%) for a section whose neighbours score well means the beats drifted there. The median offset says which way.
+1. **Read the song once:** `music_rhythm` with `include:["bars","onsets","sections"]` and `beatChecks:true`. Note
+   `tempoMap` (a change that doesn't come back is fine; a short detour in the middle of a steady song, as on Sandstorm's
+   breakdown, is suspect) and the sections. Start from `sectionChecks` (one row per section: steps 2-4 summed over its
+   bars), then look at the bars' `checks` where a section is flagged. Work one section at a time with `rangeMs`.
+2. **Tempo octave: `octaveHint`.** How many times faster the music's beat likely is than the tracked one. 0.5 means
+   the tracker counts eighths: every tracked beat is hit, almost nothing falls between (`hitsBetweenBeats` a fifth of
+   `hitsPerBeat` or less) and beats 2 and 4 are weaker than 1 and 3 (Christmas Canon: 133 BPM for a 66 BPM ballad).
+   2 means it found every other beat: the half-beats are hit as often and as hard as the beats, at a tracked 100 BPM
+   or less. Trust it per section more than per bar, and remember a ballad's beat can be read either way. The
+   benchmark's "other level F" is this check against a reference.
+3. **Beat phase: `phase` and each band's `balance`.** `onBeat`/`offBeat` are the summed strengths of onsets within
+   20 ms of each beat and each half-beat (the "and"), around the beats moved by `beatLagMs` (the tracker runs 15-25 ms
+   early). In music with a kick the beat side must win clearly; `phase` is `off` when the low band's half-beats win
+   (balance below -0.2) and `unclear` when it is close, which is what a section whose kick and off-beat bass weigh
+   alike shows (Sandstorm's first chorus: the detector sits on the off-beat there, the check can't tell; its second
+   chorus comes out `off`). Mid hits on 2 and 4 stronger than on 1 and 3 (the slot table's `mid` row) confirm a
+   backbeat, and so the phase.
+4. **Grid fit: `onGrid` per band.** The share of the band's onsets within 8 ms of the bar's 16ths: in produced music
+   60-100% in the high band is normal; a share near chance (about 25%) for a section whose neighbours score well
+   means the beats drifted there. `gridOffsetMs` (per section) says which way.
 5. **Downbeats.** Section entrances land on beat 1: compare each section's start and the bars where `levelDb` jumps
    3 dB or more with the downbeats. A jump that keeps landing on beat 2 or 4 means the bar phase is off from there on
    (count how many beats, it can change across a breakdown).
@@ -187,8 +194,8 @@ yet: the gaps it runs into are listed at the end and queued as backlog items.
    every time and won't see the correction. Record each correction (section, what was wrong, by how much) in your notes so it can
    become a benchmark reference.
 
-Gaps before this can be a tool (backlog items, B125 follow-ups): `music_rhythm` doesn't report per-bar checks (on/off-beat
-balance, grid share, tempo-octave hint) so steps 2-4 are arithmetic the agent does on the onset lists; there is no
-corrected beat grid an agent can write that `music_rhythm` and the onset tools read back (as `Sections` marks are), with
-shift, phase, tempo-octave and bar-phase-from-bar-N edits as one undo step; and the energy curve is broadband only, so
-step 6 can't see a band going quiet (the low band in a breakdown).
+Gaps before this can be a tool (backlog items, B125 follow-ups): there is no corrected beat grid an agent can write that
+`music_rhythm` and the onset tools read back (as `Sections` marks are), with shift, phase, tempo-octave and
+bar-phase-from-bar-N edits as one undo step; and the energy curve is broadband only, so step 6 can't see a band going
+quiet (the low band in a breakdown). The per-bar checks of steps 2-4 are `beatChecks` (B126); how often they are right
+on the benchmark songs is in [BEAT-BENCHMARK.md](BEAT-BENCHMARK.md#beat-checks-b126).

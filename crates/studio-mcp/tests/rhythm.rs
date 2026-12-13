@@ -67,8 +67,8 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         reply["result"].clone()
     };
     rpc("initialize", json!({"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}));
-    let mut rhythm = |song: &str| -> Value {
-        let result = rpc("tools/call", json!({"name":"music_rhythm","arguments":{"media":song,"include":["bars"]}}));
+    let mut call = |arguments: Value| -> Value {
+        let result = rpc("tools/call", json!({"name":"music_rhythm","arguments":arguments}));
         assert_eq!(result["isError"], false, "{result}");
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     };
@@ -78,7 +78,10 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         assert!(nearest <= 60.0, "{entrance} ms is {nearest} ms from the nearest downbeat: {:?}", downbeats(v));
     };
 
+    let mut rhythm = |song: &str| call(json!({"media":song,"include":["bars"]}));
     let sandstorm = rhythm(SANDSTORM);
+    // Beat checks are opt-in: the default rows don't change shape.
+    assert!(sandstorm["bars"].as_array().unwrap().iter().all(|b| b.get("checks").is_none()) && sandstorm.get("sectionChecks").is_none());
     let first = &sandstorm["tempoMap"][0];
     assert!((first["bpm"].as_f64().unwrap() - 136.0).abs() < 1.5 && first["bar"] == 1, "{}", sandstorm["tempoMap"]);
     // The music starts at ~2.15 s; no bar starts in the silence before it.
@@ -102,6 +105,22 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         on_backbeat += strength(mid[4]) + strength(mid[12]);
     }
     assert!(on_backbeat as f64 > 1.3 * on_downbeat as f64, "backbeat {on_backbeat} vs 1 and 3 {on_downbeat}");
+
+    // Beat checks (B126): Run Rudolph Run is tracked right, every section on the beat at the right tempo; Sandstorm's
+    // detector sits on the off-beat in its second chorus (B125), and the check says so. The tracker runs early, so
+    // the beats are checked some 10-25 ms later.
+    let sections = |v: &Value| -> Vec<(String, String, Value)> {
+        v["sectionChecks"].as_array().unwrap().iter().map(|s| (s["section"].to_string(), s["phase"].as_str().unwrap().into(), s["octaveHint"].clone())).collect()
+    };
+    let checked = call(json!({"media":RUDOLPH,"include":["bars","sections"],"beatChecks":true}));
+    let lag = checked["beatLagMs"].as_f64().unwrap();
+    assert!((10.0..=25.0).contains(&lag), "{lag}");
+    assert!(sections(&checked).iter().all(|(_, phase, octave)| phase == "on" && *octave == json!(1.0)), "{:?}", sections(&checked));
+    let row = &checked["bars"][20]["checks"];
+    assert!(row["low"]["onGrid"].is_number() && row["hitsPerBeat"].is_number() && row["mid"]["balance"].is_number(), "{row}");
+    let checked = call(json!({"media":SANDSTORM,"include":["sections"],"beatChecks":true}));
+    assert!(checked.get("bars").is_none());
+    assert!(sections(&checked).iter().any(|(name, phase, _)| name.contains("Chorus") && phase == "off"), "{:?}", sections(&checked));
     drop(input);
     child.wait().unwrap();
 }

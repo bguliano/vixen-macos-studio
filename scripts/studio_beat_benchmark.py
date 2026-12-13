@@ -9,6 +9,7 @@ with an exactly known grid.
 Usage:
   scripts/studio_beat_benchmark.py [--detector default] [--detector-args '{"option": value}'] [--songs id,id]
                                    [--json out.json] [--compare studio/benchmark/baseline-default.json] [--markdown]
+                                   [--beat-checks]
   scripts/studio_beat_benchmark.py --self-test
 
 The detector is music_rhythm, run by the vixen-studio-mcp helper (--mcp, $VIXEN_STUDIO_MCP, or target/debug from
@@ -22,7 +23,9 @@ off-beat: a tempo-octave or phase error shows as a low F with a high best F), th
 matched beats' offset (detected minus reference), and downbeat accuracy (reference downbeats with a detected downbeat
 within 70 ms). Per band (low/mid/high onsets): the share of onsets within 8 ms of the reference 16th grid with the
 median and spread of their offset to the nearest 16th, picks per minute in the band's quiet stretches (false picks),
-and on synthetic tracks the onset F-measure against the rendered hits (within 25 ms). Standard library only.
+and on synthetic tracks the onset F-measure against the rendered hits (within 25 ms). --beat-checks also scores
+music_rhythm's per-bar beat checks (B126): whether each bar's phase verdict and tempo-octave hint match what the
+reference says about that bar's tracked beats. Standard library only.
 """
 import argparse
 import json
@@ -224,6 +227,64 @@ def score(ref, result, min_strength=0.0):
     return out
 
 
+def check_truth(bar, next_downbeat, beats):
+    """What a bar's beat checks (B126) should say, from the reference beats around it: the tempo octave (how many times
+    faster the reference beat is than the bar's tracked one: 0.5, 1 or 2) and, at the right octave, the phase ("on" when
+    the tracked beats sit within a fifth of a beat of reference beats, "off" when they sit 30-50% away). None if unclear."""
+    tracked = bar["beatsMs"] + [next_downbeat]
+    if len(tracked) < 3:
+        return None, None
+    period = percentile([b - a for a, b in zip(tracked, tracked[1:])], 0.5)
+    near = [t for t in beats if tracked[0] - 2000.0 <= t <= tracked[-1] + 2000.0]
+    if len(near) < 3 or not period:
+        return None, None
+    ratio = period / percentile([b - a for a, b in zip(near, near[1:])], 0.5)
+    octave = next((o for o in (0.5, 1.0, 2.0) if abs(ratio / o - 1.0) <= 0.2), None)
+    if octave != 1.0:
+        return octave, None
+    phi = percentile([abs(nearest_offset(t, near)) / period for t in bar["beatsMs"]], 0.5)
+    return octave, "on" if phi <= 0.2 else "off" if phi >= 0.3 else None
+
+
+def score_checks(ref, result):
+    """Scores music_rhythm's per-bar beat checks (beatChecks: true, B126) against the reference: how often the phase
+    verdict (on/off) and the octave hint (0.5/1/2) are given and right, and whether the bars that really are off-beat
+    or at the wrong tempo octave get flagged."""
+    lo, hi = ref["rangeMs"]
+    bars = result.get("bars", [])
+    beats = ref["beats"]
+    c = {"bars": 0, "phaseKnown": 0, "phaseCalled": 0, "phaseRight": 0, "offBars": 0, "offFlagged": 0,
+         "octaveKnown": 0, "octaveHinted": 0, "octaveRight": 0, "wrongOctaveBars": 0, "wrongOctaveFlagged": 0}
+    for i, bar in enumerate(bars):
+        if not lo <= bar["downbeatMs"] < hi or "checks" not in bar:
+            continue
+        end = bars[i + 1]["downbeatMs"] if i + 1 < len(bars) else bar["downbeatMs"] + bar["lengthMs"]
+        octave, phase = check_truth(bar, end, beats)
+        checks = bar["checks"]
+        c["bars"] += 1
+        if phase:
+            c["phaseKnown"] += 1
+            if checks["phase"] in ("on", "off"):
+                c["phaseCalled"] += 1
+                c["phaseRight"] += checks["phase"] == phase
+            if phase == "off":
+                c["offBars"] += 1
+                c["offFlagged"] += checks["phase"] == "off"
+        if octave:
+            c["octaveKnown"] += 1
+            if checks["octaveHint"] is not None:
+                c["octaveHinted"] += 1
+                c["octaveRight"] += checks["octaveHint"] == octave
+            if octave != 1.0:
+                c["wrongOctaveBars"] += 1
+                c["wrongOctaveFlagged"] += checks["octaveHint"] == octave
+    ratio = lambda a, b: c[a] / c[b] if c[b] else None
+    c.update({"phaseAccuracy": ratio("phaseRight", "phaseCalled"), "phaseCoverage": ratio("phaseCalled", "phaseKnown"),
+              "offRecall": ratio("offFlagged", "offBars"), "octaveAccuracy": ratio("octaveRight", "octaveHinted"),
+              "wrongOctaveRecall": ratio("wrongOctaveFlagged", "wrongOctaveBars")})
+    return c
+
+
 def merge(ranges):
     out = []
     for a, b in sorted(ranges):
@@ -418,6 +479,8 @@ def run(args):
     detector_args = dict(PRESETS[args.detector])
     if args.detector_args:
         detector_args.update(json.loads(args.detector_args))
+    if args.beat_checks:
+        detector_args["beatChecks"] = True
     target = target_dir()
     exe = Path(args.mcp or os.environ.get("VIXEN_STUDIO_MCP") or target / "debug" / "vixen-studio-mcp")
     if not exe.exists():
@@ -445,6 +508,8 @@ def run(args):
                     os.symlink(source.resolve(), work / "Media" / name)
                 rhythm = helper.call("music_rhythm", dict({"media": name, "include": ["bars", "onsets"]}, **detector_args))
                 row = score(ref, rhythm, args.min_strength)
+                if detector_args.get("beatChecks"):
+                    row["checks"] = score_checks(ref, rhythm)
                 row["kind"] = "synthetic" if "synthetic" in ref else "real"
                 row["confidence"] = ref.get("confidence", "exact" if "synthetic" in ref else "unknown")
                 results["songs"][ref["id"]] = row
@@ -494,6 +559,18 @@ def markdown(results, compare=None):
             quiet = f"{fmt(b['quietPicksPerMin'], 'i')} ({b['quietPicks']}, {b['quietSeconds']:.0f})" if b["quietSeconds"] else "–"
             onset = f"{fmt(b['onsetF'])} ({fmt(b['onsetPrecision'])} / {fmt(b['onsetRecall'])}, {fmt(b['onsetOffsetMedianMs'], 'ms')} ms)" if "onsetF" in b else "–"
             lines.append(f"| {sid} | {band} | {b['onsets']} | {fmt(b['grid16Share'], '%')}{d} | {fmt(b['gridOffsetMedianMs'], 'ms')} ({fmt(b['gridOffsetIqrMs'], 'i')}) | {quiet} | {onset} |")
+    checked = {sid: r["checks"] for sid, r in results["songs"].items() if "checks" in r}
+    if checked:
+        lines += ["", "Beat checks (`beatChecks`, B126), per bar against the reference:", "",
+                  "| Song | Bars | Phase called (of known) | Phase right | Off-beat bars flagged | Octave hinted (of known) | Octave right | Wrong-octave bars flagged |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for sid, c in checked.items():
+            base = (compare or {}).get("songs", {}).get(sid, {}).get("checks")
+            d = lambda key: (f" ({100 * (c[key] - base[key]):+.0f})" if base and c.get(key) is not None and base.get(key) is not None else "")
+            lines.append(
+                f"| {sid} | {c['bars']} | {c['phaseCalled']} of {c['phaseKnown']} | {fmt(c['phaseAccuracy'], '%')}{d('phaseAccuracy')} "
+                f"| {c['offFlagged']} of {c['offBars']} | {c['octaveHinted']} of {c['octaveKnown']} | {fmt(c['octaveAccuracy'], '%')}{d('octaveAccuracy')} "
+                f"| {c['wrongOctaveFlagged']} of {c['wrongOctaveBars']} |")
     return "\n".join(lines)
 
 
@@ -530,6 +607,17 @@ def self_test():
     low, mid = s["bands"]["low"], s["bands"]["mid"]
     assert low["grid16Share"] == 1.0 and low["gridOffsetMedianMs"] == 3.0 and low["quietPicks"] >= 2, low
     assert mid["grid16Share"] == 0.0 and s["bands"]["high"]["grid16Share"] is None, mid
+    # Beat checks: right phase and octave, the off-beat, and a tracker at double tempo.
+    def checked(bars, phase, hint):
+        return {"bars": [dict(b, lengthMs=2000.0, checks={"phase": phase, "octaveHint": hint}) for b in bars]}
+    c = score_checks(ref, checked(bars, "on", 1.0))
+    assert c["phaseKnown"] == c["phaseRight"] == 10 and c["octaveAccuracy"] == 1.0 and c["offBars"] == 0, c
+    off = [{"downbeatMs": b["downbeatMs"] + 250.0, "beatsMs": [t + 250.0 for t in b["beatsMs"]]} for b in bars]
+    c = score_checks(ref, checked(off, "on", 2.0))
+    assert c["offBars"] == 10 and c["offFlagged"] == 0 and c["phaseAccuracy"] == 0.0 and c["octaveAccuracy"] == 0.0, c
+    fast = [{"downbeatMs": beats[0] + 1000.0 * i, "beatsMs": [beats[0] + 1000.0 * i + 250.0 * k for k in range(4)]} for i in range(19)]
+    c = score_checks(ref, checked(fast, "unclear", 0.5))
+    assert c["wrongOctaveBars"] == c["wrongOctaveFlagged"] == 19 and c["phaseKnown"] == 0, c
     # Bars a beat late: every beat matches, no downbeat does.
     late = {"bars": [{"downbeatMs": beats[i + 1], "beatsMs": beats[i + 1:i + 5]} for i in range(0, 36, 4)]}
     assert score(ref, late)["downbeatAccuracy"] == 0.0
@@ -556,6 +644,7 @@ def main():
     parser.add_argument("--mcp", help="vixen-studio-mcp path")
     parser.add_argument("--media", help="folder with the real songs (default target/show-copy/Media)")
     parser.add_argument("--min-strength", type=float, default=0.0, help="ignore weaker onsets")
+    parser.add_argument("--beat-checks", action="store_true", help="also score music_rhythm's per-bar beat checks (B126)")
     parser.add_argument("--json", help="write the scores here")
     parser.add_argument("--compare", help="an earlier --json run to show changes against")
     parser.add_argument("--markdown", action="store_true", help="print markdown tables (default: a JSON summary)")
