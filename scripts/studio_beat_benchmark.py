@@ -13,10 +13,10 @@ Usage:
   scripts/studio_beat_benchmark.py --self-test
 
 The detector is music_rhythm, run by the vixen-studio-mcp helper (--mcp, $VIXEN_STUDIO_MCP, or target/debug from
-`cargo build -p studio-mcp`) on a throwaway profile under target/ whose Media links to the show copy's songs
-(--media, default target/show-copy/Media; never written). --detector picks a preset from PRESETS, --detector-args adds
-music_rhythm arguments on top (an opt-in detector option, say), so two detectors score side by side; --compare prints
-the change against an earlier --json run.
+`cargo build -p studio-mcp`, in a worktree its lane's target/lane-<n>/debug) on a throwaway profile under target/
+whose Media links to the show copy's songs (--media, default target/show-copy/Media; never written). --detector picks
+a preset from PRESETS, --detector-args adds music_rhythm arguments on top (an opt-in detector option, say), so two
+detectors score side by side; --compare prints the change against an earlier --json run.
 
 Per song: beat F-measure (one-to-one matches within +-70 ms), the best F at another metrical level (double, half or
 off-beat: a tempo-octave or phase error shows as a low F with a high best F), the median and interquartile spread of
@@ -450,18 +450,29 @@ class Helper:
         self.process.wait()
 
 
-def target_dir():
-    """$CARGO_TARGET_DIR, a local .cargo/config.toml's target-dir (a worktree sharing a clone's target), or target/.
-    Read, not asked of cargo: any cargo run rewrites Cargo.lock without its Studio markers."""
-    if os.environ.get("CARGO_TARGET_DIR"):
-        return Path(os.environ["CARGO_TARGET_DIR"])
+def cargo_dir(key, env):
+    """$<env>, or a local .cargo/config.toml's <key>. Read, not asked of cargo: any cargo run rewrites Cargo.lock
+    without its Studio markers."""
+    if os.environ.get(env):
+        return Path(os.environ[env])
     config = ROOT / ".cargo" / "config.toml"
     if config.exists():
         for line in config.read_text().splitlines():
-            key, _, value = line.partition("=")
-            if key.strip() == "target-dir" and value.strip().startswith('"'):
+            name, _, value = line.partition("=")
+            if name.strip() == key and value.strip().startswith('"'):
                 return (ROOT / value.strip().strip('"')).resolve()
-    return ROOT / "target"
+    return None
+
+
+def target_dir():
+    """Where Cargo puts built executables: $CARGO_TARGET_DIR, target-dir (a worktree's own lane in the bay's target),
+    or target/."""
+    return cargo_dir("target-dir", "CARGO_TARGET_DIR") or ROOT / "target"
+
+
+def shared_dir():
+    """The target folder that holds show-copy and scratch: a worktree's build-dir (the bay's target), else target_dir()."""
+    return cargo_dir("build-dir", "CARGO_BUILD_BUILD_DIR") or target_dir()
 
 
 def load_references(only=None):
@@ -481,8 +492,8 @@ def run(args):
         detector_args.update(json.loads(args.detector_args))
     if args.beat_checks:
         detector_args["beatChecks"] = True
-    target = target_dir()
-    exe = Path(args.mcp or os.environ.get("VIXEN_STUDIO_MCP") or target / "debug" / "vixen-studio-mcp")
+    target = shared_dir()
+    exe = Path(args.mcp or os.environ.get("VIXEN_STUDIO_MCP") or target_dir() / "debug" / "vixen-studio-mcp")
     if not exe.exists():
         sys.exit(f"No vixen-studio-mcp at {exe}: build it (cargo build -p studio-mcp) or pass --mcp")
     media = Path(args.media) if args.media else target / "show-copy" / "Media"
