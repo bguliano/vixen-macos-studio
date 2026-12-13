@@ -184,6 +184,16 @@ fn real_music_thirty_second_show_via_stdio_only() {
     assert!(rhythm["tempoMap"].as_array().unwrap().iter().all(|t| (40.0..250.0).contains(&t["bpm"].as_f64().unwrap())), "{rhythm}");
     assert!(rhythm["sections"].as_array().unwrap().iter().all(|s| s["source"] == "estimate"), "{rhythm}");
     assert!(!rhythm["energy"]["db"].as_array().unwrap().is_empty() && rhythm["onsets"]["low"].is_array(), "{rhythm}");
+    assert!(rhythm["energy"].get("bands").is_none(), "{rhythm}");
+    // Opt-in per-band energy (B128): low/mid/high curves parallel to db, each band at or below the broadband level.
+    let banded = call("music_rhythm", json!({"sequenceId":sequence,"rangeMs":[0,30000],"include":["energy"],"energyBands":true}));
+    let broadband = banded["energy"]["db"].as_array().unwrap();
+    assert!(banded["energy"]["db"] == rhythm["energy"]["db"] && banded.get("bars").is_none(), "{banded}");
+    for band in ["low", "mid", "high"] {
+        let curve = banded["energy"]["bands"][band].as_array().unwrap();
+        assert_eq!(curve.len(), broadband.len(), "{banded}");
+        assert!(curve.iter().zip(broadband).all(|(b, all)| b.as_f64().unwrap() <= all.as_f64().unwrap() + 1.0), "{band}: {banded}");
+    }
     // Opt-in aligned onsets (B92): same shape, plus each onset's snap and the per-band grid alignment.
     let aligned = call("music_rhythm", json!({"sequenceId":sequence,"rangeMs":[0,30000],"include":["bars","onsets"],"onsetMode":"aligned"}));
     assert_eq!(aligned["onsetMode"], "aligned", "{aligned}");

@@ -205,6 +205,23 @@ fn band_envelopes(samples: &[f32], sr: f64) -> Vec<Vec<f64>> {
     filters.into_iter().map(|chain| envelope(samples, sr, chain)).collect()
 }
 
+/// Mean power of each band (the same filters as band_envelopes) per block of `per` samples, block i covering samples
+/// i*per.. like `samples.chunks(per)`, so the curves line up with a broadband level taken the same way.
+pub fn band_power(samples: &[f32], sr: f64, per: usize) -> [Vec<f64>; 3] {
+    let per = per.max(1);
+    let chains = [
+        vec![Biquad::new(sr, EDGES[0], false), Biquad::new(sr, EDGES[0], false)],
+        vec![Biquad::new(sr, EDGES[0], true), Biquad::new(sr, EDGES[1], false)],
+        vec![Biquad::new(sr, EDGES[1], true), Biquad::new(sr, EDGES[1], true)],
+    ];
+    chains.map(|mut chain| {
+        samples
+            .chunks(per)
+            .map(|block| block.iter().map(|s| chain.iter_mut().fold(f64::from(*s), |x, f| f.process(x)).powi(2)).sum::<f64>() / block.len() as f64)
+            .collect()
+    })
+}
+
 /// Energy per millisecond after a filter chain.
 fn envelope(samples: &[f32], sr: f64, mut chain: Vec<Biquad>) -> Vec<f64> {
     let ms = |i: usize| (i as f64 * 1000.0 / sr) as usize;
@@ -437,6 +454,28 @@ mod tests {
         assert!(hats.iter().all(|t| near(2, *t)), "{found:?}");
         assert!(!hats.iter().any(|t| near(0, *t)), "{found:?}");
         assert!(found.iter().all(|o| o.strength > 0.0 && o.strength <= 1.0));
+    }
+
+    #[test]
+    fn band_power_follows_each_band() {
+        // 1 s of a 60 Hz tone, then 1 s of a 5 kHz tone, in 250 ms blocks: the low band carries the first half and
+        // drops away in the second (the breakdown case), the high band the reverse.
+        let sr = 44_100;
+        let samples: Vec<f32> = (0..2 * sr)
+            .map(|i| {
+                let t = i as f64 / f64::from(sr);
+                let f = if i < sr { 60.0 } else { 5000.0 };
+                (0.5 * (2.0 * std::f64::consts::PI * f * t).sin()) as f32
+            })
+            .collect();
+        let per = sr as usize / 4;
+        let [low, mid, high] = band_power(&samples, f64::from(sr), per);
+        assert_eq!([low.len(), mid.len(), high.len()], [8, 8, 8]);
+        let db = |p: f64| 10.0 * p.max(1e-12).log10();
+        // A 0.5 sine has power 0.125 (-9 dB); each band passes its own tone nearly whole.
+        assert!((db(low[2]) + 9.0).abs() < 1.0 && (db(high[6]) + 9.0).abs() < 1.0, "{low:?} {high:?}");
+        assert!(db(low[6]) < -50.0 && db(high[2]) < -50.0, "{low:?} {high:?}");
+        assert!(db(mid[2]) < db(low[2]) - 15.0 && db(mid[6]) < db(high[6]) - 15.0, "{mid:?}");
     }
 
     #[test]

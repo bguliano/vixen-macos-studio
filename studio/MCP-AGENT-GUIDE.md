@@ -186,8 +186,8 @@ yet: the gaps it runs into are listed at the end and queued as backlog items.
 5. **Downbeats.** Section entrances land on beat 1: compare each section's start and the bars where `levelDb` jumps
    3 dB or more with the downbeats. A jump that keeps landing on beat 2 or 4 means the bar phase is off from there on
    (count how many beats, it can change across a breakdown).
-6. **Quiet stretches.** Onsets in a band during a stretch where `energy` (or the band's own level) is far below the
-   song's loud level are suspect; don't put effects on them.
+6. **Quiet stretches.** Onsets in a band during a stretch where `energy` (or the band's own level, `energy.bands` with
+   `energyBands:true`, B128) is far below the song's loud level are suspect; don't put effects on them.
 7. **Correct, then check again.** Today the only correction that sticks is sections: `sequence_section_marks` with the
    right starts (by `startMs` where the bar numbers are wrong). For beats, write the corrected times as a new mark
    collection with `marks_create` (one undo step) and point `effects_on_marks` at it; `music_rhythm` itself re-tracks
@@ -196,6 +196,5 @@ yet: the gaps it runs into are listed at the end and queued as backlog items.
 
 Gaps before this can be a tool (backlog items, B125 follow-ups): there is no corrected beat grid an agent can write that
 `music_rhythm` and the onset tools read back (as `Sections` marks are), with shift, phase, tempo-octave and
-bar-phase-from-bar-N edits as one undo step; and the energy curve is broadband only, so step 6 can't see a band going
-quiet (the low band in a breakdown). The per-bar checks of steps 2-4 are `beatChecks` (B126); how often they are right
+bar-phase-from-bar-N edits as one undo step. The per-bar checks of steps 2-4 are `beatChecks` (B126); how often they are right
 on the benchmark songs is in [BEAT-BENCHMARK.md](BEAT-BENCHMARK.md#beat-checks-b126).
