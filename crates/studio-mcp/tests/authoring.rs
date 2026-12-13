@@ -184,6 +184,18 @@ fn real_music_thirty_second_show_via_stdio_only() {
     assert!(rhythm["tempoMap"].as_array().unwrap().iter().all(|t| (40.0..250.0).contains(&t["bpm"].as_f64().unwrap())), "{rhythm}");
     assert!(rhythm["sections"].as_array().unwrap().iter().all(|s| s["source"] == "estimate"), "{rhythm}");
     assert!(!rhythm["energy"]["db"].as_array().unwrap().is_empty() && rhythm["onsets"]["low"].is_array(), "{rhythm}");
+    // Opt-in aligned onsets (B92): same shape, plus each onset's snap and the per-band grid alignment.
+    let aligned = call("music_rhythm", json!({"sequenceId":sequence,"rangeMs":[0,30000],"include":["bars","onsets"],"onsetMode":"aligned"}));
+    assert_eq!(aligned["onsetMode"], "aligned", "{aligned}");
+    assert!(aligned["bars"][0]["low"].as_str().unwrap().len() == 19 && rhythm.get("gridAlignment").is_none(), "{aligned}");
+    for band in ["low", "mid", "high"] {
+        let (list, shifts) = (aligned["onsets"][band].as_array().unwrap(), aligned["onsetShiftMs"][band].as_array().unwrap());
+        assert_eq!(list.len(), shifts.len(), "{aligned}");
+        assert!(shifts.iter().all(|s| s.as_f64().unwrap().abs() <= 5.0), "{aligned}");
+        let confidence = aligned["gridAlignment"][band]["confidence"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&confidence), "{aligned}");
+    }
+    assert!(aligned["gridAlignment"]["beatShiftMs"].as_f64().unwrap().abs() <= 30.0, "{aligned}");
     let written = call("sequence_section_marks", json!({"sequenceId":sequence,"sections":[{"name":"Intro","startMs":0},{"name":"Verse 1","bar":3}]}));
     let verse = &written["sections"][1];
     assert_eq!(verse["startBar"], 3, "{written}");

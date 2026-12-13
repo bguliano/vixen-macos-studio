@@ -297,12 +297,23 @@ fn analyze(core: &AppCore, a: &Value) -> Result<(Value, Vec<MarkCollection>), St
         })
         .collect();
     let average = levels.iter().sum::<f64>() / levels.len().max(1) as f64;
-    let detected = onsets::detect(audio.mono(), audio.sample_rate());
+    let mode = onsets::Mode::from_args(a)?;
+    let (detected, aligned) = match mode {
+        onsets::Mode::Classic => (onsets::detect(audio.mono(), audio.sample_rate()), None),
+        onsets::Mode::Aligned => {
+            let (detected, _, aligned) = rhythm::analyze_with(audio.mono(), audio.sample_rate(), &bars, &beats, mode);
+            (detected, aligned)
+        }
+    };
     let round = |v: f64, places: i32| (v * 10f64.powi(places)).round() / 10f64.powi(places);
     let onset_list: Vec<Value> = detected
         .iter()
-        .map(|o| {
+        .enumerate()
+        .map(|(i, o)| {
             let mut item = json!({"timeMs":round(o.time_ms, 1),"band":onsets::BANDS[o.band],"strength":round(o.strength, 3)});
+            if let Some(shift) = aligned.as_ref().map(|x| x.shifts[i]).filter(|s| *s != 0.0) {
+                item["snapMs"] = json!(round(shift, 1));
+            }
             if let Some((bar, slot, offset)) = onsets::slot(&bars, o.time_ms) {
                 item["bar"] = json!(bar);
                 item["slot"] = json!(slot);
@@ -336,10 +347,13 @@ fn analyze(core: &AppCore, a: &Value) -> Result<(Value, Vec<MarkCollection>), St
         .filter(|(_, w)| (w[1] - w[0]).abs() > average * 0.5)
         .map(|(i, _)| (i + 1) as f64 * 5000.0)
         .collect();
-    Ok((
-        json!({"media":name,"durationMs":duration,"tempoBpm":tempo,"beatsMs":beats,"barsMs":bars,"assumedBeatsPerBar":4,"energy":energy,"onsetsMs":onsets_ms,"onsets":onset_list,"slotsPerBar":onsets::SLOTS_PER_BAR,"slotGrid":slot_grid,"sectionCandidatesMs":section_candidates,"onsetMethod":"Per-band spectral flux (low <200 Hz, mid 200-2000 Hz, high >2000 Hz), ~46 ms window, ~6 ms hop, adaptive median+MAD threshold; times are estimates, typically within 10 ms","slotMethod":"bar = index into barsMs, slot = nearest 16th of that bar (assumes 4/4); slotGrid holds each band's strongest onset strength per slot","sectionMethod":"5s RMS change candidates, not semantic song sections","notAnalyzed":["lyrics","phonemes"]}),
-        collections,
-    ))
+    let mut out = json!({"media":name,"durationMs":duration,"tempoBpm":tempo,"beatsMs":beats,"barsMs":bars,"assumedBeatsPerBar":4,"energy":energy,"onsetsMs":onsets_ms,"onsets":onset_list,"slotsPerBar":onsets::SLOTS_PER_BAR,"slotGrid":slot_grid,"sectionCandidatesMs":section_candidates,"onsetMethod":"Per-band spectral flux (low <200 Hz, mid 200-2000 Hz, high >2000 Hz), ~46 ms window, ~6 ms hop, adaptive median+MAD threshold; times are estimates, typically within 10 ms","slotMethod":"bar = index into barsMs, slot = nearest 16th of that bar (assumes 4/4); slotGrid holds each band's strongest onset strength per slot","sectionMethod":"5s RMS change candidates, not semantic song sections","notAnalyzed":["lyrics","phonemes"]});
+    if let Some(aligned) = &aligned {
+        out["onsetMode"] = json!("aligned");
+        out["gridAlignment"] = rhythm::alignment_json(aligned);
+        out["gridAlignmentFormat"] = json!(rhythm::ALIGNMENT_FORMAT);
+    }
+    Ok((out, collections))
 }
 
 fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<Value, String> {
@@ -1811,7 +1825,7 @@ pub fn tools() -> Vec<Value> {
         ("render_analyze",crate::studio_preview::taste::DESCRIPTION,crate::studio_preview::taste::schema(),vec!["sequenceId","previewId"],true),
         ("preview_sheet","Render a sequence span as one PNG contact sheet under profile Export: frames every 1/fps seconds tiled left to right, top to bottom, each captioned with its m:ss.cc time. A cheap way to review 10-20 s for dead air, mush or off-beat motion. Defaults: 2 fps, 8 columns, 160 px tiles. At most 400 tiles. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"startMs":number,"endMs":number,"fps":{"type":"number","minimum":0.1,"maximum":30},"cols":{"type":"integer","minimum":1,"maximum":30},"tileWidth":{"type":"integer","minimum":64,"maximum":640},"glow":boolean,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","startMs","endMs","file","confirm"],false),
         ("preview_section_sheet","Render key moments of every section as one PNG under profile Export: one row per section (the marks of sectionsCollection, default Sections, as sequence_section_marks writes them), headed by the section name and its m:ss.cc span, with perSection frames evenly spaced from the section start, each captioned with its time. Review a whole show in one image instead of a preview_sheet per span. sections picks some by name or pattern (\"Chorus*\"). Defaults: 6 per section, 160 px tiles. At most 64 sections. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"sections":{"anyOf":[{"type":"string","minLength":1},{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":64}],"examples":["Chorus*"]},"sectionsCollection":{"type":"string","minLength":1,"maxLength":256,"examples":["Sections"]},"perSection":{"type":"integer","minimum":1,"maximum":16},"tileWidth":{"type":"integer","minimum":64,"maximum":640},"glow":boolean,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","file","confirm"],false),
-        ("music_analyze","Analyze actual profile media with Vixen's beat/bar tracker and per-band spectral-flux onsets; returns millisecond beats, bars, tempo, onsets with bar/16th slots and a per-bar slot-strength grid. Assumes 4/4; no playback.",json!({"media":string}),vec!["media"],true),
+        ("music_analyze","Analyze actual profile media with Vixen's beat/bar tracker and per-band spectral-flux onsets; returns millisecond beats, bars, tempo, onsets with bar/16th slots and a per-bar slot-strength grid. Assumes 4/4; no playback. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of music_rhythm's 16th grid onto it; each moved onset gets snapMs and the result gains gridAlignment.",json!({"media":string,"onsetMode":rhythm::onset_mode_schema()}),vec!["media"],true),
         ("sequence_create","Create a new in-memory sequence with optional profile audio; never plays sound. Its sequenceId changes to the file's after sequence_save (the old one keeps working).",json!({"lengthMs":number,"media":string}),vec!["lengthMs"],false),
         ("sequence_open","Open a profile Sequence filename, a Sequence/.scratch filename with scratch:true, or an absolute path to a .tim file anywhere (opened in place; sequence_save still writes only into the profile). sequenceId is derived from the file, so every connection gets the same ID. alreadyOpen:true means this Studio session already had the file open (in the app or by an agent) and you are attached to that same document and undo stack; reload:true instead discards that copy and reads the file again (same sequenceId; unsaved changes need confirm:true; refused while an app window has it open). sharedWithApp:false means a headless copy the app does not see. Returns file, path and modified.",json!({"file":{"type":"string","minLength":1,"maxLength":1024},"scratch":boolean,"reload":boolean,"confirm":boolean}),vec!["file"],false),
         ("sequence_status","Shared document file, path, dirty/render/undo status and sharedWithApp, plus what its window's title bar and toolbar show: title, subtitle (the song, or No audio), song, songMissing, rendering and renderingPercent (rendered of all effects).",json!({"sequenceId":string}),vec!["sequenceId"],true),
@@ -1828,7 +1842,7 @@ pub fn tools() -> Vec<Value> {
         ("music_rhythm",rhythm::RHYTHM_DESCRIPTION,rhythm::rhythm_schema(),vec![],true),
         ("sequence_section_marks",rhythm::SECTION_MARKS_DESCRIPTION,rhythm::section_marks_schema(),vec!["sequenceId"],false),
         ("sequence_music_marks","Analyze profile media and append beat/bar collections to the sequence in one undo step.",json!({"sequenceId":string,"media":string}),vec!["sequenceId","media"],false),
-        ("sequence_onset_marks","Detect per-band spectral-flux onsets (as music_analyze) in the sequence's audio, or media, and add them as mark collections in one undo step: one per band, named \"<prefix> - low\", \"- mid\" and \"- high\" (prefix default \"Onsets\"). Each mark's text is the hit's strength, 0..1 with two decimals, so the rhythm shows on the timeline and can be hand-edited (move, delete or add marks; retype a strength) before effects_on_marks places effects on it. bands picks which bands to add (default all three); minStrength drops weaker hits (default 0). Onset times are estimates, typically within 10 ms. Returns each collection's id, name, band and mark count.",json!({"sequenceId":string,"media":string,"bands":{"type":"array","items":{"type":"string","enum":["low","mid","high"]},"minItems":1,"maxItems":3},"minStrength":{"type":"number","minimum":0,"maximum":1},"prefix":string}),vec!["sequenceId"],false),
+        ("sequence_onset_marks","Detect per-band spectral-flux onsets (as music_analyze) in the sequence's audio, or media, and add them as mark collections in one undo step: one per band, named \"<prefix> - low\", \"- mid\" and \"- high\" (prefix default \"Onsets\"). Each mark's text is the hit's strength, 0..1 with two decimals, so the rhythm shows on the timeline and can be hand-edited (move, delete or add marks; retype a strength) before effects_on_marks places effects on it. bands picks which bands to add (default all three); minStrength drops weaker hits (default 0). Onset times are estimates, typically within 10 ms. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps marks within 5 ms of music_rhythm's 16th grid onto it, and returns gridAlignment. Returns each collection's id, name, band and mark count.",json!({"sequenceId":string,"media":string,"bands":{"type":"array","items":{"type":"string","enum":["low","mid","high"]},"minItems":1,"maxItems":3},"minStrength":{"type":"number","minimum":0,"maximum":1},"prefix":string,"onsetMode":rhythm::onset_mode_schema()}),vec!["sequenceId"],false),
         ("effects_on_marks",mark_effects::DESCRIPTION,mark_effects::schema(),vec!["sequenceId","markCollection","template"],false),
         ("effect_step",step_effects::DESCRIPTION,step_effects::schema(),vec!["sequenceId","mode","segments"],false),
         ("motif_place",motifs::PLACE_DESCRIPTION,motifs::place_schema(),vec!["sequenceId","markCollection","targetSets"],false),

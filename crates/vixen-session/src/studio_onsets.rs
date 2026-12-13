@@ -14,11 +14,67 @@ pub struct Onset {
     pub strength: f64,
 }
 
+/// How onsets are timed. Classic (the default) is the detector as it has always been; Aligned (opt-in, B92) times
+/// low-band hits to their attack, drops low picks where the bass is near silent, and snaps onsets close to music_rhythm's
+/// 16th grid onto it (see rhythm::analyze_with).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Classic,
+    Aligned,
+}
+
+impl Mode {
+    pub const NAMES: [&str; 2] = ["classic", "aligned"];
+
+    /// The onsetMode argument of the music and onset tools.
+    pub fn from_args(a: &serde_json::Value) -> Result<Mode, String> {
+        match a.get("onsetMode").map(|v| v.as_str()) {
+            None | Some(Some("classic")) => Ok(Mode::Classic),
+            Some(Some("aligned")) => Ok(Mode::Aligned),
+            _ => Err("onsetMode must be \"classic\" or \"aligned\"".into()),
+        }
+    }
+
+    pub fn options(self) -> Options {
+        match self {
+            Mode::Classic => Options::default(),
+            Mode::Aligned => Options { attack_low: true, quiet_gate: true },
+        }
+    }
+}
+
+/// Detector switches; all off is the classic detector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Time a low-band hit to where its 200-500 Hz part rises (up to ATTACK_MS earlier): a kick's click and body lead its
+    /// sub-bass, which a <200 Hz envelope only sees 10-50 ms later.
+    pub attack_low: bool,
+    /// Drop low-band picks where the bass is near silent while the rest of the mix plays (a breakdown); see QUIET_DB.
+    pub quiet_gate: bool,
+}
+
+/// How far back of the low-band time a hit's attack may lie.
+const ATTACK_MS: f64 = 30.0;
+/// A low pick is dropped where, over QUIET_WINDOW_MS around it, the bass sits QUIET_DB below its loud level while the
+/// rest of the mix plays QUIET_GAP_DB louder than the bass (each band against its own loud level): a breakdown without
+/// bass. A passage where everything is soft keeps its low picks.
+const QUIET_DB: f64 = 15.0;
+const QUIET_GAP_DB: f64 = 3.0;
+const QUIET_WINDOW_MS: usize = 2000;
+/// The low part of the mid band where a kick's attack sits.
+const ATTACK_BAND: [f64; 2] = [200.0, 500.0];
+
 /// Onsets in each band, sorted by time. Detection: STFT with a ~46 ms Hann window and a hop of an eighth of it (~6 ms),
 /// log magnitude scaled to each band's own level (so another band's leakage stays small), half-wave rectified flux
 /// summed per band, adaptive median + MAD threshold over about a second, local-maximum peak picking. Each peak is then
 /// timed on a 1 ms energy envelope of the band-filtered signal, where the attack is sharpest.
 pub fn detect(samples: &[f32], sample_rate: u32) -> Vec<Onset> {
+    detect_with(samples, sample_rate, Options::default())
+}
+
+/// detect with the given switches (see Options).
+pub fn detect_with(samples: &[f32], sample_rate: u32, options: Options) -> Vec<Onset> {
     let sr = f64::from(sample_rate);
     if sr <= 0.0 {
         return Vec::new();
@@ -82,6 +138,11 @@ pub fn detect(samples: &[f32], sample_rate: u32) -> Vec<Onset> {
     let near = (30.0 / hop_ms).round().max(1.0) as usize;
     let envelopes = band_envelopes(samples, sr);
     let loud: Vec<f64> = envelopes.iter().map(|e| loud_level(e)).collect();
+    let attack_band = options.attack_low.then(|| {
+        let energy = envelope(samples, sr, vec![Biquad::new(sr, ATTACK_BAND[0], true), Biquad::new(sr, ATTACK_BAND[1], false)]);
+        let loud = loud_level(&energy);
+        (energy, loud)
+    });
     let mut onsets = Vec::new();
     for (band, values) in flux.iter().enumerate() {
         let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
@@ -102,7 +163,15 @@ pub fn detect(samples: &[f32], sample_rate: u32) -> Vec<Onset> {
                 continue;
             }
             // Spectral smear from another band's attack moves the flux but not this band's filtered energy.
-            let Some(time) = refine(&envelopes[band], loud[band], frame_ms(t)) else { continue };
+            let Some(mut time) = refine(&envelopes[band], loud[band], frame_ms(t)) else { continue };
+            if band == 0 {
+                if options.quiet_gate && bass_gap(&envelopes, &loud, time) {
+                    continue;
+                }
+                if let Some((energy, level)) = &attack_band {
+                    time = attack(energy, *level, time).unwrap_or(time);
+                }
+            }
             // Two peaks timed onto the same attack: keep the stronger.
             match peaks.last_mut() {
                 Some(last) if time - last.0 < MIN_GAP_MS => {
@@ -128,23 +197,56 @@ const MIN_GAP_MS: f64 = 50.0;
 /// 2000 Hz. Each sample goes to the millisecond it falls in (a whole-sample block would drift: 44 samples at 44.1 kHz
 /// put a minute in at 60.14 s).
 fn band_envelopes(samples: &[f32], sr: f64) -> Vec<Vec<f64>> {
-    let ms = |i: usize| (i as f64 * 1000.0 / sr) as usize;
     let filters = [
         vec![Biquad::new(sr, EDGES[0], false), Biquad::new(sr, EDGES[0], false)],
         vec![Biquad::new(sr, EDGES[0], true), Biquad::new(sr, EDGES[1], false)],
         vec![Biquad::new(sr, EDGES[1], true), Biquad::new(sr, EDGES[1], true)],
     ];
-    filters
-        .into_iter()
-        .map(|mut chain| {
-            let mut energy = vec![0.0; ms(samples.len().saturating_sub(1)) + 1];
-            for (i, s) in samples.iter().enumerate() {
-                let y = chain.iter_mut().fold(f64::from(*s), |x, f| f.process(x));
-                energy[ms(i)] += y * y;
-            }
-            energy
+    filters.into_iter().map(|chain| envelope(samples, sr, chain)).collect()
+}
+
+/// Energy per millisecond after a filter chain.
+fn envelope(samples: &[f32], sr: f64, mut chain: Vec<Biquad>) -> Vec<f64> {
+    let ms = |i: usize| (i as f64 * 1000.0 / sr) as usize;
+    let mut energy = vec![0.0; ms(samples.len().saturating_sub(1)) + 1];
+    for (i, s) in samples.iter().enumerate() {
+        let y = chain.iter_mut().fold(f64::from(*s), |x, f| f.process(x));
+        energy[ms(i)] += y * y;
+    }
+    energy
+}
+
+/// Whether the bass is near silent around a time while the other bands play (QUIET_DB, QUIET_GAP_DB).
+fn bass_gap(envelopes: &[Vec<f64>], loud: &[f64], time_ms: f64) -> bool {
+    let level = |band: usize| {
+        let energy = &envelopes[band];
+        let from = ((time_ms - QUIET_WINDOW_MS as f64 / 2.0).max(0.0) as usize).min(energy.len());
+        let to = (from + QUIET_WINDOW_MS).min(energy.len());
+        let mean = energy[from..to].iter().sum::<f64>() / (to - from).max(1) as f64;
+        10.0 * ((mean + 1e-30) / (loud[band] + 1e-30)).log10()
+    };
+    let bass = level(0);
+    bass <= -QUIET_DB && bass <= level(1).max(level(2)) - QUIET_GAP_DB
+}
+
+/// The attack of a low-band hit at `time_ms`: the millisecond up to ATTACK_MS earlier (or a few ms later) where the
+/// attack band rises most (4 ms after against 4 ms before), when it rises by half or more and is not 30 dB below that
+/// band's loud level. None leaves the low-band time as it is.
+fn attack(energy: &[f64], loud: f64, time_ms: f64) -> Option<f64> {
+    const SPAN: usize = 4;
+    let floor = 1e-3 * energy.iter().sum::<f64>() / energy.len().max(1) as f64 + 1e-12;
+    let centre = time_ms.round() as isize;
+    let from = (centre - ATTACK_MS as isize).max(SPAN as isize) as usize;
+    let to = ((centre + 3).max(0) as usize).min(energy.len().saturating_sub(SPAN));
+    (from..to)
+        .map(|b| {
+            let after: f64 = energy[b..b + SPAN].iter().sum();
+            let before: f64 = energy[b - SPAN..b].iter().sum();
+            (b, after, (after + floor).ln() - (before + floor).ln())
         })
-        .collect()
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .filter(|(_, after, rise)| *rise >= 1.5f64.ln() && *after >= 1e-3 * loud * SPAN as f64)
+        .map(|(b, _, _)| (b as f64).min(time_ms))
 }
 
 /// Mean energy of the loudest 1% of a band's milliseconds.
@@ -360,4 +462,81 @@ mod tests {
         let grid = slot_grid(&bars, &[Onset { time_ms: 1608.0, band: 2, strength: 0.5 }]);
         assert_eq!(grid[0][2][6], 0.5);
     }
+
+    /// A kick: a short 400 Hz click at each time and a 50 Hz body that swells in over `late_ms` (as a real kick's sub-bass
+    /// does), over a quiet 80 Hz bass bed, all at `gain`.
+    fn kicks(sr: u32, seconds: f64, times_ms: &[f64], late_ms: f64, gain: f64) -> Vec<f32> {
+        let rate = f64::from(sr);
+        let mut out: Vec<f32> =
+            (0..(rate * seconds) as usize).map(|i| (gain * 0.03 * (2.0 * std::f64::consts::PI * 80.0 * i as f64 / rate).sin()) as f32).collect();
+        let at = |ms: f64| (ms / 1000.0 * rate) as usize;
+        for &t in times_ms {
+            for i in 0..at(150.0) {
+                let x = i as f64 / rate;
+                let click = 0.3 * (-x / 0.006).exp() * (2.0 * std::f64::consts::PI * 400.0 * x).sin();
+                let swell = if late_ms <= 0.0 { 1.0 } else { (x * 1000.0 / late_ms).min(1.0).powi(2) };
+                let body = 0.8 * swell * (-x / 0.08).exp() * (2.0 * std::f64::consts::PI * 50.0 * x).sin();
+                if let Some(s) = out.get_mut(at(t) + i) {
+                    *s += (gain * (click + body)) as f32;
+                }
+            }
+        }
+        out
+    }
+
+    fn nearest(found: &[Onset], band: usize, t: f64) -> f64 {
+        found.iter().filter(|o| o.band == band).map(|o| o.time_ms - t).min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(f64::INFINITY)
+    }
+
+    #[test]
+    fn aligned_times_low_hits_to_their_attack() {
+        let times: Vec<f64> = (0..12).map(|i| 400.0 + i as f64 * 500.0).collect();
+        let sr = 44_100;
+        let audio = kicks(sr, 7.0, &times, 40.0, 1.0);
+        let classic = detect(&audio, sr);
+        let aligned = detect_with(&audio, sr, Mode::Aligned.options());
+        let late: Vec<f64> = times.iter().map(|t| nearest(&classic, 0, *t)).collect();
+        assert!(late.iter().all(|d| *d >= 10.0 && *d < 45.0), "classic low times the 50 Hz body: {late:?}");
+        let on_time: Vec<f64> = times.iter().map(|t| nearest(&aligned, 0, *t)).collect();
+        assert!(on_time.iter().all(|d| d.abs() <= 6.0), "aligned low times the attack: {on_time:?}");
+        // Other bands and the classic default are untouched by the switches.
+        assert_eq!(detect_with(&audio, sr, Options::default()), classic);
+        let others = |v: &[Onset]| v.iter().filter(|o| o.band > 0).cloned().collect::<Vec<_>>();
+        assert_eq!(others(&aligned), others(&classic));
+    }
+
+    #[test]
+    fn aligned_drops_low_picks_where_the_bass_drops_out() {
+        let sr = 22_050;
+        // 0-8 s kick and hats; 8-16 s a breakdown: hats as loud, the kick 27 dB down; 16-24 s everything 25 dB down.
+        let beat = |from: f64, to: f64| (0..).map(move |i| from + 250.0 + i as f64 * 500.0).take_while(move |t| *t < to).collect::<Vec<f64>>();
+        let mut audio = kicks(sr, 24.0, &beat(0.0, 8000.0), 0.0, 1.0);
+        let add = |audio: &mut Vec<f32>, other: Vec<f32>, gain: f32| audio.iter_mut().zip(other).for_each(|(a, b)| *a += gain * b);
+        add(&mut audio, kicks(sr, 24.0, &beat(8000.0, 16_000.0), 0.0, 1.0), 0.045);
+        add(&mut audio, kicks(sr, 24.0, &beat(16_000.0, 24_000.0), 0.0, 1.0), 0.056);
+        let hats: Vec<f64> = (0..96).map(|i| 125.0 + i as f64 * 250.0).collect();
+        let hat_gain = |t: f64| if t >= 16_000.0 { 0.056 } else { 1.0 };
+        for &t in &hats {
+            add(&mut audio, bursts(sr, 24.0, &[t], Some(6000.0)), hat_gain(t) as f32);
+        }
+        let count = |v: &[Onset], from: f64, to: f64| v.iter().filter(|o| o.band == 0 && o.time_ms >= from && o.time_ms < to).count();
+        let classic = detect(&audio, sr);
+        let aligned = detect_with(&audio, sr, Mode::Aligned.options());
+        assert!(count(&classic, 9000.0, 15_000.0) >= 8, "the classic detector picks the faint kicks");
+        assert_eq!(count(&aligned, 9000.0, 15_000.0), 0);
+        // The loud part and the all-soft part keep their kicks.
+        assert_eq!(count(&aligned, 0.0, 7500.0), count(&classic, 0.0, 7500.0));
+        assert!(count(&aligned, 17_000.0, 23_500.0) >= 10);
+    }
+
+    #[test]
+    fn onset_mode_reads_the_argument() {
+        use serde_json::json;
+        assert_eq!(Mode::from_args(&json!({})), Ok(Mode::Classic));
+        assert_eq!(Mode::from_args(&json!({"onsetMode":"classic"})), Ok(Mode::Classic));
+        assert_eq!(Mode::from_args(&json!({"onsetMode":"aligned"})), Ok(Mode::Aligned));
+        assert!(Mode::from_args(&json!({"onsetMode":"snap"})).is_err());
+        assert_eq!(Mode::Classic.options(), Options::default());
+    }
+
 }

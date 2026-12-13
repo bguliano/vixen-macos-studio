@@ -51,7 +51,14 @@ pub(super) fn onset_marks(
     };
     let min_strength = a.get("minStrength").and_then(Value::as_f64).unwrap_or(0.0);
     let prefix = if a.get("prefix").is_some() { string(a, "prefix")? } else { "Onsets" };
-    let detected = onsets::detect(audio.mono(), audio.sample_rate());
+    let (detected, aligned) = match onsets::Mode::from_args(a)? {
+        onsets::Mode::Classic => (onsets::detect(audio.mono(), audio.sample_rate()), None),
+        mode => {
+            let (_, bar_starts, beats) = super::track(&audio)?;
+            let (detected, _, aligned) = super::rhythm::analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
+            (detected, aligned)
+        }
+    };
     let mut s = shared.lock();
     let length = s.length().total_ms();
     let mut old = s.marks().to_vec();
@@ -79,7 +86,12 @@ pub(super) fn onset_marks(
     }
     s.set_marks(collections);
     record(&mut s, "Onset marks", UndoAction::MarksChanged { label: "Onset marks".into(), marks: old }, agent);
-    Ok(json!({"media":media,"collections":created}))
+    let mut out = json!({"media":media,"collections":created});
+    if let Some(aligned) = &aligned {
+        out["onsetMode"] = json!("aligned");
+        out["gridAlignment"] = super::rhythm::alignment_json(aligned);
+    }
+    Ok(out)
 }
 
 /// The file name of the sequence's audio, as stored (a Windows show may store a full path).

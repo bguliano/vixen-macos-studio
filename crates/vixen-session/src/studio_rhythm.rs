@@ -598,6 +598,165 @@ pub(super) fn analyze(samples: &[f32], sample_rate: u32, bar_starts: &[f64], bea
     Analysis { bars, grid, repeat_of, repeats, sections, tempo_map }
 }
 
+/// Onsets at most this far from a 16th of music_rhythm's grid are moved onto it (onsetMode "aligned").
+const SNAP_MS: f64 = 5.0;
+/// "Near the grid" for the alignment measure, as the benchmark (B125) counts it.
+const NEAR_GRID_MS: f64 = 8.0;
+/// A band is only snapped when it follows the grid this much better than chance.
+const SNAP_CONFIDENCE: f64 = 0.25;
+
+/// How one band's onsets sit on the 16th grid, measured before snapping.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct BandAlignment {
+    /// Onsets on or after the first bar.
+    pub onsets: usize,
+    /// Within NEAR_GRID_MS of a 16th.
+    pub near: usize,
+    pub snapped: usize,
+    /// Median signed offset from the nearest 16th (positive = late).
+    pub median_offset: f64,
+    /// 0..1: how much more often than chance the band's onsets fall near a 16th ((near share - chance) / (1 - chance)).
+    pub confidence: f64,
+}
+
+/// What aligned mode did: per onset (parallel to the onsets) the snap in ms, each band's alignment, and the median move
+/// of the beats when the grid was re-phased.
+pub(super) struct Aligned {
+    pub shifts: Vec<f64>,
+    pub bands: [BandAlignment; 3],
+    pub grid_shift: f64,
+}
+
+/// How far a beat may be moved onto the onsets around it.
+const REPHASE_MS: f64 = 30.0;
+
+/// Vixen's tracker places beats on its analysis frames, about 15-25 ms ahead of the attacks (measured on synthetic songs
+/// with exact beats, B92). Each beat moves by the median offset of the onsets (strength 0.2 or more, any band) within
+/// REPHASE_MS of the 16ths of a grid anchored on that beat over two beats each side, when at least four are found.
+/// Beats stay in order.
+fn rephase(beats: &[f64], detected: &[onsets::Onset]) -> Vec<f64> {
+    let mut out: Vec<f64> = beats
+        .iter()
+        .enumerate()
+        .map(|(j, &beat)| {
+            let lo = j.saturating_sub(2);
+            let hi = (j + 2).min(beats.len() - 1);
+            if hi == lo {
+                return beat;
+            }
+            let period = (beats[hi] - beats[lo]) / (hi - lo) as f64;
+            let step = period / 4.0;
+            let (from, to) = (beat - 2.0 * period - REPHASE_MS, beat + 2.0 * period + REPHASE_MS);
+            let first = detected.partition_point(|o| o.time_ms < from);
+            let offsets: Vec<f64> = detected[first..]
+                .iter()
+                .take_while(|o| o.time_ms < to)
+                .filter(|o| o.strength >= 0.2)
+                .map(|o| {
+                    let k = ((o.time_ms - beat) / step).round();
+                    o.time_ms - (beat + k * step)
+                })
+                .filter(|d| d.abs() <= REPHASE_MS)
+                .collect();
+            if offsets.len() < 4 {
+                beat
+            } else {
+                beat + percentile(offsets, 0.5)
+            }
+        })
+        .collect();
+    for i in 1..out.len() {
+        if out[i] <= out[i - 1] {
+            out[i] = beats[i].max(out[i - 1] + 1.0);
+        }
+    }
+    out
+}
+
+/// Snaps onsets within SNAP_MS of a 16th of the bars onto it, in bands that follow the grid (SNAP_CONFIDENCE). Times
+/// stay sorted (a move is far smaller than the gap between two onsets of a band; across bands, re-sorted).
+pub(super) fn snap_onsets(bar_starts: &[f64], detected: &mut Vec<onsets::Onset>) -> Aligned {
+    let offsets: Vec<Option<(f64, f64)>> = detected
+        .iter()
+        .map(|o| {
+            let (bar, _, offset) = onsets::slot(bar_starts, o.time_ms)?;
+            let length = bar_starts.get(bar + 1).map(|n| n - bar_starts[bar]).or_else(|| {
+                let mut l: Vec<f64> = bar_starts.windows(2).map(|w| w[1] - w[0]).collect();
+                l.sort_by(f64::total_cmp);
+                l.get(l.len() / 2).copied()
+            })?;
+            Some((offset, length / onsets::SLOTS_PER_BAR as f64))
+        })
+        .collect();
+    let mut bands = [BandAlignment::default(); 3];
+    for (band, out) in bands.iter_mut().enumerate() {
+        let mine: Vec<(f64, f64)> = detected.iter().zip(&offsets).filter(|(o, _)| o.band == band).filter_map(|(_, x)| *x).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        out.onsets = mine.len();
+        out.near = mine.iter().filter(|(off, _)| off.abs() <= NEAR_GRID_MS).count();
+        out.median_offset = percentile(mine.iter().map(|x| x.0).collect(), 0.5);
+        let chance = mine.iter().map(|(_, step)| (2.0 * NEAR_GRID_MS / step).min(1.0)).sum::<f64>() / mine.len() as f64;
+        let share = out.near as f64 / mine.len() as f64;
+        out.confidence = if chance >= 1.0 { 0.0 } else { ((share - chance) / (1.0 - chance)).clamp(0.0, 1.0) };
+    }
+    let mut shifts = vec![0.0; detected.len()];
+    for (i, (o, x)) in detected.iter_mut().zip(&offsets).enumerate() {
+        if let Some((offset, _)) = x {
+            if offset.abs() <= SNAP_MS && bands[o.band].confidence >= SNAP_CONFIDENCE {
+                o.time_ms -= offset;
+                shifts[i] = -offset;
+                bands[o.band].snapped += 1;
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..detected.len()).collect();
+    order.sort_by(|a, b| detected[*a].time_ms.total_cmp(&detected[*b].time_ms));
+    *detected = order.iter().map(|i| detected[*i].clone()).collect();
+    let shifts = order.iter().map(|i| shifts[*i]).collect();
+    Aligned { shifts, bands, grid_shift: 0.0 }
+}
+
+/// Onsets and the rhythm analysis in a mode: classic is detect + analyze; aligned detects with attack timing and the
+/// quiet gate, analyzes, then snaps the onsets to the analysis's 16th grid and rebuilds the slot table from them.
+pub(super) fn analyze_with(samples: &[f32], sample_rate: u32, bar_starts: &[f64], beats: &[f64], mode: onsets::Mode) -> (Vec<onsets::Onset>, Analysis, Option<Aligned>) {
+    let mut detected = onsets::detect_with(samples, sample_rate, mode.options());
+    let mut analysis = analyze(samples, sample_rate, bar_starts, beats, &detected);
+    if mode == onsets::Mode::Classic || analysis.bars.is_empty() {
+        return (detected, analysis, None);
+    }
+    // Re-phase the repaired beats onto the onsets, then rebuild the bars from them (bar indices, so sections and repeats,
+    // stay as they are).
+    let old_beats: Vec<f64> = analysis.bars.iter().flat_map(|b| b.beats.iter().copied()).collect();
+    let mut all = old_beats.clone();
+    all.extend(analysis.bars.iter().map(|b| b.start));
+    let all = onsets::dedupe(all, 1.0);
+    let moved = rephase(&all, &detected);
+    let at = |t: f64| moved[all.partition_point(|x| *x < t - 0.5).min(moved.len() - 1)];
+    let starts: Vec<f64> = analysis.bars.iter().map(|b| at(b.start)).collect();
+    let grid_shift = percentile(all.iter().zip(&moved).map(|(a, b)| b - a).collect(), 0.5);
+    let sr = f64::from(sample_rate);
+    analysis.bars = bars(samples, sr, &starts, &moved);
+    let mut aligned = snap_onsets(&starts, &mut detected);
+    aligned.grid_shift = grid_shift;
+    analysis.grid = onsets::slot_grid(&starts, &detected);
+    (detected, analysis, Some(aligned))
+}
+
+/// gridAlignment, for the tools' output.
+pub(super) fn alignment_json(aligned: &Aligned) -> Value {
+    let mut out = serde_json::Map::new();
+    for (band, name) in onsets::BANDS.iter().enumerate() {
+        let b = &aligned.bands[band];
+        out.insert((*name).into(), json!({"onsets":b.onsets,"within8ms":b.near,"snapped":b.snapped,"medianOffsetMs":round(b.median_offset, 1),"confidence":round(b.confidence, 2)}));
+    }
+    out.insert("beatShiftMs".into(), json!(round(aligned.grid_shift, 1)));
+    Value::Object(out)
+}
+
+pub(super) const ALIGNMENT_FORMAT: &str = "onsetMode aligned: low-band onsets timed to the hit's 200-500 Hz attack (up to 30 ms earlier), low picks dropped where the bass is near silent, each beat moved (up to 30 ms) onto the onsets around it (the tracker's beats run 15-25 ms early; beatShiftMs is the median move, and downbeats/beats in this result are the moved ones), and onsets within 5 ms of a 16th of music_rhythm's bar grid moved onto it (only in bands whose confidence is 0.25 or more). gridAlignment per band, measured before snapping: onsets on or after the first bar, how many lie within 8 ms of a 16th, how many were snapped, the median offset from the nearest 16th (positive = late), and confidence 0..1 = how much more often than chance the band's onsets fall within 8 ms of a 16th.";
+
 /// A band's 16 slots as text, a beat per group: a digit 1-9 for the strongest onset's strength in tenths (rounded up),
 /// "." for none. "9... 3... 9.3. 3..." is a kick on every beat with offbeat fills.
 pub(super) fn slot_text(slots: &[f64; onsets::SLOTS_PER_BAR]) -> String {
@@ -632,18 +791,18 @@ struct Run {
     duration: f64,
     detected: Vec<onsets::Onset>,
     analysis: Analysis,
+    aligned: Option<Aligned>,
 }
 
-fn run(core: &AppCore, media: &str) -> Result<Run, String> {
+fn run(core: &AppCore, media: &str, mode: onsets::Mode) -> Result<Run, String> {
     let audio = analysis_audio(core, media)?;
     let duration = audio.duration().total_ms();
     let (_, bar_starts, beats) = track(&audio)?;
-    let detected = onsets::detect(audio.mono(), audio.sample_rate());
-    let analysis = analyze(audio.mono(), audio.sample_rate(), &bar_starts, &beats, &detected);
+    let (detected, analysis, aligned) = analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
     if analysis.bars.is_empty() {
         return Err("No bars were detected in this media (too short, or no steady beat)".into());
     }
-    Ok(Run { media: media.into(), audio, duration, detected, analysis })
+    Ok(Run { media: media.into(), audio, duration, detected, analysis, aligned })
 }
 
 /// 1-based number of the bar containing a time (0 before the first downbeat).
@@ -682,7 +841,8 @@ fn estimated_sections(analysis: &Analysis, duration: f64) -> Vec<Value> {
 
 pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
     let (media, shared) = source(core, a)?;
-    let Run { audio, duration, detected, analysis, .. } = run(core, &media)?;
+    let mode = onsets::Mode::from_args(a)?;
+    let Run { audio, duration, detected, analysis, aligned, .. } = run(core, &media, mode)?;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
     let (from, to) = match a.get("rangeMs").and_then(Value::as_array) {
         Some(r) => (r[0].as_f64().unwrap_or(0.0), r[1].as_f64().unwrap_or(f64::MAX)),
@@ -755,7 +915,25 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
             bands.insert((*name).into(), json!(list));
         }
         out["onsets"] = Value::Object(bands);
+        if let Some(aligned) = &aligned {
+            let mut shifts = serde_json::Map::new();
+            for (band, name) in onsets::BANDS.iter().enumerate() {
+                let list: Vec<Value> = detected
+                    .iter()
+                    .zip(&aligned.shifts)
+                    .filter(|(o, _)| o.band == band && o.strength >= min && in_range(o.time_ms))
+                    .map(|(_, s)| json!(round(*s, 1)))
+                    .collect();
+                shifts.insert((*name).into(), json!(list));
+            }
+            out["onsetShiftMs"] = Value::Object(shifts);
+        }
         out["onsetFormat"] = json!("Per band, [timeMs, strength 0..1]; low <200 Hz, mid 200-2000 Hz, high >2000 Hz. Timed on a 1 ms band envelope, typically within 10 ms of the attack.");
+    }
+    if let Some(aligned) = &aligned {
+        out["onsetMode"] = json!("aligned");
+        out["gridAlignment"] = alignment_json(aligned);
+        out["gridAlignmentFormat"] = json!(ALIGNMENT_FORMAT);
     }
     if include("energy") {
         let step = a.get("energyStepMs").and_then(Value::as_f64).unwrap_or(250.0);
@@ -794,7 +972,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
 /// music_rhythm's slot table, 8, 4 for beats, 1 for downbeats), from the same repaired downbeats, extended back to 0 at
 /// the first bar's spacing. Sorted.
 pub(super) fn grid_points(core: &AppCore, media: &str, per_bar: usize) -> Result<Vec<f64>, String> {
-    Ok(bar_grid(&run(core, media)?.analysis.bars, per_bar))
+    Ok(bar_grid(&run(core, media, onsets::Mode::Classic)?.analysis.bars, per_bar))
 }
 
 fn bar_grid(bars: &[Bar], per_bar: usize) -> Vec<f64> {
@@ -821,7 +999,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
             Some(_) => filename(a, "media")?,
             None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio; pass media, or give every section a startMs")?,
         };
-        Some(run(core, &media)?)
+        Some(run(core, &media, onsets::Mode::Classic)?)
     } else {
         None
     };
@@ -915,7 +1093,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
     }))
 }
 
-pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250); sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. Reads only; no playback.";
+pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250); sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). Reads only; no playback.";
 
 pub(super) const SECTION_MARKS_DESCRIPTION: &str = "Write named section marks (intro, verse, chorus, bridge, drop, outro or any name) to a sequence as one mark collection, in one undo step: each mark starts a section, lasts until the next, and its text is the section's name. sections [{name, startMs|bar}] gives them (bar is a 1-based bar number from music_rhythm, placed on that bar's downbeat); without sections the estimate from music_rhythm is written. The collection is \"Sections\" unless collection names another; an existing collection of that name is replaced (replace:false refuses instead). music_rhythm reads the collection back, so hand-moved or retyped marks are what later analysis reports. Returns the collection id and each section's start, end and bar.";
 
@@ -929,7 +1107,13 @@ pub(super) fn rhythm_schema() -> Value {
         "energyStepMs": {"type":"number","minimum":20,"maximum":5000,"examples":[250]},
         "minStrength": {"type":"number","minimum":0,"maximum":1,"examples":[0.3]},
         "sectionsCollection": {"type":"string","minLength":1,"maxLength":256,"examples":["Sections"]},
+        "onsetMode": onset_mode_schema(),
     })
+}
+
+/// The onsetMode argument shared by music_rhythm, music_analyze and sequence_onset_marks.
+pub(super) fn onset_mode_schema() -> Value {
+    json!({"type":"string","enum":onsets::Mode::NAMES,"description":"classic (default): onsets as always. aligned (opt-in, being evaluated): low-band hits timed to their attack, low picks dropped where the bass is near silent, and onsets within 5 ms of music_rhythm's 16th grid snapped onto it; adds gridAlignment (and onsetShiftMs in music_rhythm)."})
 }
 
 pub(super) fn section_marks_schema() -> Value {
@@ -1114,4 +1298,62 @@ mod tests {
         let a = analyze(&vec![0.0; 22_050], SR, &[], &[], &[]);
         assert!(a.bars.is_empty() && a.sections.is_empty() && a.tempo_map.is_empty());
     }
+    #[test]
+    fn aligned_rephases_early_beats_and_snaps_onsets() {
+        let (samples, bars, beats) = song(&[(4, 2000.0, false), (12, 2000.0, true)]);
+        // Vixen's tracker runs ~20 ms early; hand the analysis beats like that.
+        let early = |v: &[f64]| v.iter().map(|t| t - 20.0).collect::<Vec<_>>();
+        let (detected, a, aligned) = analyze_with(&samples, SR, &early(&bars), &early(&beats), onsets::Mode::Aligned);
+        let aligned = aligned.expect("aligned mode reports its alignment");
+        assert_eq!(a.bars.len(), 16);
+        assert!((aligned.grid_shift - 20.0).abs() <= 4.0, "{}", aligned.grid_shift);
+        for (bar, truth) in a.bars.iter().zip(&bars).skip(4) {
+            assert!((bar.start - truth).abs() <= 4.0, "{} vs {truth}", bar.start);
+        }
+        assert_eq!(aligned.shifts.len(), detected.len());
+        assert!(aligned.shifts.iter().all(|s| s.abs() <= SNAP_MS));
+        assert!(detected.windows(2).all(|w| w[0].time_ms <= w[1].time_ms));
+        // The chorus hats sit on the grid: confident, and snapped exactly onto 16ths.
+        let high = &aligned.bands[2];
+        assert!(high.confidence >= 0.8 && high.snapped * 10 >= high.onsets * 8, "{high:?}");
+        let starts: Vec<f64> = a.bars.iter().map(|b| b.start).collect();
+        let snapped: Vec<f64> = detected.iter().zip(&aligned.shifts).filter(|(o, s)| o.band == 2 && **s != 0.0).map(|(o, _)| onsets::slot(&starts, o.time_ms).unwrap().2).collect();
+        assert!(!snapped.is_empty() && snapped.iter().all(|d| d.abs() < 1e-6), "{snapped:?}");
+        assert!(a.grid[8][2].iter().enumerate().all(|(s, v)| (*v >= 0.5) == (s % 2 == 0)), "{}", slot_text(&a.grid[8][2]));
+        // Classic leaves the grid and onsets as they were.
+        let (classic, c, none) = analyze_with(&samples, SR, &early(&bars), &early(&beats), onsets::Mode::Classic);
+        assert!(none.is_none());
+        assert_eq!(classic, onsets::detect(&samples, SR));
+        assert!((c.bars[8].start - (bars[8] - 20.0)).abs() <= 1.0);
+    }
+
+    #[test]
+    fn snapping_skips_bands_off_the_grid() {
+        let bars = [0.0, 2000.0, 4000.0, 6000.0];
+        let mut detected: Vec<onsets::Onset> = (0..40).map(|i| onsets::Onset { time_ms: 37.0 + i as f64 * 151.3, band: 0, strength: 1.0 }).collect();
+        let before = detected.clone();
+        let aligned = snap_onsets(&bars, &mut detected);
+        assert!(aligned.bands[0].confidence < SNAP_CONFIDENCE, "{:?}", aligned.bands[0]);
+        assert_eq!(aligned.bands[0].snapped, 0);
+        assert_eq!(detected, before);
+    }
+
+    #[test]
+    fn onset_mode_is_optional_on_the_tools() {
+        use super::super::execute;
+        let root = std::env::temp_dir().join(format!("studio-onset-mode-{}", uuid::Uuid::new_v4()));
+        let core = AppCore::open(root.clone(), true).unwrap();
+        let fail = |name: &str, args: Value| execute(&core, name, &args, true).unwrap_err();
+        // The argument is accepted (the missing media is what fails), and only its two values are.
+        for tool in ["music_rhythm", "music_analyze"] {
+            let aligned = fail(tool, json!({"media":"missing.mp3","onsetMode":"aligned"}));
+            assert!(!aligned.contains("Unknown command argument"), "{aligned}");
+            assert_eq!(aligned, fail(tool, json!({"media":"missing.mp3"})));
+            assert_ne!(aligned, fail(tool, json!({"media":"missing.mp3","onsetMode":"snap"})));
+        }
+        core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }
