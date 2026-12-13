@@ -1,0 +1,17 @@
+{
+ "id": "synthetic-ballad-72",
+ "style": "synthetic ballad, 72 BPM: soft piano-like chords on every beat, bass on 1 and 3, a soft kick on 1, a pad-only bridge",
+ "confidence": "exact",
+ "synthetic": {
+  "sampleRate": 22050, "seed": 37, "leadMs": 800, "tailMs": 2000,
+  "patterns": {
+   "verse": {"pluck": "x...x...x...x...", "bass": "x.......x.......", "kick": "x...............", "pad": true, "gain": -4},
+   "bridge": {"pad": true, "gain": -8}
+  },
+  "parts": [
+   {"pattern": "verse", "bars": 8, "bpm": 72},
+   {"pattern": "bridge", "bars": 2, "bpm": 72},
+   {"pattern": "verse", "bars": 6, "bpm": 72}
+  ]
+ }
+}

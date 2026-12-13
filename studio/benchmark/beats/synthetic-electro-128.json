@@ -1,0 +1,19 @@
+{
+ "id": "synthetic-electro-128",
+ "style": "synthetic electronic, 128 BPM: pad-only intro, four-on-the-floor kick, off-beat bass swells, 16th hats, snare on 2 and 4, a drumless breakdown",
+ "confidence": "exact",
+ "synthetic": {
+  "sampleRate": 22050, "seed": 11, "leadMs": 1000, "tailMs": 1500,
+  "patterns": {
+   "intro": {"pad": true, "gain": -6},
+   "drop": {"kick": "x...x...x...x...", "bass": "..x...x...x...x.", "hat": "xxxxxxxxxxxxxxxx", "snare": "....x.......x...", "pad": true},
+   "breakdown": {"hat": "x.x.x.x.x.x.x.x.", "pad": true, "gain": -6}
+  },
+  "parts": [
+   {"pattern": "intro", "bars": 2, "bpm": 128},
+   {"pattern": "drop", "bars": 8, "bpm": 128},
+   {"pattern": "breakdown", "bars": 4, "bpm": 128},
+   {"pattern": "drop", "bars": 8, "bpm": 128}
+  ]
+ }
+}

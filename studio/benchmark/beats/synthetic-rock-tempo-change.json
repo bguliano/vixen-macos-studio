@@ -1,0 +1,19 @@
+{
+ "id": "synthetic-rock-tempo-change",
+ "style": "synthetic rock, 100 then 132 BPM: kick on 1 and 3 with a syncopated kick on the and of 3, snare on 2 and 4, 8th hats; a fill bar of 16th snares",
+ "confidence": "exact",
+ "synthetic": {
+  "sampleRate": 22050, "seed": 23, "leadMs": 600, "tailMs": 1500,
+  "patterns": {
+   "groove": {"kick": "x.......x.x.....", "snare": "....x.......x...", "hat": "x.x.x.x.x.x.x.x."},
+   "fill": {"kick": "x...............", "snare": "....x.x.xxxxxxxx", "hat": "x.x.x.x........."}
+  },
+  "parts": [
+   {"pattern": "groove", "bars": 7, "bpm": 100},
+   {"pattern": "fill", "bars": 1, "bpm": 100},
+   {"pattern": "groove", "bars": 7, "bpm": 132},
+   {"pattern": "fill", "bars": 1, "bpm": 132},
+   {"pattern": "groove", "bars": 4, "bpm": 132}
+  ]
+ }
+}

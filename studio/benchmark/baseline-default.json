@@ -1,0 +1,364 @@
+{
+ "detector": "default",
+ "detectorArgs": {},
+ "songs": {
+  "christmas-canon": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.08620689655172414,
+     "gridOffsetIqrMs": 27.69999999999709,
+     "gridOffsetMedianMs": 1.2250000000058208,
+     "onsets": 232,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 1.0
+    },
+    "low": {
+     "grid16Share": 0.07454545454545454,
+     "gridOffsetIqrMs": 29.956249999999272,
+     "gridOffsetMedianMs": 8.025000000001455,
+     "onsets": 550,
+     "quietPicks": 0,
+     "quietPicksPerMin": null,
+     "quietSeconds": 0.0
+    },
+    "mid": {
+     "grid16Share": 0.1279373368146214,
+     "gridOffsetIqrMs": 26.337500000006003,
+     "gridOffsetMedianMs": 8.5,
+     "onsets": 383,
+     "quietPicks": 0,
+     "quietPicksPerMin": null,
+     "quietSeconds": 0.0
+    }
+   },
+   "beatF": 0.5454545454545454,
+   "beatOffsetIqrMs": 17.44999999999709,
+   "beatOffsetMedianMs": 10.349999999998545,
+   "beatPrecision": 0.4083769633507853,
+   "beatRecall": 0.8210526315789474,
+   "beats": 190,
+   "confidence": "low (beats +-25 ms; metrical level and phase not checked by ear; no downbeats)",
+   "detectedBeats": 382,
+   "downbeatAccuracy": null,
+   "downbeatPrecision": null,
+   "downbeatsChecked": 0,
+   "kind": "real",
+   "otherLevel": "double",
+   "otherLevelF": 0.8147174770039421,
+   "tempoBpm": 133.36833814649515
+  },
+  "run-rudolph-run": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.44144144144144143,
+     "gridOffsetIqrMs": 15.612499999990177,
+     "gridOffsetMedianMs": -1.5500000000029104,
+     "onsets": 888,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.1
+    },
+    "low": {
+     "grid16Share": 0.322463768115942,
+     "gridOffsetIqrMs": 19.662499999996726,
+     "gridOffsetMedianMs": 0.1875,
+     "onsets": 1104,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.1
+    },
+    "mid": {
+     "grid16Share": 0.38207547169811323,
+     "gridOffsetIqrMs": 18.599999999999454,
+     "gridOffsetMedianMs": -1.349999999976717,
+     "onsets": 848,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.1
+    }
+   },
+   "beatF": 1.0,
+   "beatOffsetIqrMs": 9.950000000004366,
+   "beatOffsetMedianMs": -20.39999999999418,
+   "beatPrecision": 1.0,
+   "beatRecall": 1.0,
+   "beats": 479,
+   "confidence": "medium (beats +-10 ms), high (downbeats)",
+   "detectedBeats": 479,
+   "downbeatAccuracy": 1.0,
+   "downbeatPrecision": 1.0,
+   "downbeatsChecked": 120,
+   "kind": "real",
+   "otherLevel": "half",
+   "otherLevelF": 0.6675938803894298,
+   "tempoBpm": 153.15849340745606
+  },
+  "sandstorm": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.7048494983277592,
+     "gridOffsetIqrMs": 5.775000000023283,
+     "gridOffsetMedianMs": -5.012500000000728,
+     "onsets": 1196,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 2.1
+    },
+    "low": {
+     "grid16Share": 0.2940251572327044,
+     "gridOffsetIqrMs": 17.549999999999272,
+     "gridOffsetMedianMs": 5.75,
+     "onsets": 1272,
+     "quietPicks": 2,
+     "quietPicksPerMin": 5.769230769230769,
+     "quietSeconds": 20.8
+    },
+    "mid": {
+     "grid16Share": 0.7219215155615697,
+     "gridOffsetIqrMs": 5.087499999997817,
+     "gridOffsetMedianMs": -3.5,
+     "onsets": 1478,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 2.6
+    }
+   },
+   "beatF": 0.24624624624624628,
+   "beatOffsetIqrMs": 21.000000000006366,
+   "beatOffsetMedianMs": -12.10000000000582,
+   "beatPrecision": 0.24798387096774194,
+   "beatRecall": 0.24453280318091453,
+   "beats": 503,
+   "confidence": "high (beats), checkpoints only (downbeats)",
+   "detectedBeats": 496,
+   "downbeatAccuracy": 0.75,
+   "downbeatPrecision": null,
+   "downbeatsChecked": 8,
+   "kind": "real",
+   "otherLevel": "offbeat",
+   "otherLevelF": 0.6713426853707415,
+   "tempoBpm": 134.67805822354654
+  },
+  "synthetic-ballad-72": {
+   "bands": {
+    "high": {
+     "grid16Share": 1.0,
+     "gridOffsetIqrMs": 0.0,
+     "gridOffsetMedianMs": 0.0,
+     "onsetF": 0.0,
+     "onsetOffsetMedianMs": null,
+     "onsetPrecision": 0.6666666666666666,
+     "onsetRecall": 0.0,
+     "onsets": 1,
+     "quietPicks": 83,
+     "quietPicksPerMin": 89.6759241752246,
+     "quietSeconds": 55.533300000000004
+    },
+    "low": {
+     "grid16Share": 0.13691931540342298,
+     "gridOffsetIqrMs": 28.83333333333576,
+     "gridOffsetMedianMs": 1.6666666666669698,
+     "onsetF": 0.19426048565121412,
+     "onsetOffsetMedianMs": 2.8333333333339397,
+     "onsetPrecision": 0.10757946210268948,
+     "onsetRecall": 1.0,
+     "onsets": 409,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 8.866600000000002
+    },
+    "mid": {
+     "grid16Share": 0.4583333333333333,
+     "gridOffsetIqrMs": 7.9999999999990905,
+     "gridOffsetMedianMs": 6.0,
+     "onsetF": 0.5454545454545455,
+     "onsetOffsetMedianMs": 6.0,
+     "onsetPrecision": 0.4,
+     "onsetRecall": 0.8571428571428571,
+     "onsets": 120,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 2.5
+    }
+   },
+   "beatF": 0.9922480620155039,
+   "beatOffsetIqrMs": 6.749999999999545,
+   "beatOffsetMedianMs": -18.999999999996362,
+   "beatPrecision": 0.9846153846153847,
+   "beatRecall": 1.0,
+   "beats": 64,
+   "confidence": "exact",
+   "detectedBeats": 65,
+   "downbeatAccuracy": 1.0,
+   "downbeatPrecision": 0.9411764705882353,
+   "downbeatsChecked": 16,
+   "kind": "synthetic",
+   "otherLevel": "double",
+   "otherLevelF": 0.6666666666666666,
+   "tempoBpm": 72.0112517580872
+  },
+  "synthetic-electro-128": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.9895833333333334,
+     "gridOffsetIqrMs": 0.5,
+     "gridOffsetMedianMs": -0.5,
+     "onsetF": 1.0,
+     "onsetOffsetMedianMs": -0.5,
+     "onsetPrecision": 1.0,
+     "onsetRecall": 1.0,
+     "onsets": 288,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.65
+    },
+    "low": {
+     "grid16Share": 0.48863636363636365,
+     "gridOffsetIqrMs": 12.125,
+     "gridOffsetMedianMs": 1.0,
+     "onsetF": 0.8004424778761062,
+     "onsetOffsetMedianMs": 1.75,
+     "onsetPrecision": 0.7613636363636364,
+     "onsetRecall": 0.84375,
+     "onsets": 176,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 12.85
+    },
+    "mid": {
+     "grid16Share": 0.5381944444444444,
+     "gridOffsetIqrMs": 5.515625,
+     "gridOffsetMedianMs": -0.4375,
+     "onsetF": 0.8502994011976047,
+     "onsetOffsetMedianMs": -0.25,
+     "onsetPrecision": 0.7395833333333334,
+     "onsetRecall": 1.0,
+     "onsets": 288,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 2.2
+    }
+   },
+   "beatF": 0.9943502824858756,
+   "beatOffsetIqrMs": 7.25,
+   "beatOffsetMedianMs": -21.875,
+   "beatPrecision": 0.9887640449438202,
+   "beatRecall": 1.0,
+   "beats": 88,
+   "confidence": "exact",
+   "detectedBeats": 89,
+   "downbeatAccuracy": 1.0,
+   "downbeatPrecision": 0.9565217391304348,
+   "downbeatsChecked": 22,
+   "kind": "synthetic",
+   "otherLevel": "double",
+   "otherLevelF": 0.6666666666666667,
+   "tempoBpm": 128.23315118397085
+  },
+  "synthetic-rock-tempo-change": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.9881656804733728,
+     "gridOffsetIqrMs": 0.5454545454631443,
+     "gridOffsetMedianMs": -0.09090909091901267,
+     "onsetF": 0.9970326409495549,
+     "onsetOffsetMedianMs": -0.09090909091901267,
+     "onsetPrecision": 0.9940828402366864,
+     "onsetRecall": 1.0,
+     "onsets": 169,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 1.8
+    },
+    "low": {
+     "grid16Share": 0.6949152542372882,
+     "gridOffsetIqrMs": 0.4545454545532266,
+     "gridOffsetMedianMs": 1.0,
+     "onsetF": 0.8120805369127517,
+     "onsetOffsetMedianMs": 1.0,
+     "onsetPrecision": 0.6836158192090396,
+     "onsetRecall": 1.0,
+     "onsets": 177,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 1.8
+    },
+    "mid": {
+     "grid16Share": 0.7971698113207547,
+     "gridOffsetIqrMs": 0.8181818181892595,
+     "gridOffsetMedianMs": -0.27272727273157216,
+     "onsetF": 0.8842105263157896,
+     "onsetOffsetMedianMs": -0.13636363637124305,
+     "onsetPrecision": 0.7924528301886793,
+     "onsetRecall": 1.0,
+     "onsets": 212,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 1.8
+    }
+   },
+   "beatF": 0.9382716049382716,
+   "beatOffsetIqrMs": 6.363636363633304,
+   "beatOffsetMedianMs": -22.590909090913556,
+   "beatPrecision": 0.926829268292683,
+   "beatRecall": 0.95,
+   "beats": 80,
+   "confidence": "exact",
+   "detectedBeats": 82,
+   "downbeatAccuracy": 0.35,
+   "downbeatPrecision": 0.3333333333333333,
+   "downbeatsChecked": 20,
+   "kind": "synthetic",
+   "otherLevel": "double",
+   "otherLevelF": 0.6473029045643154,
+   "tempoBpm": 119.80771601133982
+  },
+  "wizards-in-winter": {
+   "bands": {
+    "high": {
+     "grid16Share": 0.18862275449101795,
+     "gridOffsetIqrMs": 18.10000000000582,
+     "gridOffsetMedianMs": 16.29999999998836,
+     "onsets": 668,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.9
+    },
+    "low": {
+     "grid16Share": 0.14300100704934543,
+     "gridOffsetIqrMs": 31.056250000003274,
+     "gridOffsetMedianMs": 6.074999999987995,
+     "onsets": 993,
+     "quietPicks": 2,
+     "quietPicksPerMin": 8.75912408759124,
+     "quietSeconds": 13.7
+    },
+    "mid": {
+     "grid16Share": 0.16711229946524064,
+     "gridOffsetIqrMs": 22.57499999999891,
+     "gridOffsetMedianMs": 12.900000000001455,
+     "onsets": 748,
+     "quietPicks": 0,
+     "quietPicksPerMin": 0.0,
+     "quietSeconds": 5.9
+    }
+   },
+   "beatF": 1.0,
+   "beatOffsetIqrMs": 9.299999999996544,
+   "beatOffsetMedianMs": 3.5,
+   "beatPrecision": 1.0,
+   "beatRecall": 1.0,
+   "beats": 450,
+   "confidence": "medium (beats +-10 ms), high (downbeats)",
+   "detectedBeats": 450,
+   "downbeatAccuracy": 1.0,
+   "downbeatPrecision": 1.0,
+   "downbeatsChecked": 113,
+   "kind": "real",
+   "otherLevel": "double",
+   "otherLevelF": 0.6671608598962194,
+   "tempoBpm": 148.3955761152528
+  }
+ }
+}
