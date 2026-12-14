@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 12</title>
+      <pubDate>Mon, 14 Dec 2026 23:58:40 GMT</pubDate>
+      <sparkle:version>8946</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 12</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.12</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Upstream VIX-4047: nudging one selected shape redraws it at once (003c100a7)&lt;/li&gt;&lt;li&gt;Add ignore for gortex (4c4fe0905)&lt;/li&gt;&lt;li&gt;VIX-4047 Final plan updates (5c76ae355)&lt;/li&gt;&lt;li&gt;VIX-4047 Redraw preview items after nudging (817017661)&lt;/li&gt;&lt;li&gt;VIX-4047 Initial plan (4f0d7e88f)&lt;/li&gt;&lt;li&gt;Backlog B127: sequence_beat_grid, a corrected beat grid the rhythm tools read back (815ce4108)&lt;/li&gt;&lt;li&gt;Backlog B128: music_rhythm energyBands (per-band energy curves) (11fea2f44)&lt;/li&gt;&lt;li&gt;Backlog B129: opt-in beatMode checked (kick-checked beat phase, tempo-change bar count, fills, beat lag) (be3ea1dbe)&lt;/li&gt;&lt;li&gt;Backlog B132: beat benchmark runs a worktree lane&amp;#x27;s own vixen-studio-mcp (338d79151)&lt;/li&gt;&lt;li&gt;Backlog B126: music_rhythm per-bar beat checks for an agent&amp;#x27;s beat review (bc22e406e)&lt;/li&gt;&lt;li&gt;Backlog B125: beat detection benchmark (6f09191af)&lt;/li&gt;&lt;li&gt;Backlog B92: opt-in aligned onsets (attack-timed low band, quiet gate, 16th-grid snap) (30fe00fd3)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.12/Vixen-Studio-3.13.4-studio-alpha.12.zip" sparkle:edSignature="Yy0+FWKf5wGPctNx19vD9N5e48Vho2VRig2kVppZhxlvbtoH3q/FSPe19zvRIXrk10AKu3ku4h6g1h9y6dpTDg==" length="49893657" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 11</title>
       <pubDate>Thu, 10 Dec 2026 02:10:30 GMT</pubDate>
       <sparkle:version>8931</sparkle:version>
