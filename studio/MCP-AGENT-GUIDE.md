@@ -192,8 +192,8 @@ yet: corrections are written with `sequence_beat_grid` (step 7).
    mark per beat, text `1` on a downbeat) and corrects it, one undo step per call. Once it exists, `music_rhythm`
    (`beatSource: "Beat Grid"`), `music_analyze` and `sequence_onset_marks` with the `sequenceId`, `sequence_music_marks`
    (so `effects_on_marks` snaps to the corrected beats) and the porting grid use it as given instead of re-tracking.
-   - `action:"write"` first: the grid as tracked now (`onsetMode:"aligned"` or `beatMode:"checked"` for beats already
-     moved onto the onsets), or `beatsMs`/`downbeatsMs` when you have the times.
+   - `action:"write"` first: the grid as `music_rhythm` tracks it now (its default `beatMode:"checked"` already moves
+     the beats onto the onsets; `beatMode:"classic"` for the tracker's own), or `beatsMs`/`downbeatsMs` when you have the times.
    - Early or late beats (`gridOffsetMs`, `beatLagMs`): `shift` with `shiftMs` (positive = later), e.g. `20`.
    - `phase: "off"`: `flipPhase` (half a beat later; `toward:"earlier"` for earlier) over that section's `rangeMs`.
    - `octaveHint` 2 or 0.5: `double` or `halve` over the section's `rangeMs`.

@@ -15,7 +15,7 @@ scripts/studio_beat_benchmark.py --self-test                # the scoring arithm
 ```
 
 `--detector` picks a named preset (`PRESETS` in the script) and `--detector-args` adds any `music_rhythm` arguments, so
-an opt-in detector option (B92's `onsetMode: "aligned"`, preset `aligned`; B129's `beatMode: "checked"`, preset `checked`) is scored on the same songs as the default. `--songs` limits the run,
+an opt-in detector option (B92's `onsetMode: "aligned"`, preset `aligned`; B129's `beatMode: "checked"`, preset `checked`, the default since B131; the classic beats before it, preset `classic`) is scored on the same songs as the default. `--songs` limits the run,
 `--min-strength` ignores weaker onsets. Songs missing from the Media folder are skipped with a note.
 
 ## References (`studio/benchmark/beats/`)
@@ -60,9 +60,11 @@ Per band (low < 200 Hz, mid 200-2000 Hz, high > 2 kHz):
 - **Onset F** (synthetic only): recall of the band's own rendered hits and precision against every rendered hit
   (a hat's attack reaches the mid band too; a pick there is real), within 25 ms.
 
-## Baseline: today's detector (2026-12-13, `studio` at d58d72edb)
+## Baseline: the classic detector (2026-12-13, `studio` at d58d72edb)
 
-All onsets, any strength. `studio/benchmark/baseline-default.json` holds the same run for `--compare`.
+All onsets, any strength. `studio/benchmark/baseline-default.json` holds the same run for `--compare`. This was the
+default until B131 made `beatMode: "checked"` the default (2026-12-15); `--detector classic` scores it now, and the
+default scores as the `checked` table below.
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
@@ -207,9 +209,10 @@ What it shows:
   out `off`. Fewer than half of Sandstorm's off-beat bars are flagged per bar, so an agent should read `sectionChecks`
   and the bands' `balance`, not single bars.
 
-## B129's opt-in: `--detector checked` (`beatMode: "checked"`)
+## B129's `beatMode: "checked"` (`--detector checked`; the default since B131)
 
-`music_rhythm`'s `beatMode: "checked"` repairs the beat grid itself (B129), with the classic onsets left as they are:
+`music_rhythm`'s `beatMode: "checked"` repairs the beat grid itself (B129), with the classic onsets left as they are.
+Braden made it the default on 2026-12-15 (B131); `beatMode: "classic"` keeps the tracker's beats as an opt-in.
 - **Off-beat stretches move onto the kick.** Where, for 32 beats or more, the low band hits clearly harder on the
   half-beats than on the beats (1.3 times and 0.15 per beat more, over 16 beats each side), those beats move half a beat;
   the seams are re-spaced so no beat is lost or doubled.

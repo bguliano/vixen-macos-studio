@@ -78,49 +78,73 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         assert!(nearest <= 60.0, "{entrance} ms is {nearest} ms from the nearest downbeat: {:?}", downbeats(v));
     };
 
-    let mut rhythm = |song: &str| call(json!({"media":song,"include":["bars"]}));
-    let sandstorm = rhythm(SANDSTORM);
-    // Beat checks are opt-in: the default rows don't change shape.
-    assert!(sandstorm["bars"].as_array().unwrap().iter().all(|b| b.get("checks").is_none()) && sandstorm.get("sectionChecks").is_none());
-    let first = &sandstorm["tempoMap"][0];
-    assert!((first["bpm"].as_f64().unwrap() - 136.0).abs() < 1.5 && first["bar"] == 1, "{}", sandstorm["tempoMap"]);
-    // The music starts at ~2.15 s; no bar starts in the silence before it.
-    assert!(sandstorm["firstDownbeatMs"].as_f64().unwrap() >= 2100.0, "{}", sandstorm["firstDownbeatMs"]);
-    for entrance in [16_600.0, 94_650.0] {
-        on_a_downbeat(&sandstorm, entrance);
+    // Both beat modes: the default (checked, B131) and classic. Checked's tempo cut at Sandstorm's first chorus leaves a
+    // short bar there, which nudges the intro's tempo segment up by about a beat per minute.
+    for (beat_mode, tempo_tolerance) in [(None, 2.0), (Some("classic"), 1.5)] {
+        let mut rhythm = |song: &str| {
+            let mut args = json!({"media":song,"include":["bars"]});
+            if let Some(mode) = beat_mode {
+                args["beatMode"] = json!(mode);
+            }
+            call(args)
+        };
+        let sandstorm = rhythm(SANDSTORM);
+        assert_eq!(sandstorm["beatMode"], beat_mode.unwrap_or("checked"));
+        // Beat checks are opt-in: the default rows don't change shape.
+        assert!(sandstorm["bars"].as_array().unwrap().iter().all(|b| b.get("checks").is_none()) && sandstorm.get("sectionChecks").is_none());
+        let first = &sandstorm["tempoMap"][0];
+        assert!((first["bpm"].as_f64().unwrap() - 136.0).abs() < tempo_tolerance && first["bar"] == 1, "{beat_mode:?}: {}", sandstorm["tempoMap"]);
+        // The music starts at ~2.15 s; no bar starts in the silence before it.
+        assert!(sandstorm["firstDownbeatMs"].as_f64().unwrap() >= 2100.0, "{}", sandstorm["firstDownbeatMs"]);
+        for entrance in [16_600.0, 94_650.0] {
+            on_a_downbeat(&sandstorm, entrance);
+        }
+
+        let rudolph = rhythm(RUDOLPH);
+        assert!((rudolph["tempoMap"][0]["bpm"].as_f64().unwrap() - 153.0).abs() < 2.0, "{}", rudolph["tempoMap"]);
+        assert!((rudolph["firstDownbeatMs"].as_f64().unwrap() - 400.0).abs() <= 60.0, "{}", rudolph["firstDownbeatMs"]);
+        for entrance in [12_950.0, 44_300.0, 56_825.0, 132_050.0] {
+            on_a_downbeat(&rudolph, entrance);
+        }
+        // The backbeat: mid hits are stronger on 2 and 4 than on 1 and 3, summed over the song.
+        let strength = |c: char| c.to_digit(10).unwrap_or(0);
+        let (mut on_backbeat, mut on_downbeat) = (0, 0);
+        for bar in rudolph["bars"].as_array().unwrap() {
+            let mid: Vec<char> = bar["mid"].as_str().unwrap().chars().filter(|c| *c != ' ').collect();
+            on_downbeat += strength(mid[0]) + strength(mid[8]);
+            on_backbeat += strength(mid[4]) + strength(mid[12]);
+        }
+        assert!(on_backbeat as f64 > 1.3 * on_downbeat as f64, "{beat_mode:?}: backbeat {on_backbeat} vs 1 and 3 {on_downbeat}");
     }
 
-    let rudolph = rhythm(RUDOLPH);
-    assert!((rudolph["tempoMap"][0]["bpm"].as_f64().unwrap() - 153.0).abs() < 2.0, "{}", rudolph["tempoMap"]);
-    assert!((rudolph["firstDownbeatMs"].as_f64().unwrap() - 400.0).abs() <= 60.0, "{}", rudolph["firstDownbeatMs"]);
-    for entrance in [12_950.0, 44_300.0, 56_825.0, 132_050.0] {
-        on_a_downbeat(&rudolph, entrance);
-    }
-    // The backbeat: mid hits are stronger on 2 and 4 than on 1 and 3, summed over the song.
-    let strength = |c: char| c.to_digit(10).unwrap_or(0);
-    let (mut on_backbeat, mut on_downbeat) = (0, 0);
-    for bar in rudolph["bars"].as_array().unwrap() {
-        let mid: Vec<char> = bar["mid"].as_str().unwrap().chars().filter(|c| *c != ' ').collect();
-        on_downbeat += strength(mid[0]) + strength(mid[8]);
-        on_backbeat += strength(mid[4]) + strength(mid[12]);
-    }
-    assert!(on_backbeat as f64 > 1.3 * on_downbeat as f64, "backbeat {on_backbeat} vs 1 and 3 {on_downbeat}");
-
-    // Beat checks (B126): Run Rudolph Run is tracked right, every section on the beat at the right tempo; Sandstorm's
-    // detector sits on the off-beat in its second chorus (B125), and the check says so. The tracker runs early, so
-    // the beats are checked some 10-25 ms later.
+    // Beat checks (B126) on the classic tracker (beatMode "classic", opt-in since B131): Run Rudolph Run is tracked
+    // right, every section on the beat at the right tempo; Sandstorm's detector sits on the off-beat in its second
+    // chorus (B125), and the check says so. The tracker runs early, so the beats are checked some 10-25 ms later.
     let sections = |v: &Value| -> Vec<(String, String, Value)> {
         v["sectionChecks"].as_array().unwrap().iter().map(|s| (s["section"].to_string(), s["phase"].as_str().unwrap().into(), s["octaveHint"].clone())).collect()
     };
-    let checked = call(json!({"media":RUDOLPH,"include":["bars","sections"],"beatChecks":true}));
+    let checked = call(json!({"media":RUDOLPH,"include":["bars","sections"],"beatChecks":true,"beatMode":"classic"}));
+    assert!(checked["beatMode"] == "classic" && checked.get("beatRepair").is_none(), "{}", checked["beatMode"]);
     let lag = checked["beatLagMs"].as_f64().unwrap();
     assert!((10.0..=25.0).contains(&lag), "{lag}");
     assert!(sections(&checked).iter().all(|(_, phase, octave)| phase == "on" && *octave == json!(1.0)), "{:?}", sections(&checked));
     let row = &checked["bars"][20]["checks"];
     assert!(row["low"]["onGrid"].is_number() && row["hitsPerBeat"].is_number() && row["mid"]["balance"].is_number(), "{row}");
-    let checked = call(json!({"media":SANDSTORM,"include":["sections"],"beatChecks":true}));
+    let checked = call(json!({"media":SANDSTORM,"include":["sections"],"beatChecks":true,"beatMode":"classic"}));
     assert!(checked.get("bars").is_none());
     assert!(sections(&checked).iter().any(|(name, phase, _)| name.contains("Chorus") && phase == "off"), "{:?}", sections(&checked));
+
+    // The default since B131 is beatMode "checked": the beats move onto the onsets (no early lag left) and Sandstorm's
+    // off-beat loud sections move onto the kick, so no chorus is off the beat (the drumless intro and a bridge still
+    // read off: their checks have no kick to go by).
+    let default = call(json!({"media":RUDOLPH,"include":["sections"],"beatChecks":true}));
+    assert!(default["beatMode"] == "checked" && default["beatRepair"]["beatShiftMs"].as_f64().unwrap() > 5.0, "{}", default["beatRepair"]);
+    let lag = default["beatLagMs"].as_f64().unwrap();
+    assert!(lag.abs() < 10.0, "{lag}");
+    assert!(sections(&default).iter().all(|(_, phase, octave)| phase == "on" && *octave == json!(1.0)), "{:?}", sections(&default));
+    let default = call(json!({"media":SANDSTORM,"include":["sections"],"beatChecks":true}));
+    assert!(!default["beatRepair"]["halfBeatMs"].as_array().unwrap().is_empty(), "{}", default["beatRepair"]);
+    assert!(sections(&default).iter().all(|(name, phase, _)| !(name.contains("Chorus") && phase == "off")), "{:?}", sections(&default));
     drop(input);
     child.wait().unwrap();
 }

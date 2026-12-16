@@ -49,25 +49,26 @@ pub(super) struct Analysis {
     pub repair: Option<BeatRepair>,
 }
 
-/// How music_rhythm places beats and bars. Classic (the default) is the tracker's beats as regrid repairs them. Checked
-/// (opt-in, B129, being evaluated with scripts/studio_beat_benchmark.py) also moves long stretches the tracker followed
-/// on the off-beat back onto the kick, counts bars afresh after a tempo change, takes drum fills as a sign of the next
-/// bar's 1, and moves each beat onto the onsets around it (the tracker's beats run 15-25 ms early).
+/// How music_rhythm places beats and bars. Checked (B129, the default since B131) takes the tracker's beats as regrid
+/// repairs them, then moves long stretches the tracker followed on the off-beat back onto the kick, counts bars afresh
+/// after a tempo change, takes drum fills as a sign of the next bar's 1, and moves each beat onto the onsets around it
+/// (the tracker's beats run 15-25 ms early). Classic (opt-in) is the repaired tracker's beats alone. The shared vanilla
+/// tracker is unchanged either way; scores are in studio/BEAT-BENCHMARK.md.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BeatMode {
-    #[default]
     Classic,
+    #[default]
     Checked,
 }
 
 impl BeatMode {
     pub const NAMES: [&str; 2] = ["classic", "checked"];
 
-    /// The beatMode argument of music_rhythm.
+    /// The beatMode argument of music_rhythm (checked when absent).
     pub fn from_args(a: &Value) -> Result<BeatMode, String> {
         match a.get("beatMode").map(|v| v.as_str()) {
-            None | Some(Some("classic")) => Ok(BeatMode::Classic),
-            Some(Some("checked")) => Ok(BeatMode::Checked),
+            Some(Some("classic")) => Ok(BeatMode::Classic),
+            None | Some(Some("checked")) => Ok(BeatMode::Checked),
             _ => Err("beatMode must be \"classic\" or \"checked\"".into()),
         }
     }
@@ -1407,6 +1408,8 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
             "beatShiftMs": round(r.beat_shift, 1),
         });
         out["beatRepairFormat"] = json!(BEAT_REPAIR_FORMAT);
+    } else if beat == BeatMode::Classic && grid.is_none() {
+        out["beatMode"] = json!("classic");
     }
     if include("energy") {
         let step = a.get("energyStepMs").and_then(Value::as_f64).unwrap_or(250.0);
@@ -1479,10 +1482,10 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
 }
 
 /// A song's music grid for porting old sequences (B79): every bar split into `per_bar` equal slots (16 for the 16ths of
-/// music_rhythm's slot table, 8, 4 for beats, 1 for downbeats), from the same repaired downbeats, extended back to 0 at
-/// the first bar's spacing. Sorted.
+/// music_rhythm's slot table, 8, 4 for beats, 1 for downbeats), from the same repaired downbeats (music_rhythm's default
+/// beatMode), extended back to 0 at the first bar's spacing. Sorted.
 pub(super) fn grid_points(core: &AppCore, media: &str, per_bar: usize) -> Result<Vec<f64>, String> {
-    Ok(bar_grid(&run(core, media, onsets::Mode::Classic, BeatMode::Classic)?.analysis.bars, per_bar))
+    Ok(bar_grid(&run(core, media, onsets::Mode::Classic, BeatMode::default())?.analysis.bars, per_bar))
 }
 
 /// grid_points on a Beat Grid (B127), which needs no audio.
@@ -1515,7 +1518,8 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
             None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio; pass media, or give every section a startMs")?,
         };
         let grid = beat_grid::for_media(&shared.lock(), &media);
-        Some(run_on(core, &media, onsets::Mode::Classic, BeatMode::Classic, grid.as_ref())?)
+        // Bars as music_rhythm numbers them by default.
+        Some(run_on(core, &media, onsets::Mode::Classic, BeatMode::default(), grid.as_ref())?)
     } else {
         None
     };
@@ -1609,7 +1613,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
     }))
 }
 
-pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250), plus with energyBands:true (opt-in) energy.bands {low, mid, high}: the same curve per onset band, parallel to db; sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's 16ths; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. beatMode \"checked\" (opt-in; default \"classic\") moves passages the tracker followed on the off-beat onto the kick, restarts the bar count at tempo changes, takes drum fills as a sign of the next bar's 1 and moves beats onto the onsets around them (the tracker's run ~20 ms early); it adds beatRepair (halfBeatMs, tempoCutsMs, fillDownbeats, beatShiftMs). With sequenceId, a \"Beat Grid\" mark collection written with sequence_beat_grid is used as given (beats, downbeats, slot tables, sections, checks; beatMode does not apply; beatSource says which); trackedBeats:true re-tracks anyway, to compare. Reads only; no playback.";
+pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250), plus with energyBands:true (opt-in) energy.bands {low, mid, high}: the same curve per onset band, parallel to db; sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's 16ths; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. beatMode \"checked\" (the default) moves passages the tracker followed on the off-beat onto the kick, restarts the bar count at tempo changes, takes drum fills as a sign of the next bar's 1 and moves beats onto the onsets around them (the tracker's run ~20 ms early), and reports beatRepair (halfBeatMs, tempoCutsMs, fillDownbeats, beatShiftMs); beatMode \"classic\" (opt-in) gives the tracker's beats without those repairs. With sequenceId, a \"Beat Grid\" mark collection written with sequence_beat_grid is used as given (beats, downbeats, slot tables, sections, checks; beatMode does not apply; beatSource says which); trackedBeats:true re-tracks anyway, to compare. Reads only; no playback.";
 
 pub(super) const SECTION_MARKS_DESCRIPTION: &str = "Write named section marks (intro, verse, chorus, bridge, drop, outro or any name) to a sequence as one mark collection, in one undo step: each mark starts a section, lasts until the next, and its text is the section's name. sections [{name, startMs|bar}] gives them (bar is a 1-based bar number from music_rhythm, placed on that bar's downbeat); without sections the estimate from music_rhythm is written. The collection is \"Sections\" unless collection names another; an existing collection of that name is replaced (replace:false refuses instead). music_rhythm reads the collection back, so hand-moved or retyped marks are what later analysis reports. Returns the collection id and each section's start, end and bar.";
 
@@ -1627,7 +1631,7 @@ pub(super) fn rhythm_schema() -> Value {
         "onsetMode": onset_mode_schema(),
         "trackedBeats": {"type":"boolean","description":"true ignores the sequence's Beat Grid (sequence_beat_grid) and re-tracks the beats. Default false."},
         "beatChecks": {"type":"boolean","description":"true adds per-bar beat checks (checks on each bar row: on/off-beat onset strength and 16th-grid share per band, hits on and between beats, a tempo-octave hint) and sectionChecks (the same per section, with a phase verdict). Default false."},
-        "beatMode": {"type":"string","enum":BeatMode::NAMES,"description":"classic (default): the tracker's beats as repaired. checked (opt-in, being evaluated): also moves passages tracked on the off-beat onto the kick, restarts the bar count at tempo changes, uses drum fills for the bar's 1 and moves beats onto the onsets (~20 ms later); adds beatRepair."},
+        "beatMode": {"type":"string","enum":BeatMode::NAMES,"description":"checked (default): the tracker's beats with passages tracked on the off-beat moved onto the kick, the bar count restarted at tempo changes, drum fills used for the bar's 1 and beats moved onto the onsets (~20 ms later); adds beatRepair. classic (opt-in): the tracker's beats without those repairs."},
     })
 }
 
@@ -2004,6 +2008,19 @@ mod tests {
     }
 
     #[test]
+    fn beat_mode_defaults_to_checked() {
+        // B131: checked is music_rhythm's default (the tracker runs 15-25 ms early); classic stays as an opt-in.
+        assert_eq!(BeatMode::default(), BeatMode::Checked);
+        assert_eq!(BeatMode::from_args(&json!({})), Ok(BeatMode::Checked));
+        assert_eq!(BeatMode::from_args(&json!({"beatMode":"checked"})), Ok(BeatMode::Checked));
+        assert_eq!(BeatMode::from_args(&json!({"beatMode":"classic"})), Ok(BeatMode::Classic));
+        assert!(BeatMode::from_args(&json!({"beatMode":null})).is_err());
+        let schema = rhythm_schema();
+        let described = schema["beatMode"]["description"].as_str().unwrap();
+        assert!(described.starts_with("checked (default)"), "{described}");
+    }
+
+    #[test]
     fn onset_mode_is_optional_on_the_tools() {
         use super::super::execute;
         let root = std::env::temp_dir().join(format!("studio-onset-mode-{}", uuid::Uuid::new_v4()));
@@ -2018,6 +2035,7 @@ mod tests {
         }
         let checked = fail("music_rhythm", json!({"media":"missing.mp3","beatMode":"checked"}));
         assert_eq!(checked, fail("music_rhythm", json!({"media":"missing.mp3"})));
+        assert_eq!(checked, fail("music_rhythm", json!({"media":"missing.mp3","beatMode":"classic"})));
         assert!(fail("music_rhythm", json!({"media":"missing.mp3","beatMode":"kick"})).contains("beatMode"));
         core.studio_display.stop();
         drop(core);

@@ -49,7 +49,8 @@ ONSET_WINDOW_MS = 25.0
 # Detector presets: extra music_rhythm arguments. Add an opt-in detector's switch here once it exists, so
 # `--detector <name>` scores it against the default's baseline.
 PRESETS = {
-    "default": {},
+    "default": {},  # beatMode checked since B131
+    "classic": {"beatMode": "classic"},  # the default before B131 (baseline-default.json)
     "aligned": {"onsetMode": "aligned"},  # B92: attack-timed low band, quiet gate, beats and onsets onto the 16th grid
     "checked": {"beatMode": "checked"},  # B129: kick-checked beat phase, fresh bar count at tempo changes, fills, beat lag
     "checked-aligned": {"beatMode": "checked", "onsetMode": "aligned"},  # B129 + B92 together
