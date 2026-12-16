@@ -78,9 +78,8 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         assert!(nearest <= 60.0, "{entrance} ms is {nearest} ms from the nearest downbeat: {:?}", downbeats(v));
     };
 
-    // Both beat modes: the default (checked, B131) and classic. Checked's tempo cut at Sandstorm's first chorus leaves a
-    // short bar there, which nudges the intro's tempo segment up by about a beat per minute.
-    for (beat_mode, tempo_tolerance) in [(None, 2.0), (Some("classic"), 1.5)] {
+    // Both beat modes: the default (checked, B131) and classic.
+    for beat_mode in [None, Some("classic")] {
         let mut rhythm = |song: &str| {
             let mut args = json!({"media":song,"include":["bars"]});
             if let Some(mode) = beat_mode {
@@ -93,7 +92,14 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         // Beat checks are opt-in: the default rows don't change shape.
         assert!(sandstorm["bars"].as_array().unwrap().iter().all(|b| b.get("checks").is_none()) && sandstorm.get("sectionChecks").is_none());
         let first = &sandstorm["tempoMap"][0];
-        assert!((first["bpm"].as_f64().unwrap() - 136.0).abs() < tempo_tolerance && first["bar"] == 1, "{beat_mode:?}: {}", sandstorm["tempoMap"]);
+        assert!((first["bpm"].as_f64().unwrap() - 136.0).abs() < 1.5 && first["bar"] == 1, "{beat_mode:?}: {}", sandstorm["tempoMap"]);
+        if beat_mode.is_none() {
+            // B136: the half-beat seam at the first chorus (31 s) is no tempo change: Sandstorm is one steady tempo, with no
+            // bar of a beat or less.
+            assert_eq!(sandstorm["tempoMap"].as_array().unwrap().len(), 1, "{}", sandstorm["tempoMap"]);
+            let starts = downbeats(&sandstorm);
+            assert!(starts.windows(2).all(|w| w[1] - w[0] > 1.5 * 60_000.0 / 136.0), "{starts:?}");
+        }
         // The music starts at ~2.15 s; no bar starts in the silence before it.
         assert!(sandstorm["firstDownbeatMs"].as_f64().unwrap() >= 2100.0, "{}", sandstorm["firstDownbeatMs"]);
         for entrance in [16_600.0, 94_650.0] {

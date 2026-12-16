@@ -216,9 +216,10 @@ Braden made it the default on 2026-12-15 (B131); `beatMode: "classic"` keeps the
 - **Off-beat stretches move onto the kick.** Where, for 32 beats or more, the low band hits clearly harder on the
   half-beats than on the beats (1.3 times and 0.15 per beat more, over 16 beats each side), those beats move half a beat;
   the seams are re-spaced so no beat is lost or doubled.
-- **A tempo change starts a fresh bar count** (the 4 periods before and after a beat differ by more than 8%): the
-  tracker often gains or loses a beat while it catches up, so the bar phase is chosen again after it, from the tracker's
-  own bar phase in that passage.
+- **A tempo change starts a fresh bar count** (the middle of the 8 periods before and after a beat differ by more than
+  8%, so a stray period or two, like the short pair at a half-beat seam, don't count; B136): the tracker often gains or
+  loses a beat while it catches up, so the bar phase is chosen again after it, from the tracker's own bar phase in that
+  passage. A bar of one beat or less left where a fresh count starts joins the bar before it.
 - **Drum fills point at the next 1**: one to four beats with two or more extra mid/high onsets each, followed by a beat
   back to normal, count towards that beat being a downbeat (half as much as a full section entrance), and a fill's own
   burst no longer counts as an entrance. A level jump now only counts by what it adds to the same beat's jump a bar

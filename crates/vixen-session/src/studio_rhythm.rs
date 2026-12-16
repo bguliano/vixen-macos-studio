@@ -620,7 +620,23 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
         prior = Some(phase);
         from = to;
     }
+    if repair.is_some() {
+        merge_stubs(&mut starts, dominant);
+    }
     (starts, beats)
+}
+
+/// A bar of one beat or less (where a fresh count starts just after the previous count's downbeat) is no bar: it joins
+/// the bar before it, or the one after it when it is the first.
+fn merge_stubs(starts: &mut Vec<f64>, beat: f64) {
+    let mut k = 0;
+    while k + 1 < starts.len() {
+        if starts[k + 1] - starts[k] < 1.5 * beat {
+            starts.remove(if k == 0 { 1 } else { k });
+        } else {
+            k += 1;
+        }
+    }
 }
 
 /// Beats each side of a beat over which kick_phase weighs the kick on the beat against the kick on the half-beat.
@@ -701,20 +717,21 @@ fn kick_phase(beats: &[f64], detected: &[onsets::Onset]) -> (Vec<f64>, Vec<(f64,
     (out, spans.iter().map(|(a, b)| (moved[*a], moved[b - 1])).collect())
 }
 
-/// Where the tempo changes by more than 8% between the 4 beat periods before a beat and the 4 after it (the biggest such
+/// Where the tempo changes by more than 8% between the 8 beat periods before a beat and the 8 after it (the biggest such
 /// change within 8 beats): the beats that start the new tempo. A tracker crossing a tempo change often gains or loses a
 /// beat or two, so the bar count starts afresh there.
 fn tempo_cuts(beats: &[f64]) -> Vec<f64> {
     let p: Vec<f64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
-    // Found on the middle two of the 4 periods each side (a stray period doesn't count), placed on the means (the
-    // exact beat where the new tempo starts).
-    let change = |i: usize, f: fn(&[f64]) -> f64| (f(&p[i..i + 4]) / f(&p[i - 4..i])).ln().abs();
+    // Found on the middle two of the 8 periods each side, so a tempo change holds for at least 4 beats and a stray period
+    // or two don't count (B136: kick_phase's half-beat seam splits one and a half periods into two short ones), placed on
+    // the means of 4 (the exact beat where the new tempo starts).
+    let change = |i: usize, w: usize, f: fn(&[f64]) -> f64| (f(&p[i..i + w]) / f(&p[i - w..i])).ln().abs();
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     let mut cuts = Vec::new();
-    let mut i = 4;
-    while i + 4 <= p.len() {
-        if change(i, median4) > 0.08f64.ln_1p() {
-            let best = (i..(i + 8).min(p.len() - 3)).max_by(|a, b| change(*a, mean).total_cmp(&change(*b, mean))).unwrap_or(i);
+    let mut i = 8;
+    while i + 8 <= p.len() {
+        if change(i, 8, middle) > 0.08f64.ln_1p() {
+            let best = (i..(i + 8).min(p.len() - 3)).max_by(|a, b| change(*a, 4, mean).total_cmp(&change(*b, 4, mean))).unwrap_or(i);
             cuts.push(beats[best]);
             i = best + 8;
         } else {
@@ -724,11 +741,11 @@ fn tempo_cuts(beats: &[f64]) -> Vec<f64> {
     cuts
 }
 
-/// The mean of the middle two of four periods.
-fn median4(p: &[f64]) -> f64 {
+/// The mean of the middle two of an even number of periods.
+fn middle(p: &[f64]) -> f64 {
     let mut v = p.to_vec();
     v.sort_by(f64::total_cmp);
-    (v[1] + v[2]) / 2.0
+    (v[v.len() / 2 - 1] + v[v.len() / 2]) / 2.0
 }
 
 /// How much a drum fill counts towards the bar phase, per fill (one capped entrance counts 1).
@@ -1959,6 +1976,24 @@ mod tests {
         // A steady tempo with a little jitter has none.
         let steady: Vec<f64> = (0..60).map(|k| 500.0 * k as f64 + if k % 3 == 0 { 8.0 } else { 0.0 }).collect();
         assert!(tempo_cuts(&steady).is_empty());
+        // B136: kick_phase's seam (one and a half periods split into two of 0.75, Sandstorm at 31 s) is no tempo change.
+        let mut seam: Vec<f64> = (0..30).map(|k| 441.0 * k as f64).collect();
+        let last = *seam.last().unwrap();
+        seam.push(last + 330.75);
+        seam.extend((0..30).map(|k| last + 661.5 + 441.0 * k as f64));
+        assert!(tempo_cuts(&seam).is_empty(), "{:?}", tempo_cuts(&seam));
+    }
+
+    #[test]
+    fn stub_bars_join_a_neighbour() {
+        // B136: a fresh count one beat after the last downbeat leaves a bar of one beat; it joins the bar before it.
+        let mut starts = vec![0.0, 2000.0, 4000.0, 4500.0, 6500.0];
+        merge_stubs(&mut starts, 500.0);
+        assert_eq!(starts, vec![0.0, 2000.0, 4500.0, 6500.0]);
+        // A stub first bar joins the next; bars of two beats or more stay.
+        let mut starts = vec![0.0, 400.0, 2400.0, 3400.0];
+        merge_stubs(&mut starts, 500.0);
+        assert_eq!(starts, vec![0.0, 2400.0, 3400.0]);
     }
 
     #[test]
