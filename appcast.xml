@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 13</title>
+      <pubDate>Wed, 16 Dec 2026 02:12:23 GMT</pubDate>
+      <sparkle:version>8948</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 13</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.13</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B136: checked mode&amp;#x27;s half-beat seam is no tempo change (88853deae)&lt;/li&gt;&lt;li&gt;Backlog B131: music_rhythm&amp;#x27;s beatMode &amp;quot;checked&amp;quot; is the default (d0f89d3a8)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.13/Vixen-Studio-3.13.4-studio-alpha.13.zip" sparkle:edSignature="N/xA759l1ozLOGvkhBkg4coy20pQSJzyOnyKm88dsFiKxVSjn7AX51UpWW6r8rXhdDk8nzjQeanlvEQOYYXOAg==" length="49907769" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 12</title>
       <pubDate>Mon, 14 Dec 2026 23:58:40 GMT</pubDate>
       <sparkle:version>8946</sparkle:version>
