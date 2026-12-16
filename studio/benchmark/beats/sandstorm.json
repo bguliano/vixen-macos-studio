@@ -2,8 +2,8 @@
  "id": "sandstorm",
  "media": "Darude_Sandstorm.mp3",
  "style": "electronic, 136 BPM four-on-the-floor; drumless intro, breakdown at ~88-149 s",
- "confidence": "high (beats), checkpoints only (downbeats)",
- "method": "Beats: the onset envelope (log spectral flux, 23 ms window, 1.5 ms hop) of the decoded song on Vixen's timeline (MP3 decoder delay removed as AudioClip does), fitted with a beat grid that is checked for even residuals across the whole song, then corrected by +9.6 ms, the flux peak's measured lead on a synthetic attack. Not tapped by ear. Constant 136.079 BPM grid (440.920 ms) least-squares fitted on 412 kick attacks (200-2000 Hz band); kick attacks sit within 1.6 ms (median) / 4.5 ms (90%) of it from 2.5 s to the end, breakdown included. The broadband flux peaks fall half a beat off (off-beat hats and bass), so the phase was taken from the kick's 120-300 Hz burst. Downbeats: only B77's two hand-located entrances (16.6 s, 94.65 s), each held for 4 bars; the bar phase across the breakdown is not certain.",
+ "confidence": "high (beats; bar phase checked by ear, B130), checkpoints only (downbeats)",
+ "method": "Beats: the onset envelope (log spectral flux, 23 ms window, 1.5 ms hop) of the decoded song on Vixen's timeline (MP3 decoder delay removed as AudioClip does), fitted with a beat grid that is checked for even residuals across the whole song, then corrected by +9.6 ms, the flux peak's measured lead on a synthetic attack. Not tapped by ear. Constant 136.079 BPM grid (440.920 ms) least-squares fitted on 412 kick attacks (200-2000 Hz band); kick attacks sit within 1.6 ms (median) / 4.5 ms (90%) of it from 2.5 s to the end, breakdown included. The broadband flux peaks fall half a beat off (off-beat hats and bass), so the phase was taken from the kick's 120-300 Hz burst. Downbeats: two checkpoints, each held for 4 bars. Braden checked them by ear (2026-12-16, B130): 94.65 s (beat 209, B77's entrance) is beat 1; B77's 16.6 s entrance (beat 32) is one beat early: the kick and bass come in on beat 4 as a pickup, and the bar starts at 17.06 s (beat 33), the phase the constant grid carries from 94.65 s (209 - 33 = 176 beats, 44 bars). The intro's band levels agree: every band is loudest on that beat of the bar.",
  "rangeMs": [
   2400.0,
   223900.0
@@ -11,14 +11,14 @@
  "downbeats": {
   "checkpoints": [
    {
-    "beat": 32,
+    "beat": 33,
     "bars": 4,
-    "note": "B77 entrance 16 600 ms"
+    "note": "17 063 ms, the bar after B77's 16 600 ms entrance (a one-beat pickup; B130)"
    },
    {
     "beat": 209,
     "bars": 4,
-    "note": "B77 entrance 94 650 ms"
+    "note": "B77 entrance 94 650 ms (checked by ear, B130)"
    }
   ]
  },

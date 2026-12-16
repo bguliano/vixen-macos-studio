@@ -1,6 +1,8 @@
 {
- "detector": "default",
- "detectorArgs": {},
+ "detector": "classic",
+ "detectorArgs": {
+  "beatMode": "classic"
+ },
  "songs": {
   "christmas-canon": {
    "bands": {
@@ -38,7 +40,7 @@
    "beatPrecision": 0.4083769633507853,
    "beatRecall": 0.8210526315789474,
    "beats": 190,
-   "confidence": "low (beats +-25 ms; metrical level and phase not checked by ear; no downbeats)",
+   "confidence": "medium (beats +-25 ms; metrical level and phase checked by ear, B130; no downbeats)",
    "detectedBeats": 382,
    "downbeatAccuracy": null,
    "downbeatPrecision": null,
@@ -130,9 +132,9 @@
    "beatPrecision": 0.24798387096774194,
    "beatRecall": 0.24453280318091453,
    "beats": 503,
-   "confidence": "high (beats), checkpoints only (downbeats)",
+   "confidence": "high (beats; bar phase checked by ear, B130), checkpoints only (downbeats)",
    "detectedBeats": 496,
-   "downbeatAccuracy": 0.75,
+   "downbeatAccuracy": 0.375,
    "downbeatPrecision": null,
    "downbeatsChecked": 8,
    "kind": "real",

@@ -2,8 +2,8 @@
  "id": "christmas-canon",
  "media": "Christmas Canon.mp3",
  "style": "slow ballad (choir and strings), ~66 BPM, soft attacks",
- "confidence": "low (beats +-25 ms; metrical level and phase not checked by ear; no downbeats)",
- "method": "Beats: the onset envelope (log spectral flux, 23 ms window, 1.5 ms hop) of the decoded song on Vixen's timeline (MP3 decoder delay removed as AudioClip does), fitted with a beat grid that is checked for even residuals across the whole song, then corrected by +9.6 ms, the flux peak's measured lead on a synthetic attack. Not tapped by ear. Grid locally fitted (+-16 beats) at the quarter note, ~66.4 BPM; strong peaks within 9 ms (median) / 24 ms (90%). A detector reading it at ~133 BPM is a tempo-octave choice, shown by 'other level F' (double). No downbeats: no clear entrances.",
+ "confidence": "medium (beats +-25 ms; metrical level and phase checked by ear, B130; no downbeats)",
+ "method": "Beats: the onset envelope (log spectral flux, 23 ms window, 1.5 ms hop) of the decoded song on Vixen's timeline (MP3 decoder delay removed as AudioClip does), fitted with a beat grid that is checked for even residuals across the whole song, then corrected by +9.6 ms, the flux peak's measured lead on a synthetic attack. Not tapped by ear, but checked by ear (Braden, 2026-12-16, B130, the reference beats played as clicks): the beat is the quarter note (~66 BPM, not the ~133 BPM eighth) and the clicks land on the beat. Grid locally fitted (+-16 beats) at the quarter note, ~66.4 BPM; strong peaks within 9 ms (median) / 24 ms (90%). A detector reading it at ~133 BPM is a tempo-octave choice, shown by 'other level F' (double). No downbeats: no clear entrances.",
  "rangeMs": [
   700.0,
   172500.0

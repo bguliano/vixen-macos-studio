@@ -25,10 +25,10 @@ Never audio. Each file says how it was made (`method`) and how far to trust it (
 
 | Reference | Kind | Beats | Downbeats | Confidence |
 |---|---|---|---|---|
-| sandstorm | Darude, *Sandstorm*: electronic, 136 BPM | constant DAW grid fitted on 412 kick attacks, within 1.6 ms median | B77's two hand-located entrances, 4 bars each | high (beats), checkpoints only (downbeats) |
+| sandstorm | Darude, *Sandstorm*: electronic, 136 BPM | constant DAW grid fitted on 412 kick attacks, within 1.6 ms median | two checkpoints, 4 bars each: 17.06 s (the bar after B77's 16.6 s entrance, a one-beat pickup) and 94.65 s, both checked by ear (B130) | high (beats), checkpoints only (downbeats) |
 | run-rudolph-run | Chuck Berry, *Run Rudolph Run*: 1958 shuffle, ~153 BPM, live drums | grid locally fitted to the drummer, strong hits within 5 ms median | every 4th beat; all five of B77's entrances agree | medium / high |
 | wizards-in-winter | Trans-Siberian Orchestra, *Wizards in Winter*: ~148 BPM | locally fitted, within 5 ms median | every 4th beat; 22 of 26 level jumps agree | medium / high (the grid may sit ~15 ms early, see the file) |
-| christmas-canon | Trans-Siberian Orchestra, *Christmas Canon*: ballad, ~66 BPM | locally fitted, within 9 ms median | none (no clear entrances) | low: metrical level and phase not checked by ear |
+| christmas-canon | Trans-Siberian Orchestra, *Christmas Canon*: ballad, ~66 BPM | locally fitted, within 9 ms median | none (no clear entrances) | medium: quarter-note level and phase checked by ear (B130) |
 | synthetic-electro-128 | rendered: pad intro, four-on-the-floor, off-beat bass swells, 16th hats, a drumless breakdown | exact | exact | exact |
 | synthetic-rock-tempo-change | rendered: 100 then 132 BPM, kick on 1, 3 and the and of 3, snare fills | exact | exact | exact |
 | synthetic-ballad-72 | rendered: soft chords on every beat, bass on 1 and 3, a pad-only bridge | exact | exact | exact |
@@ -37,8 +37,11 @@ The real songs' beats were not tapped by ear. They come from an onset envelope (
 the way Studio decodes it (MP3 decoder delay removed, as `AudioClip` does), fitted with a beat grid whose residuals were
 checked across the whole song, then shifted +9.6 ms (the flux peak's lead on a synthetic attack). The phase was checked
 band by band (on Sandstorm the broadband peaks fall on the off-beat; the kick's low burst sets the beat), and downbeats
-against B77's hand-located entrances and level jumps. Synthetic tracks are rendered by the script from the spec in their
-file, so every beat, downbeat and hit is exact; their quiet stretches are the parts where nothing in a band plays.
+against B77's hand-located entrances and level jumps. Braden checked two by ear with the reference beats played as
+clicks (2026-12-16, B130): Christmas Canon's beat is the ~66 BPM quarter note and the clicks are on it; Sandstorm's bar
+starts at 94.65 s, and B77's 16.6 s entrance is a one-beat pickup into the bar at 17.06 s. Synthetic tracks are rendered
+by the script from the spec in their file, so every beat, downbeat and hit is exact; their quiet stretches are the parts
+where nothing in a band plays.
 
 ## What is scored
 
@@ -62,15 +65,16 @@ Per band (low < 200 Hz, mid 200-2000 Hz, high > 2 kHz):
 
 ## Baseline: the classic detector (2026-12-13, `studio` at d58d72edb)
 
-All onsets, any strength. `studio/benchmark/baseline-default.json` holds the same run for `--compare`. This was the
-default until B131 made `beatMode: "checked"` the default (2026-12-15); `--detector classic` scores it now, and the
-default scores as the `checked` table below.
+All onsets, any strength. `studio/benchmark/baseline-default.json` holds the same run for `--compare` (re-scored
+2026-12-16 at 88853deae with B130's corrected references: `--detector classic --json studio/benchmark/baseline-default.json`;
+only Sandstorm's downbeats changed). This was the default until B131 made `beatMode: "checked"` the default
+(2026-12-15); `--detector classic` scores it now, and the default scores as the `checked` table below.
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
-| christmas-canon | real, low | 0.55 | 0.41 / 0.82 | 0.81 double | +10.3 (17.4) | 133.4 | – of 0 |
+| christmas-canon | real, medium | 0.55 | 0.41 / 0.82 | 0.81 double | +10.3 (17.4) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 | 1.00 / 1.00 | 0.67 half | -20.4 (10.0) | 153.2 | 100% of 120 |
-| sandstorm | real, high | 0.25 | 0.25 / 0.24 | 0.67 offbeat | -12.1 (21.0) | 134.7 | 75% of 8 |
+| sandstorm | real, high | 0.25 | 0.25 / 0.24 | 0.67 offbeat | -12.1 (21.0) | 134.7 | 38% of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 | 0.98 / 1.00 | 0.67 double | -19.0 (6.7) | 72.0 | 100% of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 | 0.99 / 1.00 | 0.67 double | -21.9 (7.2) | 128.2 | 100% of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.94 | 0.93 / 0.95 | 0.65 double | -22.6 (6.4) | 119.8 | 35% of 20 |
@@ -105,10 +109,11 @@ What it shows:
   (Run Rudolph Run agrees: -20 ms). Onsets are timed right (within ±1 ms on the synthetic drums), so it is the beat
   tracker's own output, not the timeline.
 - **Sandstorm is tracked on the off-beat.** Beat F 0.25, off-beat F 0.67, and a tempo map that wanders through the
-  breakdown: the off-beat bass and hats outweigh the kick in the tracker's broadband onset function. The entrances B77
-  checked land on downbeats (6 of 8 checkpoint bars), so the regrid repairs part of it.
+  breakdown: the off-beat bass and hats outweigh the kick in the tracker's broadband onset function. Downbeats: 3 of 8
+  checkpoint bars (6 of 8 before B130 corrected the early checkpoint): Studio's bars follow B77's 16.6 s entrance, which
+  is the one-beat pickup, not beat 1.
 - **Christmas Canon runs at double tempo** (133 vs ~66 BPM): other-level F 0.81 (double). Whether a ballad's beat
-  should be the quarter or the eighth note is a choice; the reference is the quarter and isn't checked by ear.
+  should be the quarter or the eighth note is a choice; Braden's ear check (B130) says the quarter, so this is an error.
 - **Downbeats miss on syncopated rock**: 35% on the synthetic rock track (kick on 1, 3 and the and of 3), where a
   backbeat isn't enough to fix the bar phase; 100% on the songs with clear entrances.
 - **Low-band onsets** fit the 16th grid worst everywhere (29% on Sandstorm, as B92 found), and the low band picks many
@@ -124,9 +129,9 @@ scores the same as before B92 landed.
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
-| christmas-canon | real, low | 0.53 (-0.01) | 0.40 / 0.81 | 0.80 double | +18.8 (17.0) | 133.4 | – of 0 |
+| christmas-canon | real, medium | 0.53 (-0.01) | 0.40 / 0.81 | 0.80 double | +18.8 (17.0) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -6.3 (7.2) | 153.2 | 100% (+0.00) of 120 |
-| sandstorm | real, high | 0.25 (+0.01) | 0.25 / 0.25 | 0.67 offbeat | -3.6 (7.8) | 136.3 | 75% (+0.00) of 8 |
+| sandstorm | real, high | 0.25 (+0.01) | 0.25 / 0.25 | 0.67 offbeat | -3.6 (7.8) | 136.3 | 38% (+0.00) of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +0.3 (2.4) | 72.0 | 100% (+0.00) of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.2 (0.7) | 128.2 | 100% (+0.00) of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.94 (+0.00) | 0.93 / 0.95 | 0.65 double | -0.1 (0.5) | 119.8 | 35% (+0.00) of 20 |
@@ -232,9 +237,9 @@ change against the default (2026-12-13, `studio` at 6f09191af; the default score
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
-| christmas-canon | real, low | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
+| christmas-canon | real, medium | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -5.2 (7.5) | 153.2 | 100% (+0.00) of 120 |
-| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 75% (+0.00) of 8 |
+| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 38% (+0.00) of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +1.8 (3.0) | 72.0 | 100% (+0.00) of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.2 | 100% (+0.00) of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.93 (-0.01) | 0.93 / 0.93 | 0.64 double | -0.0 (0.6) | 120.4 | 60% (+0.25) of 20 |
