@@ -373,7 +373,8 @@ fn sections(s: &[Vec<f64>], bars: &[Bar], grid: &[[[f64; 16]; 3]], starts: &[usi
 }
 
 /// Tempo segments: a new segment starts where the bar tempo (median of three) moves more than 4% from the current
-/// segment's and stays there for two bars.
+/// segment's and stays there for two bars. Neighbours whose average tempos end up within 4% of each other (a few bars
+/// of wandering beats, then back) are one segment (B138).
 fn tempo_map(bars: &[Bar]) -> Vec<(usize, f64)> {
     let smooth: Vec<f64> = (0..bars.len())
         .map(|i| {
@@ -395,7 +396,17 @@ fn tempo_map(bars: &[Bar]) -> Vec<(usize, f64)> {
     if !smooth.is_empty() {
         map.push((from, smooth[from..].iter().sum::<f64>() / (smooth.len() - from) as f64));
     }
-    map
+    let mut merged: Vec<(usize, f64)> = Vec::new();
+    for (k, &(start, bpm)) in map.iter().enumerate() {
+        let end = map.get(k + 1).map_or(smooth.len(), |m| m.0);
+        match merged.last_mut() {
+            Some(last) if (bpm - last.1).abs() / last.1 <= 0.04 => {
+                *last = (last.0, smooth[last.0..end].iter().sum::<f64>() / (end - last.0) as f64);
+            }
+            _ => merged.push((start, bpm)),
+        }
+    }
+    merged
 }
 
 /// Level in dB of the samples between two times.
@@ -595,6 +606,13 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
                     let near = [i.checked_sub(4).filter(|k| *k >= 1), Some(i + 4).filter(|k| k + 1 < beats.len())];
                     let usual = near.into_iter().flatten().filter(|k| !in_fill[*k]).map(jump).reduce(f64::min);
                     rise -= usual.unwrap_or(0.0).max(0.0);
+                }
+                // B138: a section that enters stays. The jump counts only as far as the bar after the entrance's bar
+                // still stands above the beat before it (plus the 3 dB an entrance needs), so a stab that dies away
+                // within its bar (Sandstorm's kick and bass hitting beat 4 as a pickup at 16.6 s and 20.1 s) is none.
+                if rise > 3.0 && i + 5 < beats.len() {
+                    let held = level(samples, sr, beats[i + 4], beats[(i + 8).min(beats.len() - 1)]) - level(samples, sr, beats[i - 1], beats[i]);
+                    rise = rise.min(held + 3.0);
                 }
                 entrance[i % 4] += (rise - 3.0).clamp(0.0, 9.0);
             }
@@ -1844,6 +1862,37 @@ mod tests {
         assert_eq!(a.tempo_map.len(), 2, "{:?}", a.tempo_map);
         assert_eq!(a.tempo_map[1].0, 8);
         assert!((a.tempo_map[0].1 - 120.0).abs() < 1.0 && (a.tempo_map[1].1 - 160.0).abs() < 2.0, "{:?}", a.tempo_map);
+    }
+
+    #[test]
+    fn a_few_wandering_bars_are_no_tempo_change() {
+        // B138, after Sandstorm's checked beats at 20-27 s: three bars run ~4.5% fast, then the song is back at 136.
+        let tempos = [[136.0; 10].as_slice(), &[142.0, 142.9, 140.4, 137.1], &[136.0; 30]].concat();
+        let bars: Vec<Bar> = tempos.iter().map(|t| Bar { start: 0.0, length: 240_000.0 / t, beats: Vec::new(), tempo: *t, db: 0.0 }).collect();
+        let map = tempo_map(&bars);
+        assert_eq!(map.len(), 1, "{map:?}");
+        assert!((map[0].1 - 136.4).abs() < 0.2, "{map:?}");
+    }
+
+    #[test]
+    fn a_stab_on_beat_4_is_no_entrance() {
+        // B138, after Sandstorm: 2 s bars over a quiet intro, two stabs on beat 4 that die away within their bar (beats
+        // 15-16 and 23-24, like the kick and bass at 16.6 s and 20.1 s), then the band entering on 1 (beat 32) and staying.
+        let loud = |k: usize| matches!(k, 15 | 16 | 23 | 24) || k >= 32;
+        let at = |ms: f64| (ms / 1000.0 * f64::from(SR)) as usize;
+        let mut samples = vec![0.0f32; at(200.0 + 64.0 * 500.0 + 300.0)];
+        for k in 0..64 {
+            let amp = if loud(k) { 0.5 } else { 0.05 };
+            for i in at(200.0 + k as f64 * 500.0)..at(200.0 + (k + 1) as f64 * 500.0) {
+                samples[i] = (amp * (2.0 * std::f64::consts::PI * 110.0 * i as f64 / f64::from(SR)).sin()) as f32;
+            }
+        }
+        let beats: Vec<f64> = (0..64).map(|k| 200.0 + k as f64 * 500.0).collect();
+        let bars: Vec<f64> = beats.iter().copied().step_by(4).collect();
+        let (starts, _) = regrid(&samples, f64::from(SR), &bars, &beats, &[], None);
+        let is_start = |ms: f64| starts.iter().any(|s| (s - ms).abs() < 50.0);
+        // The bar starts with the band (beat 32, 16.2 s), not on the stabs (beats 15 and 23).
+        assert!(is_start(16_200.0) && !is_start(7_700.0) && !is_start(11_700.0), "{starts:?}");
     }
 
     #[test]

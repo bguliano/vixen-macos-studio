@@ -29,8 +29,9 @@ const SANDSTORM: &str = "Darude_Sandstorm.mp3";
 const RUDOLPH: &str = "10 Run Rudolph Run.mp3";
 
 /// B77 on two real songs of different tempo, against downbeats checked by hand on the level envelope (where a section
-/// enters after a break): Darude's Sandstorm (136 BPM; a drumless intro the tracker reads at ~207 BPM, and a breakdown
-/// that isn't whole bars) and Chuck Berry's Run Rudolph Run (153 BPM shuffle with a backbeat on 2 and 4).
+/// enters after a break): Darude's Sandstorm (136 BPM; a drumless intro the tracker reads at ~207 BPM, kick and bass
+/// entering on a one-beat pickup, and a breakdown of whole bars) and Chuck Berry's Run Rudolph Run (153 BPM shuffle with
+/// a backbeat on 2 and 4).
 #[test]
 fn music_rhythm_downbeats_match_hand_checked_entrances() {
     let target = support::target_dir();
@@ -102,9 +103,13 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         }
         // The music starts at ~2.15 s; no bar starts in the silence before it.
         assert!(sandstorm["firstDownbeatMs"].as_f64().unwrap() >= 2100.0, "{}", sandstorm["firstDownbeatMs"]);
-        for entrance in [16_600.0, 94_650.0] {
+        // B138: the kick and bass enter at 16.6 s on beat 4 (a pickup, by Braden's ear, B130); the bar starts at 17.06 s,
+        // in phase with 94.65 s on Sandstorm's constant grid (44 bars on).
+        for entrance in [17_063.0, 94_650.0] {
             on_a_downbeat(&sandstorm, entrance);
         }
+        let nearest = downbeats(&sandstorm).into_iter().map(|d| (d - 16_600.0).abs()).fold(f64::MAX, f64::min);
+        assert!(nearest > 200.0, "{beat_mode:?}: the 16.6 s pickup is a downbeat");
 
         let rudolph = rhythm(RUDOLPH);
         assert!((rudolph["tempoMap"][0]["bpm"].as_f64().unwrap() - 153.0).abs() < 2.0, "{}", rudolph["tempoMap"]);

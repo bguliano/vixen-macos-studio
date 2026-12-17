@@ -67,14 +67,15 @@ Per band (low < 200 Hz, mid 200-2000 Hz, high > 2 kHz):
 
 All onsets, any strength. `studio/benchmark/baseline-default.json` holds the same run for `--compare` (re-scored
 2026-12-16 at 88853deae with B130's corrected references: `--detector classic --json studio/benchmark/baseline-default.json`;
-only Sandstorm's downbeats changed). This was the default until B131 made `beatMode: "checked"` the default
+only Sandstorm's downbeats changed; re-scored again 2026-12-17 for B138, where again only Sandstorm's downbeats changed,
+38% to 75%). This was the default until B131 made `beatMode: "checked"` the default
 (2026-12-15); `--detector classic` scores it now, and the default scores as the `checked` table below.
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
 | christmas-canon | real, medium | 0.55 | 0.41 / 0.82 | 0.81 double | +10.3 (17.4) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 | 1.00 / 1.00 | 0.67 half | -20.4 (10.0) | 153.2 | 100% of 120 |
-| sandstorm | real, high | 0.25 | 0.25 / 0.24 | 0.67 offbeat | -12.1 (21.0) | 134.7 | 38% of 8 |
+| sandstorm | real, high | 0.25 | 0.25 / 0.24 | 0.67 offbeat | -12.1 (21.0) | 134.7 | 75% of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 | 0.98 / 1.00 | 0.67 double | -19.0 (6.7) | 72.0 | 100% of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 | 0.99 / 1.00 | 0.67 double | -21.9 (7.2) | 128.2 | 100% of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.94 | 0.93 / 0.95 | 0.65 double | -22.6 (6.4) | 119.8 | 35% of 20 |
@@ -109,9 +110,9 @@ What it shows:
   (Run Rudolph Run agrees: -20 ms). Onsets are timed right (within ±1 ms on the synthetic drums), so it is the beat
   tracker's own output, not the timeline.
 - **Sandstorm is tracked on the off-beat.** Beat F 0.25, off-beat F 0.67, and a tempo map that wanders through the
-  breakdown: the off-beat bass and hats outweigh the kick in the tracker's broadband onset function. Downbeats: 3 of 8
-  checkpoint bars (6 of 8 before B130 corrected the early checkpoint): Studio's bars follow B77's 16.6 s entrance, which
-  is the one-beat pickup, not beat 1.
+  breakdown: the off-beat bass and hats outweigh the kick in the tracker's broadband onset function. Downbeats: 6 of 8
+  checkpoint bars (3 of 8 from B130's corrected early checkpoint until B138): the kick and bass hit beat 4 at 16.6 s as
+  a one-beat pickup, and since B138 a jump that dies away within its bar is no entrance, so the bars start at 17.06 s.
 - **Christmas Canon runs at double tempo** (133 vs ~66 BPM): other-level F 0.81 (double). Whether a ballad's beat
   should be the quarter or the eighth note is a choice; Braden's ear check (B130) says the quarter, so this is an error.
 - **Downbeats miss on syncopated rock**: 35% on the synthetic rock track (kick on 1, 3 and the and of 3), where a
@@ -239,7 +240,7 @@ change against the default (2026-12-13, `studio` at 6f09191af; the default score
 |---|---|---|---|---|---|---|---|
 | christmas-canon | real, medium | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -5.2 (7.5) | 153.2 | 100% (+0.00) of 120 |
-| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 38% (+0.00) of 8 |
+| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 75% (+0.00) of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +1.8 (3.0) | 72.0 | 100% (+0.00) of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.2 | 100% (+0.00) of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.93 (-0.01) | 0.93 / 0.93 | 0.64 double | -0.0 (0.6) | 120.4 | 60% (+0.25) of 20 |
@@ -259,6 +260,11 @@ What it shows:
   7 bars (before the change, no fill) still follow the tracker's bar phase, which is on beat 3 there: the groove alone
   (kick on 1, 3 and the and of 3) doesn't say which kick is 1. The classic 35% was partly luck: its single bar count
   slipped two beats at the tempo change.
+- **Sandstorm's pickup is no downbeat** (B138, both modes): 3 to 6 of 8 checkpoint bars. A level jump counts as an
+  entrance only as far as the bar after the entrance's bar still stands above the beat before the jump (plus 3 dB),
+  so the kick-and-bass stabs on beat 4 at 16.6 s and 20.1 s, which die away within their bar, no longer outvote the
+  band entering on 1 at 24.1 s. Every other song and beat F score as before. The two bars it still misses (checked mode)
+  are each checkpoint's fourth bar, 75-90 ms off where the beats drift (from about 21 s in the intro, and at 100 s).
 - Christmas Canon's double tempo is unchanged: checked mode corrects phase, not the metrical level (B126's checks
   report that).
 

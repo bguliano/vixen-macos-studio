@@ -126,21 +126,21 @@
      "quietSeconds": 2.6
     }
    },
-   "beatF": 0.24624624624624628,
+   "beatF": 0.2464929859719439,
    "beatOffsetIqrMs": 21.000000000006366,
    "beatOffsetMedianMs": -12.10000000000582,
-   "beatPrecision": 0.24798387096774194,
+   "beatPrecision": 0.24848484848484848,
    "beatRecall": 0.24453280318091453,
    "beats": 503,
    "confidence": "high (beats; bar phase checked by ear, B130), checkpoints only (downbeats)",
-   "detectedBeats": 496,
-   "downbeatAccuracy": 0.375,
+   "detectedBeats": 495,
+   "downbeatAccuracy": 0.75,
    "downbeatPrecision": null,
    "downbeatsChecked": 8,
    "kind": "real",
    "otherLevel": "offbeat",
-   "otherLevelF": 0.6713426853707415,
-   "tempoBpm": 134.67805822354654
+   "otherLevelF": 0.6700100300902707,
+   "tempoBpm": 134.6718736156263
   },
   "synthetic-ballad-72": {
    "bands": {
