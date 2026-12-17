@@ -222,6 +222,10 @@ Braden made it the default on 2026-12-15 (B131); `beatMode: "classic"` keeps the
 - **Off-beat stretches move onto the kick.** Where, for 32 beats or more, the low band hits clearly harder on the
   half-beats than on the beats (1.3 times and 0.15 per beat more, over 16 beats each side), those beats move half a beat;
   the seams are re-spaced so no beat is lost or doubled.
+- **A drift that comes back is refilled** (B140): from the end of each steady run, its tempo is carried forward; where
+  the tracker strays more than 0.12 beat from it (or gains or loses a beat) and within 16 bars is back in step (a whole
+  number of beats on at that tempo within 2%, then 9 beats in a row within 0.08 beat of that step), the beats between
+  become an even fill when they sit at least as close to the low/mid onsets. `beatRepair.driftMs` lists the stretches.
 - **A tempo change starts a fresh bar count** (the middle of the 8 periods before and after a beat differ by more than
   8%, so a stray period or two, like the short pair at a half-beat seam, don't count; B136): the tracker often gains or
   loses a beat while it catches up, so the bar phase is chosen again after it, from the tracker's own bar phase in that
@@ -229,25 +233,27 @@ Braden made it the default on 2026-12-15 (B131); `beatMode: "classic"` keeps the
 - **Drum fills point at the next 1**: one to four beats with two or more extra mid/high onsets each, followed by a beat
   back to normal, count towards that beat being a downbeat (half as much as a full section entrance), and a fill's own
   burst no longer counts as an entrance. A level jump now only counts by what it adds to the same beat's jump a bar
-  before or after, so a groove that is louder on one beat of every bar is no entrance.
+  before or after, so a groove that is louder on one beat of every bar is no entrance. Fills count only by how far they
+  outnumber those half a bar away (B140): a figure that recurs every two beats says nothing about which beat is 1.
 - **Beats move onto the onsets** around them, as aligned mode does (B92's rephase), fixing the tracker's 15-25 ms lag
   (B131).
 
-`beatRepair` in the result lists the moved stretches, tempo cuts, fill downbeats and the median beat move. Brackets:
+`beatRepair` in the result lists the moved stretches, refilled drifts, tempo cuts, fill downbeats and the median beat move. Brackets:
 change against the default (2026-12-13, `studio` at 6f09191af; the default scores exactly as the baseline above).
 
 | Song | Ref | Beat F | P / R | Other level F | Offset median (IQR) ms | Tempo | Downbeats |
 |---|---|---|---|---|---|---|---|
 | christmas-canon | real, medium | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -5.2 (7.5) | 153.2 | 100% (+0.00) of 120 |
-| sandstorm | real, high | 0.89 (+0.64) | 0.89 / 0.89 | 0.63 double | -4.7 (2.5) | 136.7 | 75% (+0.00) of 8 |
+| sandstorm | real, high | 0.98 (+0.73) | 0.98 / 0.98 | 0.65 half-odd | -4.6 (2.6) | 136.1 | 100% (+0.25) of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +1.8 (3.0) | 72.0 | 100% (+0.00) of 16 |
 | synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.2 | 100% (+0.00) of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.93 (-0.01) | 0.93 / 0.93 | 0.64 double | -0.0 (0.6) | 120.4 | 60% (+0.25) of 20 |
 | wizards-in-winter | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 double | +16.7 (11.4) | 148.4 | 100% (+0.00) of 113 |
 
 The onset table is unchanged (classic onsets). `--detector checked-aligned` (both opt-ins) scores the same beats
-(Sandstorm 0.90, rock downbeats 60%) on top of aligned mode's onset table, unchanged from the aligned run above.
+(Sandstorm 0.98 and 100% of downbeats since B140, rock downbeats 60%) on top of aligned mode's onset table, unchanged
+from the aligned run above.
 
 What it shows:
 - **Sandstorm is on the beat**: beat F 0.25 to 0.89. Both loud sections (about 31-85 s and 146-222 s) were tracked on
@@ -263,8 +269,17 @@ What it shows:
 - **Sandstorm's pickup is no downbeat** (B138, both modes): 3 to 6 of 8 checkpoint bars. A level jump counts as an
   entrance only as far as the bar after the entrance's bar still stands above the beat before the jump (plus 3 dB),
   so the kick-and-bass stabs on beat 4 at 16.6 s and 20.1 s, which die away within their bar, no longer outvote the
-  band entering on 1 at 24.1 s. Every other song and beat F score as before. The two bars it still misses (checked mode)
-  are each checkpoint's fourth bar, 75-90 ms off where the beats drift (from about 21 s in the intro, and at 100 s).
+  band entering on 1 at 24.1 s. Every other song and beat F score as before. The two bars it still missed (checked mode)
+  were each checkpoint's fourth bar, 75-90 ms off where the beats drift (from about 21 s in the intro, and at 100 s).
+- **Sandstorm's drifts are refilled** (B140, checked mode): beat F 0.89 to 0.98, downbeats 6 to 8 of 8 checkpoint bars
+  (2026-12-17, `studio` at 8817b72a4 plus B140). At 21-31 s the tracker ran ~418 ms beats over the 16th-note bass riff
+  (no kick to hold it) onto the off-beat and back a beat on, and through the breakdown (84-147 s) it ran 2-4% fast;
+  both are now even beats at the carried 441 ms, and the bar count no longer slips a beat between passages (it had
+  read 3, 2, then 1 beats off the reference grid). With one unbroken count, the riff's bursts every other beat had
+  read as fills pointing at beats 2 and 4 and outvoted the entrances; fills now count only by their excess over the
+  beat half a bar away. Every other song scores exactly as before, in every preset, and classic is unchanged. What is
+  left on Sandstorm is the drumless intro (3-8 s), whose beats, carried back from the first steady run, sit 75-100 ms
+  late.
 - Christmas Canon's double tempo is unchanged: checked mode corrects phase, not the metrical level (B126's checks
   report that).
 

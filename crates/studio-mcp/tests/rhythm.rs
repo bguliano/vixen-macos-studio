@@ -100,6 +100,14 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
             assert_eq!(sandstorm["tempoMap"].as_array().unwrap().len(), 1, "{}", sandstorm["tempoMap"]);
             let starts = downbeats(&sandstorm);
             assert!(starts.windows(2).all(|w| w[1] - w[0] > 1.5 * 60_000.0 / 136.0), "{starts:?}");
+            // B140: the beats hold the constant grid through the bass riff at 21-31 s and the breakdown, where the tracker
+            // drifts and comes back a beat on, so all four bars from each entrance start on the grid (440.92 ms beats).
+            for entrance in [17_063.0, 94_650.0] {
+                for bar in 1..4 {
+                    on_a_downbeat(&sandstorm, entrance + bar as f64 * 4.0 * 440.92);
+                }
+            }
+            assert!(!sandstorm["beatRepair"]["driftMs"].as_array().unwrap().is_empty(), "{}", sandstorm["beatRepair"]);
         }
         // The music starts at ~2.15 s; no bar starts in the silence before it.
         assert!(sandstorm["firstDownbeatMs"].as_f64().unwrap() >= 2100.0, "{}", sandstorm["firstDownbeatMs"]);
