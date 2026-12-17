@@ -290,5 +290,9 @@ mod tests {
         assert_eq!(count(148_665.0, 25), 5946);
         assert_eq!(count(100.5, 25), 4);
         assert_eq!(count(24.0, 25), 0);
+        // Upstream `ExportFrameParityTests.FixedIntervalTiming_AdvancesOnlyCompleteIntervals`.
+        assert_eq!(count(49.0, 50), 0);
+        assert_eq!(count(50.0, 50), 1);
+        assert_eq!(count(75.0, 50), 1);
     }
 }

@@ -486,20 +486,32 @@ impl OutputGraph {
         }
     }
 
-    /// A row of channel bytes across several controllers, in the order given: one export interval, as an FSEQ frame holds it.
-    /// Returns how many bytes were written.
-    pub fn fill_row(&self, controllers: &[usize], row: &mut [u8]) -> usize {
-        let mut position = 0;
-        for &c in controllers {
-            for command in self.commands(c) {
-                let Some(slot) = row.get_mut(position) else {
-                    return position;
-                };
-                *slot = command.byte();
-                position += 1;
+    /// `Export.ResolveOutputSlots`: the export row's slots, one per output of the given controllers in that order. Each slot reads
+    /// the last output, across every controller in system order, that has the slot's output id, so outputs that share an id all
+    /// export that one's value (the original's state list kept one command per id, last one written wins). `None` is an id no
+    /// controller has, which exports 0.
+    pub fn export_slots(&self, controllers: &[usize]) -> Vec<Option<OutputAddress>> {
+        let mut by_id = HashMap::new();
+        for (controller, compiled) in self.controllers.iter().enumerate() {
+            for (output, id) in compiled.output_ids.iter().enumerate().take(compiled.output_count()) {
+                by_id.insert(*id, OutputAddress { controller, output });
             }
         }
-        position
+        controllers
+            .iter()
+            .filter_map(|&c| self.controllers.get(c))
+            .flat_map(|compiled| compiled.output_ids.iter().take(compiled.output_count()))
+            .map(|id| by_id.get(id).copied())
+            .collect()
+    }
+
+    /// `Export.FillPeriodData`: one export interval's bytes, one per slot from [`Self::export_slots`], as an FSEQ frame holds
+    /// them: an 8-bit command's value, and 0 for anything else or a slot with no output. Returns how many bytes were written.
+    pub fn fill_slots(&self, slots: &[Option<OutputAddress>], row: &mut [u8]) -> usize {
+        for (byte, slot) in row.iter_mut().zip(slots) {
+            *byte = slot.and_then(|a| self.commands(a.controller).get(a.output)).map_or(0, OutputCommand::byte);
+        }
+        row.len().min(slots.len())
     }
 
     /// The total number of outputs across all controllers.
@@ -1187,44 +1199,87 @@ mod tests {
         assert_eq!(g.element_index(&id(99)), None);
     }
 
+    fn controller_def(controller: u128, outputs: &[u128]) -> ControllerDef {
+        ControllerDef {
+            id: id(controller),
+            name: String::new(),
+            hardware_type_id: ids::E131,
+            hardware_instance_id: id(controller + 1),
+            outputs: outputs.iter().map(|&o| OutputDef { id: id(o), name: String::new() }).collect(),
+        }
+    }
+
+    fn patch_def(output: u128, element: u128) -> PatchDef {
+        PatchDef { component_id: id(output), source_id: Some(id(element)), output_index: 0 }
+    }
+
+    // Upstream `ExportFrameParityTests.FillPeriodData_PreservesSlotOrderAndNullBytes`.
     #[test]
-    fn fill_row_concatenates_controllers_in_the_order_given() {
+    fn export_slots_follow_the_controller_order_given_and_unpatched_outputs_export_zero() {
         let def = GraphDefinition {
             elements: vec![id(0), id(1)],
-            controllers: vec![
-                ControllerDef {
-                    id: id(9000),
-                    name: "A".to_string(),
-                    hardware_type_id: ids::E131,
-                    hardware_instance_id: id(9001),
-                    outputs: vec![OutputDef { id: id(1000), name: String::new() }],
-                },
-                ControllerDef {
-                    id: id(9002),
-                    name: "B".to_string(),
-                    hardware_type_id: ids::E131,
-                    hardware_instance_id: id(9003),
-                    outputs: vec![
-                        OutputDef { id: id(1001), name: String::new() },
-                        OutputDef { id: id(1002), name: String::new() },
-                    ],
-                },
-            ],
+            controllers: vec![controller_def(9000, &[1000]), controller_def(9002, &[1001, 1002])],
             filters: vec![],
-            patches: vec![
-                PatchDef { component_id: id(1000), source_id: Some(id(0)), output_index: 0 },
-                PatchDef { component_id: id(1002), source_id: Some(id(1)), output_index: 0 },
-            ],
+            patches: vec![patch_def(1000, 0), patch_def(1002, 1)],
         };
         let mut g = OutputGraph::build(&def, &NoModuleData);
         g.evaluate(&[state_rgb(11, 0, 0), state_rgb(22, 0, 0)]);
+        let slots = g.export_slots(&[1, 0]);
         let mut row = [9u8; 3];
-        assert_eq!(g.fill_row(&[1, 0], &mut row), 3);
+        assert_eq!(g.fill_slots(&slots, &mut row), 3);
         assert_eq!(row, [0, 22, 11]);
+        let slots = g.export_slots(&[0, 1]);
         let mut small = [9u8; 2];
-        assert_eq!(g.fill_row(&[0, 1], &mut small), 2);
+        assert_eq!(g.fill_slots(&slots, &mut small), 2);
         assert_eq!(small, [11, 0]);
+        // A slot with no output exports 0.
+        let mut row = [9u8; 2];
+        g.fill_slots(&[None, Some(OutputAddress { controller: 0, output: 0 })], &mut row);
+        assert_eq!(row, [0, 11]);
         assert_eq!(g.output_count(), 3);
+    }
+
+    // Upstream `FillPeriodData_ReadsUpdatedCommandsAndReusesBufferAcrossFrames` and `FillPeriodData_EmptyFrameClearsExistingBytes`.
+    #[test]
+    fn export_slots_read_each_frames_commands_into_the_same_row() {
+        let def = GraphDefinition {
+            elements: vec![id(0)],
+            controllers: vec![controller_def(9000, &[1000])],
+            filters: vec![],
+            patches: vec![patch_def(1000, 0)],
+        };
+        let mut g = OutputGraph::build(&def, &NoModuleData);
+        let slots = g.export_slots(&[0]);
+        let mut row = [99u8; 1];
+        g.evaluate(&[state_rgb(128, 0, 0)]);
+        g.fill_slots(&slots, &mut row);
+        assert_eq!(row, [128]);
+        g.evaluate(&[state_rgb(17, 0, 0)]);
+        g.fill_slots(&slots, &mut row);
+        assert_eq!(row, [17]);
+        assert!(g.export_slots(&[]).is_empty());
+        assert_eq!(g.fill_slots(&[], &mut []), 0);
+    }
+
+    // Upstream `ResolveOutputSlots_PreservesLastGeneratedValueAndMissingSlots`: outputs sharing an id all export the last one's
+    // value, across every controller in system order, exported or not.
+    #[test]
+    fn outputs_sharing_an_id_export_the_last_ones_value() {
+        let def = GraphDefinition {
+            elements: vec![id(0), id(1)],
+            controllers: vec![controller_def(9000, &[1000, 1001]), controller_def(9002, &[1000])],
+            filters: vec![],
+            patches: vec![patch_def(1000, 0), patch_def(1001, 1)],
+        };
+        let mut g = OutputGraph::build(&def, &NoModuleData);
+        g.evaluate(&[state_rgb(91, 0, 0), state_rgb(44, 0, 0)]);
+        // The patch went to the second controller's output, the last with that id; the first controller's slot reads it too.
+        assert_eq!(g.commands(0)[0].byte(), 0);
+        let slots = g.export_slots(&[0]);
+        assert_eq!(slots, [Some(OutputAddress { controller: 1, output: 0 }), Some(OutputAddress { controller: 0, output: 1 })]);
+        let mut row = [9u8; 2];
+        g.fill_slots(&slots, &mut row);
+        assert_eq!(row, [91, 44]);
     }
 
     #[test]

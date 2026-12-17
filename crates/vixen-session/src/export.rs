@@ -223,8 +223,8 @@ impl PreparedExport {
 pub struct ScheduleSource {
     schedule: Arc<Schedule>,
     graph: OutputGraph,
-    /// The controllers in the row, in export order.
-    controllers: Vec<usize>,
+    /// The row's slots: each exported output, in export order (`Export.ResolveOutputSlots`).
+    slots: Vec<Option<OutputAddress>>,
     scratch: EvalScratch,
     states: Vec<CombinedState>,
 }
@@ -232,7 +232,8 @@ pub struct ScheduleSource {
 impl ScheduleSource {
     /// The graph must have been built for this schedule's element order.
     pub fn new(schedule: Arc<Schedule>, graph: OutputGraph, controllers: Vec<usize>) -> ScheduleSource {
-        ScheduleSource { schedule, graph, controllers, scratch: EvalScratch::default(), states: Vec::new() }
+        let slots = graph.export_slots(&controllers);
+        ScheduleSource { schedule, graph, slots, scratch: EvalScratch::default(), states: Vec::new() }
     }
 
     /// All controllers in system order, as a new export starts.
@@ -255,6 +256,6 @@ impl IntervalSource for ScheduleSource {
     fn sample(&mut self, time: TimeSpan, row: &mut [u8]) {
         self.schedule.evaluate(time, &mut self.scratch, &mut self.states);
         self.graph.evaluate(&self.states);
-        self.graph.fill_row(&self.controllers, row);
+        self.graph.fill_slots(&self.slots, row);
     }
 }
