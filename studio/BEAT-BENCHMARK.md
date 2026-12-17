@@ -226,6 +226,9 @@ Braden made it the default on 2026-12-15 (B131); `beatMode: "classic"` keeps the
   the tracker strays more than 0.12 beat from it (or gains or loses a beat) and within 16 bars is back in step (a whole
   number of beats on at that tempo within 2%, then 9 beats in a row within 0.08 beat of that step), the beats between
   become an even fill when they sit at least as close to the low/mid onsets. `beatRepair.driftMs` lists the stretches.
+- **A sparse intro is carried back along the steady line** (B141): beats before the first steady run are replaced by
+  the line fitted to that run's first 32 periods (as far as it stays steady), reaching 0.4 beat before the music's
+  start so a soft entrance keeps its first beat. Classic steps back from the run's first beat by its first 8 periods.
 - **A tempo change starts a fresh bar count** (the middle of the 8 periods before and after a beat differ by more than
   8%, so a stray period or two, like the short pair at a half-beat seam, don't count; B136): the tracker often gains or
   loses a beat while it catches up, so the bar phase is chosen again after it, from the tracker's own bar phase in that
@@ -245,14 +248,14 @@ change against the default (2026-12-13, `studio` at 6f09191af; the default score
 |---|---|---|---|---|---|---|---|
 | christmas-canon | real, medium | 0.54 (-0.01) | 0.40 / 0.81 | 0.81 double | +21.4 (19.7) | 133.4 | – of 0 |
 | run-rudolph-run | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 half | -5.2 (7.5) | 153.2 | 100% (+0.00) of 120 |
-| sandstorm | real, high | 0.98 (+0.73) | 0.98 / 0.98 | 0.65 half-odd | -4.6 (2.6) | 136.1 | 100% (+0.25) of 8 |
+| sandstorm | real, high | 1.00 (+0.75) | 1.00 / 1.00 | 0.67 half-odd | -4.6 (2.6) | 136.1 | 100% (+0.25) of 8 |
 | synthetic-ballad-72 | synthetic, exact | 0.99 (+0.00) | 0.98 / 1.00 | 0.67 double | +1.8 (3.0) | 72.0 | 100% (+0.00) of 16 |
-| synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.2 | 100% (+0.00) of 22 |
+| synthetic-electro-128 | synthetic, exact | 0.99 (+0.00) | 0.99 / 1.00 | 0.67 double | -1.0 (0.8) | 128.0 | 100% (+0.00) of 22 |
 | synthetic-rock-tempo-change | synthetic, exact | 0.93 (-0.01) | 0.93 / 0.93 | 0.64 double | -0.0 (0.6) | 120.4 | 60% (+0.25) of 20 |
 | wizards-in-winter | real, medium | 1.00 (+0.00) | 1.00 / 1.00 | 0.67 double | +16.7 (11.4) | 148.4 | 100% (+0.00) of 113 |
 
 The onset table is unchanged (classic onsets). `--detector checked-aligned` (both opt-ins) scores the same beats
-(Sandstorm 0.98 and 100% of downbeats since B140, rock downbeats 60%) on top of aligned mode's onset table, unchanged
+(Sandstorm 1.00 and 100% of downbeats since B141, rock downbeats 60%) on top of aligned mode's onset table, unchanged
 from the aligned run above.
 
 What it shows:
@@ -280,6 +283,12 @@ What it shows:
   beat half a bar away. Every other song scores exactly as before, in every preset, and classic is unchanged. What is
   left on Sandstorm is the drumless intro (3-8 s), whose beats, carried back from the first steady run, sit 75-100 ms
   late.
+- **Sandstorm's intro is on the beat** (B141, checked mode): beat F 0.98 to 1.00 (2026-12-17, `studio` at 79fa78334
+  plus B141); no beat is more than 40 ms off the reference grid (18 were, all at 3-10.5 s). The intro was carried back
+  from the first steady run's first beat (12.24 s, 23 ms late) by the mean of its first 8 periods (437 ms, the true beat
+  440.9), so the error grew toward the song start; the line through the run's 32 periods puts the intro within 20 ms.
+  electro-128's tempo reads 128.0 instead of 128.2 (its pad intro likewise); every other score, song and preset is
+  unchanged, and classic is unchanged.
 - Christmas Canon's double tempo is unchanged: checked mode corrects phase, not the metrical level (B126's checks
   report that).
 

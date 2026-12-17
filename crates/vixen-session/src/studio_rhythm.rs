@@ -566,8 +566,19 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
             }
         }
         if first > 0 {
-            let step = periods[first..first + 8].iter().sum::<f64>() / 8.0;
-            let mut carried: Vec<f64> = (1..).map(|k| beats[first] - k as f64 * step).take_while(|t| *t >= start - 0.25 * step).collect();
+            // B141, checked: carried back along the line fitted to the first steady passage's leading 32 periods (as far
+            // as its runs reach), not stepped from its first beat by the mean of its first 8: on Sandstorm that beat sat
+            // 23 ms late and the step 0.9% short, which put the drumless intro 75-100 ms late by the song start. The carry
+            // reaches 0.4 beat before the music's start, since a soft entrance (a pad swelling in) reaches music_span's
+            // level a block or more after its first beat.
+            let (anchor, step, lead) = if repair.is_some() {
+                let reach = runs.iter().take_while(|r| **r <= first + 24).zip(first..).take_while(|(r, i)| **r == *i).count();
+                let (anchor, step) = line(&beats[first..=first + reach.max(1) + 7]);
+                (anchor, step, 0.4)
+            } else {
+                (beats[first], periods[first..first + 8].iter().sum::<f64>() / 8.0, 0.25)
+            };
+            let mut carried: Vec<f64> = (1..).map(|k| anchor - k as f64 * step).take_while(|t| *t >= start - lead * step).collect();
             carried.reverse();
             if !own_tempo(&periods[..first], &beats[..first]) || fit(&carried, detected, start, beats[first] - 1.0) >= fit(&beats[..first], detected, start, beats[first] - 1.0) {
                 beats.splice(..first, carried);
@@ -650,6 +661,19 @@ fn regrid(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64], detected:
         merge_stubs(&mut starts, dominant);
     }
     (starts, beats)
+}
+
+/// The least-squares line through evenly numbered beats: where it puts the first one, and its step.
+fn line(beats: &[f64]) -> (f64, f64) {
+    let n = beats.len() as f64;
+    let (mx, my) = ((n - 1.0) / 2.0, beats.iter().sum::<f64>() / n);
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for (k, t) in beats.iter().enumerate() {
+        sxy += (k as f64 - mx) * (t - my);
+        sxx += (k as f64 - mx).powi(2);
+    }
+    let step = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    (my - step * mx, step)
 }
 
 /// A bar of one beat or less (where a fresh count starts just after the previous count's downbeat) is no bar: it joins
@@ -2007,6 +2031,24 @@ mod tests {
         let mut change: Vec<f64> = truth[..=40].to_vec();
         change.extend((1..80).map(|k| truth[40] + 450.0 * k as f64));
         assert_eq!(carry_drift(&change, &detected).0, change);
+    }
+
+    #[test]
+    fn checked_carries_a_drumless_intro_back_along_the_steady_line() {
+        // B141, after Sandstorm's intro: the tracker wanders (330 ms periods) until beat 16, then holds the 500 ms beat,
+        // but its first steady beat sits 20 ms late. Stepping back from that beat by its run's first 8 periods put the
+        // intro 60 ms late at the song start; the line through the run's 32 periods puts it on the beat.
+        let (samples, bar_starts, truth) = song(&[(40, 2000.0, true)]);
+        let mut tracked: Vec<f64> = (0..).map(|k| truth[0] + 330.0 * k as f64).take_while(|t| *t < truth[16] - 350.0).collect();
+        tracked.push(truth[16] + 20.0);
+        tracked.extend(&truth[17..]);
+        let (_, classic) = regrid(&samples, f64::from(SR), &bar_starts, &tracked, &[], None);
+        let (_, checked) = regrid(&samples, f64::from(SR), &bar_starts, &tracked, &[], Some(&mut BeatRepair::default()));
+        let intro = |beats: &[f64]| beats.iter().take_while(|t| **t < truth[16] - 100.0).map(|t| truth.iter().map(|x| (t - x).abs()).fold(f64::MAX, f64::min)).fold(0.0, f64::max);
+        assert!(intro(&checked) < 8.0, "{:?}", &checked[..17]);
+        assert_eq!(checked.iter().filter(|t| **t < truth[16] - 100.0).count(), 16, "{:?}", &checked[..17]);
+        // Classic keeps its old step.
+        assert!(intro(&classic) > 40.0, "{:?}", &classic[..17]);
     }
 
     #[test]
