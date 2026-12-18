@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 15</title>
+      <pubDate>Fri, 18 Dec 2026 02:11:50 GMT</pubDate>
+      <sparkle:version>8962</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 15</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.15</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Upstream VIX-4056: export reads each output&amp;#x27;s live command by slot (a5ac24a8e)&lt;/li&gt;&lt;li&gt;VIX-4056 Record CI test stabilization (ca2f0a249)&lt;/li&gt;&lt;li&gt;VIX-4056 Resolve existing unit test failure (5f65364a5)&lt;/li&gt;&lt;li&gt;VIX-4056 Add exporter frame parity tests (4493e215b)&lt;/li&gt;&lt;li&gt;VIX-4056 Record format comparisons, timing, and lifecycle validation. (4dfea6f1c)&lt;/li&gt;&lt;li&gt;VIX-4056 Remove redundant export frame copies (e6a5f3d38)&lt;/li&gt;&lt;li&gt;VIX-4056 Initial plan and baseline capture (a58efc0b2)&lt;/li&gt;&lt;li&gt;Backlog B141: music_rhythm: Sandstorm&amp;#x27;s drumless intro carried back on the beat (5a49389f1)&lt;/li&gt;&lt;li&gt;Backlog B140: music_rhythm: Sandstorm&amp;#x27;s beats hold the grid through its drifts (79fa78334)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.15/Vixen-Studio-3.13.4-studio-alpha.15.zip" sparkle:edSignature="uTA0DTOVzHgUw9avOBxiw0PO4aWNXNvwxsN8aFPhF8hqGmkjkLeQXuTrwQONCgCb0lEeO8awNeVu/zCOMNdtBQ==" length="49907307" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 14</title>
       <pubDate>Thu, 17 Dec 2026 15:30:54 GMT</pubDate>
       <sparkle:version>8950</sparkle:version>
