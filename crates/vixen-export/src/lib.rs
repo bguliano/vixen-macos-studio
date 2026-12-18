@@ -11,8 +11,6 @@
 //!   ending the stream, so its frames have no final block. Streaming decoders (FPP, xLights, the
 //!   Python `zstandard` reader) accept both, and only the complete form also works with one-shot
 //!   decoders. [`fseq_read`] reads both.
-//! * A sequence of fewer than ten frames gets one compression block. In the C#, `frames - 10` wraps
-//!   round as an unsigned value, so the header declares 255 blocks and the file can't be read back.
 //! * A CSV export with no channels writes empty rows instead of failing with an index error.
 //! * A run writes to `<file>.part` and renames over the target only when it succeeded. Upstream truncates the target the moment
 //!   a run starts, so a cancel or a failure leaves a broken file behind, and the owner's `Export` folder goes straight to the Pi.

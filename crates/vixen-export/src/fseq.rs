@@ -9,7 +9,7 @@ use std::path::Path;
 const V2_FIXED_HEADER_LENGTH: u32 = 32;
 const V1_FIXED_HEADER_LENGTH: u16 = 28;
 /// `V2FseqOutCompressionBlockSize`.
-const COMPRESSION_BLOCK_SIZE: f64 = 64.0 * 1024.0;
+const COMPRESSION_BLOCK_SIZE: u64 = 64 * 1024;
 const ZSTD_LEVEL: i32 = 10;
 /// The first block is always this short, so a player can start quickly.
 const FIRST_BLOCK_FRAMES: u32 = 10;
@@ -67,27 +67,23 @@ pub fn unique_id_bytes(ticks: i64) -> [u8; 8] {
     id
 }
 
-/// `ComputeMaxBlockCount`: returns `(block count, frames per block)`.
-pub fn compute_max_block_count(channels_per_frame: u32, number_frames: u32) -> (u32, u32) {
-    // uint * uint: wraps in 32 bits before being widened, as the original does.
-    let size = channels_per_frame.wrapping_mul(number_frames) as f64;
-    let number_blocks = (size / COMPRESSION_BLOCK_SIZE).ceil().clamp(1.0, 255.0);
-
-    let mut frames_per_block = (number_frames as f64 / number_blocks) as u32;
-    if frames_per_block < FIRST_BLOCK_FRAMES {
-        frames_per_block = FIRST_BLOCK_FRAMES;
+/// `ComputeBlockLayout` (VIX-4057): returns `(block count, frames per block)`. The frames per block is
+/// the size of every block after the first, which holds at most ten frames. An empty sequence has no
+/// blocks at all.
+pub fn compute_block_layout(channels_per_frame: u32, number_frames: u32) -> (u32, u32) {
+    if number_frames == 0 {
+        return (0, 0);
+    }
+    if number_frames <= FIRST_BLOCK_FRAMES {
+        return (1, FIRST_BLOCK_FRAMES);
     }
 
-    // Saturating where the original wraps: see the crate notes.
-    let frame_count = number_frames.saturating_sub(FIRST_BLOCK_FRAMES);
-    let mut number_blocks = (frame_count as f64 / frames_per_block as f64).ceil();
-    while number_blocks > 254.0 {
-        frames_per_block += 1;
-        number_blocks = (frame_count as f64 / frames_per_block as f64).ceil();
-    }
-    // The first, smaller block.
-    number_blocks += 1.0;
-    (number_blocks as u32, frames_per_block)
+    let size = channels_per_frame as u64 * number_frames as u64;
+    let estimated_blocks = size.div_ceil(COMPRESSION_BLOCK_SIZE).clamp(1, 255);
+    let remaining = (number_frames - FIRST_BLOCK_FRAMES) as u64;
+    let initial_frames_per_block = (FIRST_BLOCK_FRAMES as u64).max(number_frames as u64 / estimated_blocks);
+    let frames_per_block = initial_frames_per_block.max(remaining.div_ceil(254));
+    (1 + remaining.div_ceil(frames_per_block) as u32, frames_per_block as u32)
 }
 
 fn create(path: &Path) -> Result<BufWriter<File>> {
@@ -244,7 +240,7 @@ impl ExportWriter for FseqV2Writer {
         }
         self.variable_headers.push(VariableHeader::sequence_producer());
 
-        let (block_count, frames_per_block) = compute_max_block_count(self.channels_per_frame, self.number_frames);
+        let (block_count, frames_per_block) = compute_block_layout(self.channels_per_frame, self.number_frames);
         self.frames_per_block = frames_per_block;
         self.number_compression_blocks = block_count as u8;
         self.offset_to_channel_data = V2_FIXED_HEADER_LENGTH
@@ -254,7 +250,9 @@ impl ExportWriter for FseqV2Writer {
         let mut out = create(&data.out_file_name)?;
         out.write_all(&vec![0u8; self.offset_to_channel_data as usize])?;
         self.out = Some(out);
-        self.stream = Some(BlockStream::new(self.enable_compression)?);
+        if self.number_frames != 0 {
+            self.stream = Some(BlockStream::new(self.enable_compression)?);
+        }
         Ok(())
     }
 
@@ -269,8 +267,11 @@ impl ExportWriter for FseqV2Writer {
         self.stream.as_mut().ok_or(ExportError::NotOpen)?.write(period)
     }
 
+    /// An empty session writes a header without any blocks.
     fn close_session(&mut self) -> Result<()> {
-        self.change_block(true)?;
+        if self.number_frames != 0 {
+            self.change_block(true)?;
+        }
         let header = self.file_header();
         let mut out = self.out.take().ok_or(ExportError::NotOpen)?;
         out.seek(SeekFrom::Start(0))?;
@@ -398,20 +399,28 @@ mod tests {
     #[test]
     fn block_count_matches_a_real_export() {
         // Coldest Winter.fseq: 3367 channels, 5946 frames, 249 blocks of 24 frames after the first ten.
-        assert_eq!(compute_max_block_count(3367, 5946), (249, 24));
+        assert_eq!(compute_block_layout(3367, 5946), (249, 24));
     }
 
+    /// Upstream's `ComputeBlockLayoutReturnsExpectedBlockCountAndSize` cases (VIX-4057).
     #[test]
-    fn block_count_edge_cases() {
-        assert_eq!(compute_max_block_count(16, 10), (1, 10));
-        assert_eq!(compute_max_block_count(16, 11).0, 2);
-        // Fewer than ten frames: one block, instead of the 255 the wrapped arithmetic gives.
-        assert_eq!(compute_max_block_count(16, 3), (1, 10));
-        assert_eq!(compute_max_block_count(16, 0), (1, 10));
-        // Very large: never more than the header byte can hold.
-        let (blocks, per_block) = compute_max_block_count(100_000, 1_000_000);
-        assert!(blocks <= 255);
-        assert!(1 + (1_000_000u32 - 10).div_ceil(per_block) <= 255);
+    fn compute_block_layout_returns_expected_block_count_and_size() {
+        for (channels, frames, blocks, per_block) in [
+            (150_000, 3_600, 241, 15),
+            (2_400, 1_200, 46, 27),
+            (150_000, 28_633, 255, 113),
+            (150_000, 28_634, 255, 113),
+            (150_000, 36_000, 255, 142),
+            (65_536, 65_536, 255, 258),
+            (150_000, 20_000_000, 255, 78_741),
+            (150_000, 0, 0, 0),
+            (150_000, 1, 1, 10),
+            (150_000, 9, 1, 10),
+            (150_000, 10, 1, 10),
+            (150_000, 11, 2, 10),
+        ] {
+            assert_eq!(compute_block_layout(channels, frames), (blocks, per_block), "{channels} x {frames}");
+        }
     }
 
     #[test]

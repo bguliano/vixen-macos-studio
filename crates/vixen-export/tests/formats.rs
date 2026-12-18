@@ -118,6 +118,46 @@ fn fseq_v2_short_sequences_are_readable() {
     }
 }
 
+/// Upstream's `ShortSessionBlockTableMatchesWrittenFrames` (VIX-4057): the block table of a short,
+/// uncompressed, one-channel session matches the frames written, and an empty one has no blocks.
+#[test]
+fn fseq_v2_short_session_block_table_matches_written_frames() {
+    let dir = temp_dir("v2shorttable");
+    for (frames, blocks) in [(0usize, 0usize), (1, 1), (9, 1), (10, 1), (11, 2)] {
+        let path = dir.join(format!("{frames}.fseq"));
+        let mut writer = FseqV2Writer::new(false);
+        writer
+            .open_session(&vixen_export::SessionData {
+                out_file_name: path.clone(),
+                num_periods: frames as i32,
+                channel_names: vec!["Channel 1".into()],
+                ..Default::default()
+            })
+            .unwrap();
+        for frame in 0..frames {
+            writer.write_next_period(&[(frame + 1) as u8]).unwrap();
+        }
+        writer.close_session().unwrap();
+
+        let file = std::fs::read(&path).unwrap();
+        let u16_at = |at: usize| u16::from_le_bytes([file[at], file[at + 1]]) as usize;
+        let u32_at = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let data_offset = u16_at(4);
+        assert_eq!(u32_at(14), frames, "{frames} frames");
+        assert_eq!(file[21] as usize, blocks, "{frames} frames");
+        assert_eq!(u16_at(8), 32 + 8 * blocks, "{frames} frames");
+        assert_eq!(file.len() - data_offset, frames, "{frames} frames");
+        for block in 0..blocks {
+            let entry = 32 + 8 * block;
+            let start = 10 * block;
+            assert_eq!(u32_at(entry), start);
+            assert_eq!(u32_at(entry + 4), 10.min(frames - start));
+        }
+        let expected: Vec<u8> = (1..=frames).map(|value| value as u8).collect();
+        assert_eq!(&file[data_offset..], &expected[..]);
+    }
+}
+
 #[test]
 fn fseq_v1_pads_to_four_channels() {
     let dir = temp_dir("v1");

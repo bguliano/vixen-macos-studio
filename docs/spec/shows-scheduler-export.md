@@ -578,11 +578,11 @@ This is the file the owner's Pi plays. Source: `Exp/FSEQCompressedWriter.cs`, ch
 
 **Variable header.** `Exp/FPP/VariableHeader.cs`: length u16 (`Value.Length + 5`, counting the two length bytes, the two code bytes and a final NUL), two code letters, the value, one 0 byte. `Value.Length` counts UTF-16 units and `Encoding.ASCII` writes `?` for each unit above 127. `mf`: the audio file name (F9, F31). `sp`: always `Vixen 3`, so its bytes are `0C 00 73 70 56 69 78 65 6E 20 33 00`. Note the owner's FSEQ player reads these only to skip them.
 
-**Block layout.** `ComputeMaxBlockCount` (`Exp/FSEQCompressedWriter.cs:335-372`), run at open:
-1. `size = channels * frames`, a `uint` product that **wraps at 32 bits** before widening. `n = ceil(size / 65536.0)`, clamped to 1..255.
-2. `framesPerBlock = (uint)(frames / n)`; if under 10, 10.
-3. `rest = frames - 10`, a `uint` (wraps below 10 frames). `n = ceil(rest / (double)framesPerBlock)`. While `n > 254`: `framesPerBlock++`, recompute.
-4. `n + 1` blocks, for the short first one (the `< 255` test is always true by then).
+**Block layout.** `ComputeBlockLayout` (`Exp/FSEQCompressedWriter.cs`, VIX-4057, which replaced `ComputeMaxBlockCount`), run at open:
+1. No frames: 0 blocks and no block stream; `CloseSession` writes only the header. 1 to 10 frames: one block of 10.
+2. Otherwise `size = channels * frames` as a `ulong` (no 32-bit wrap). `n = ceil(size / 65536)`, clamped to 1..255.
+3. `rest = frames - 10`. `framesPerBlock = max(max(10, frames / n), ceil(rest / 254))`.
+4. `1 + ceil(rest / framesPerBlock)` blocks, the first being the short one. All integer arithmetic.
 
 `WriteNextPeriodData` (`:281-295`) starts a new block when the current one holds 10 frames and it is block 0, or `framesPerBlock` frames otherwise, always **before** writing the next frame. `CloseSession` finalizes the last block (`:310-333`). So block 0 is exactly the first 10 frames, every middle block has `framesPerBlock`, and the last has what's left (1 to `framesPerBlock`). A file never has an empty final block. Worked examples, all matching the real files: 3367 × 5237 gives `n` 255, `framesPerBlock` 20, `rest` 5227, `ceil` 262 is over 254, so 21, `ceil` 249, 250 blocks. 3367 × 6071: 23 becomes 24, 254 blocks. 3367 × 8129: 31 becomes 32, `ceil` 254, 255 blocks. 3367 × 521: `n` 27, 19, `ceil` 27, 28 blocks. 3367 × 5946: 24, 249 blocks.
 
@@ -973,7 +973,7 @@ There are **no upstream tests** for `Export.cs`, the FSEQ writers, the wizard's 
 **Golden, against the owner's real files**, read only, passing quietly on machines without the folder, in the pattern of `crates/vixen-session/tests/real_show.rs`:
 
 1. For each of the 14 files, every value in the table of `## Data and persistence`, from `FseqFile::open`.
-2. `compute_max_block_count(3367, frames)` equals the table's blocks and per-block count, for all 14.
+2. `compute_block_layout(3367, frames)` equals the table's blocks and per-block count, for all 14.
 3. Rewrite each file through `FseqV2Writer` from its decoded frames: bytes 0-23 identical, variable headers byte-identical, first-frame column identical, every block decodes to the same bytes, with no length comparison. Already `crates/vixen-export/tests/real_files.rs`.
 4. A full export of `Snoopy Christmas`, which has no random effects, through `PreparedExport`, **rendering at the profile's system interval (10 ms) and sampling at 25 ms, as the dialog route does**: as above, plus every frame identical (already in `real_show.rs`). Add `Carol of the Bells` and `Christmas Can-Can`, whose 100% identical frames are recorded in `target/fseq-compare-1.txt`.
 5. Every other file, through `compare_with_fseq`, within the allowance list. Already there.
