@@ -47,7 +47,7 @@ pub struct Input {
     pub blue_purple_max: f64,
 }
 
-pub const DESCRIPTION: &str = "Automated taste checks on a rendered span, from the schedule's exact colours (no video): what a viewer rejects a sequence for, each with times to jump to. Read-only: it changes nothing, so there is nothing to undo. Reports, for the preview's linked lights (or scope's lights in it): dark, every stretch of at least minMs where fewer than minLit of the lights are at level or brighter (as sequence_activity); changes, frames where at least changeShare of the lights visibly change (a level jump of changeLevel, or a colour jump of changeColor while lit), with perSec mean/peak and spazz, the stretches with more than maxChangesPerSec changes in some windowMs; marks, how many change onsets (lights coming on or changing colour; going dark isn't one) land on no mark (within toleranceMs) of the marks collections (default every collection with marks; [] skips), flagged above offMarkMax; sections, every sectionMs (or one per mark of the sections collection, named by mark text) with litMean, the top 3 dominant hues weighted by brightness (red, orange, yellow, green, cyan, blue, purple, magenta, white, each with share and average hex), bluePurpleShare (flagged at bluePurpleMax) and, with palette, offPaletteShare (lit colour further than paletteDistance from every palette colour, flagged above offPaletteMax) and offPaletteColors. elements (element or group ids) adds dark, changes and marks per prop. Top level: ok (nothing flagged), flags (counts), and jumpTo, every finding sorted by time (timeMs, m:ss.cc time, kind dark|spazz|offMark|bluePurple|offPalette, detail, element). Defaults: whole sequence, 20 fps, level 0.1, minLit 0.05, minMs 1000, changeLevel 0.25, changeColor 0.35, changeShare 0.3, maxChangesPerSec 6, windowMs 1000, toleranceMs 50, offMarkMax 0.25, sectionMs 10000, paletteDistance 0.35, offPaletteMax 0.15, bluePurpleMax 0.5. Change counts are per sampled frame, so keep fps at 20 or more for spazz checks. Example: {\"sequenceId\":\"...\",\"previewId\":\"...\",\"scope\":\"<megatree id>\",\"marks\":[\"Music - beats\"],\"sections\":\"Sections\",\"palette\":[\"#ff0000\",\"#ffffff\",\"#00ff00\"]}. Without palette it checks against the sequence's own palette (sequence_palette) and its distance; paletteFrom says which was used (argument, sequence or none).";
+pub const DESCRIPTION: &str = "Automated taste checks on a rendered span, from the schedule's exact colours (no video): what a viewer rejects a sequence for, each with times to jump to. Read-only: it changes nothing, so there is nothing to undo. Reports, for the preview's linked lights (or scope's lights in it): dark, every stretch of at least minMs where fewer than minLit of the lights are at level or brighter (as sequence_activity); changes, frames where at least changeShare of the lights visibly change (a level jump of changeLevel, or a colour jump of changeColor while lit), with perSec mean/peak and spazz, the stretches with more than maxChangesPerSec changes in some windowMs; marks, how many change onsets (lights coming on or changing colour; going dark isn't one) land on no mark (within toleranceMs) of the marks collections (default every collection with marks; [] skips), flagged above offMarkMax; sections, every sectionMs (or one per mark of the sections collection, named by mark text) with litMean, the top 3 dominant hues weighted by brightness (red, orange, yellow, green, cyan, blue, purple, magenta, white, each with share and average hex), bluePurpleShare (flagged at bluePurpleMax) and, with palette, offPaletteShare (lit colour further than paletteDistance from every palette colour, flagged above offPaletteMax) and offPaletteColors. elements (element or group ids) adds dark, changes and marks per prop. Top level: ok (nothing flagged), flags (counts), and jumpTo, every finding sorted by time (timeMs, m:ss.cc time, kind dark|spazz|offMark|bluePurple|offPalette, detail, element). Defaults: whole sequence, 20 fps, level 0.1, minLit 0.05, minMs 1000, changeLevel 0.25, changeColor 0.35, changeShare 0.3, maxChangesPerSec 6, windowMs 1000, toleranceMs 50, offMarkMax 0.25, sectionMs 10000, paletteDistance 0.35, offPaletteMax 0.15, bluePurpleMax 0.5. Change counts are per sampled frame, so keep fps at 20 or more for spazz checks. Example: {\"sequenceId\":\"...\",\"previewId\":\"...\",\"scope\":\"<megatree id>\",\"marks\":[\"Music - beats\"],\"sections\":\"Sections\",\"palette\":[\"#ff0000\",\"#ffffff\",\"#00ff00\"]}. Without palette it checks against the sequence's own palette (sequence_palette) and its distance; paletteFrom says which was used (argument, sequence or none). bars:true adds barReport, one row per bar of the song's own grid (music_rhythm's bars, or the sequence's Beat Grid; barOffsetMs shifts it) that lies in the span, for the same lights: follow, the correlation (-1 to 1) between the light added on each of the bar's 16 or 12 steps and the strongest note on it (low = the light ignores the music; 0 = steady light under notes; null = no notes to follow; flagged lowFollow under followMin, default 0.2), with both rows as text (notes, light: 1-9, . for none); levelDb and loudness 0..1 beside brightness (mean level of the lights), flagged loudButDim when loudness is 0.7+ and brightness is under half of brightLevel (the span's 95th percentile bar); and dips. barReport.dips lists every drop to under half the brightness on both sides that lasts one frame, or that a gap of 1 ms or more but under a frame between two effects makes (gapMs), even when no sampled frame fell in it. compareScope (an element or group id, such as the room lights; it needn't be in the preview) adds colors per half bar: the main colour of scope and of compareScope, their distance and whether they match (within colorMatchDistance, default 0.35; null when one is dark), flagged colorMismatch, with colorMatchShare overall. barReport has its own flags and lowestFollow (the 10 lowest bars); ok, flags and jumpTo don't count them. It needs the sequence's audio and takes a few seconds more. preview_sheet byBar draws the same bars.";
 
 pub fn schema() -> Value {
     let string = json!({"type":"string","minLength":1,"maxLength":256});
@@ -79,6 +79,11 @@ pub fn schema() -> Value {
         "paletteDistance": {"type":"number","minimum":0.01,"maximum":2,"description":"How far (full-brightness RGB, 0 to 1 per channel) a colour may be from a palette colour","examples":[0.35]},
         "offPaletteMax": share("The off-palette share of a section's light above which it is flagged", 0.15),
         "bluePurpleMax": share("The blue and purple share of a section's light at which it is flagged", 0.5),
+        "bars": {"type":"boolean","description":"true adds barReport: per bar of the song, how the light follows the notes, one-frame dips and loudness against brightness. Default false"},
+        "barOffsetMs": {"type":"number","minimum":-2000,"maximum":2000,"description":"With bars: moves the song's bars by this much (positive = later), e.g. music_rhythm's onsetOffsetMs","examples":[-15]},
+        "followMin": {"type":"number","minimum":-1,"maximum":1,"description":"With bars: follow scores under this are flagged","examples":[0.2]},
+        "compareScope": {"type":"string","minLength":1,"maxLength":256,"description":"With bars: an element or group whose main colour should match scope's, half bar by half bar","examples":["<room lights id>"]},
+        "colorMatchDistance": {"type":"number","minimum":0.01,"maximum":2,"description":"With compareScope: how far apart (full-brightness RGB, 0 to 1 per channel) two main colours may be and still match","examples":[0.35]},
     })
 }
 
@@ -88,7 +93,7 @@ const PURPLE: usize = 6;
 const MAX_LISTED: usize = 50;
 const MAX_JUMPS: usize = 100;
 
-fn level(c: u32) -> f32 {
+pub(super) fn level(c: u32) -> f32 {
     f32::from(c.to_le_bytes()[3]) / 255.0
 }
 
@@ -102,7 +107,7 @@ fn hue_of(rgb: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn rgb(c: u32) -> [f32; 3] {
+pub(super) fn rgb(c: u32) -> [f32; 3] {
     let [r, g, b, _] = c.to_le_bytes();
     hue_of([r, g, b].map(|v| f32::from(v) / 255.0))
 }
@@ -159,11 +164,11 @@ pub fn parse_hex(text: &str) -> Option<[f32; 3]> {
     (color.iter().any(|&v| v > 0.0)).then(|| hue_of(color))
 }
 
-fn hex(c: [f64; 3]) -> String {
+pub(super) fn hex(c: [f64; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8)
 }
 
-fn round(v: f64, places: i32) -> f64 {
+pub(super) fn round(v: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
     (v * scale).round() / scale
 }
@@ -344,8 +349,9 @@ fn top(bins: &[f64; 9], total: f64, sums: Option<&[[f64; 3]; 9]>) -> Vec<Value> 
         .collect()
 }
 
-/// Samples the schedule at `times` and checks groups[0] (the preview or the scope) and every other group.
-pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[activity::Group], input: &Input) -> Result<Value, String> {
+/// Samples the schedule at `times` and checks groups[0] (the preview or the scope) and every other group. `brightness`
+/// gets groups[0]'s mean level in every frame.
+pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[activity::Group], input: &Input, brightness: &mut Vec<f32>) -> Result<Value, String> {
     let palette: Vec<[f32; 3]> = input.palette.iter().filter_map(|h| parse_hex(h)).collect();
     let mut lit: Vec<Vec<f32>> = vec![Vec::with_capacity(times.len()); groups.len()];
     let mut changes: Vec<Vec<bool>> = vec![Vec::with_capacity(times.len()); groups.len()];
@@ -355,6 +361,7 @@ pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[ac
     for (f, &time) in times.iter().enumerate() {
         crate::studio_display::cancel::check()?;
         renderer.colors(time, &mut colors);
+        brightness.push(groups[0].indices().iter().map(|&i| level(colors[i])).sum::<f32>() / groups[0].lights().max(1) as f32);
         for (g, group) in groups.iter().enumerate() {
             let lights = group.indices();
             let on = lights.iter().filter(|&&i| level(colors[i]) >= input.dark.level).count();

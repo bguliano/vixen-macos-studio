@@ -1,7 +1,7 @@
 //! music_rhythm and sequence_section_marks: a song's bars, onset table by slot, energy, estimated sections and
 //! repeated bars, and named section marks an agent can write and read back.
 use super::{analyse_to_edit, analysis_audio, beat_grid, filename, mark_effects::sequence_audio, onsets, record, string, subdivision, track, Gate};
-use crate::{app::AppCore, sequence::SequenceSession, studio_display::cancel::stopped, undo::UndoAction};
+use crate::{app::AppCore, sequence::SequenceSession, studio_display::cancel::stopped, studio_preview::bar_report::SongBar, undo::UndoAction};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -1480,10 +1480,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
         let start = bars[bar].start;
         sections.iter().rev().find(|s| s["startMs"].as_f64().is_some_and(|t| t <= start + 0.5)).map(|s| s["name"].clone()).unwrap_or(Value::Null)
     };
-    let mut levels: Vec<f64> = bars.iter().map(|b| b.db).collect();
-    levels.sort_by(f64::total_cmp);
-    let (quiet, loud) = (levels[levels.len() * 5 / 100], levels[levels.len() * 95 / 100]);
-    let loudness = |d: f64| round(((d - quiet) / (loud - quiet).max(1.0)).clamp(0.0, 1.0), 2);
+    let loudness = loudness_scale(bars);
     let in_range = |t: f64| t >= from && t < to;
     let mut out = json!({
         "media": media,
@@ -1653,6 +1650,52 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
             .collect::<Vec<_>>());
     }
     Ok(out)
+}
+
+/// The song's bars for render_analyze's bar report and preview_sheet byBar (#78), as music_rhythm reads them by default
+/// (on the sequence's Beat Grid when it has one), moved by `offset` ms, with the strongest note on each step.
+pub(super) fn song_bars(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, offset: f64) -> Result<Vec<SongBar>, String> {
+    let (media, grid, marked) = {
+        let s = shared.lock();
+        let media = sequence_audio(&s).ok_or("The sequence has no audio in the profile's Media folder, so it has no bars")?;
+        let grid = beat_grid::for_media(&s, &media);
+        (media, grid, s.marks().iter().find(|c| c.name == SECTIONS && !c.marks.is_empty()).cloned())
+    };
+    let Run { duration, detected, analysis, .. } = run_on(core, &media, onsets::Mode::default(), BeatMode::default(), grid.as_ref())?;
+    let bars = &analysis.bars;
+    let sections = marked.map_or_else(|| estimated_sections(&analysis, duration), |c| sections_from_marks(&c, bars, duration));
+    let starts: Vec<f64> = sections.iter().map(|s| s["startMs"].as_f64().unwrap_or(0.0)).collect();
+    let split = subdivision::pick(bars, &starts, &detected, None);
+    // The notes on the moved grid.
+    let moved: Vec<onsets::Onset> = detected.iter().map(|o| onsets::Onset { time_ms: o.time_ms - offset, ..o.clone() }).collect();
+    let grids = [16, 12].map(|slots| (slots, split.bars.contains(&slots).then(|| subdivision::slot_grid(bars, &moved, slots))));
+    let loudness = loudness_scale(bars);
+    Ok(bars
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let slots = split.bars[i];
+            let bands = &grids.iter().find(|g| g.0 == slots).and_then(|g| g.1.as_ref()).expect("a grid for every bar's slots")[i];
+            SongBar {
+                number: i + 1,
+                start: b.start + offset,
+                length: b.length,
+                group: subdivision::group(slots, b.beats.len()),
+                notes: (0..slots).map(|k| bands.iter().map(|band| band[k]).fold(0.0, f64::max)).collect(),
+                db: b.db,
+                loudness: loudness(b.db),
+                section: sections.iter().rev().find(|s| s["startMs"].as_f64().is_some_and(|t| t <= b.start + 0.5)).map_or(Value::Null, |s| s["name"].clone()),
+            }
+        })
+        .collect())
+}
+
+/// A bar's level as 0 to 1, from the song's quietest 5% of bars to its loudest 5%.
+fn loudness_scale(bars: &[Bar]) -> impl Fn(f64) -> f64 {
+    let mut levels: Vec<f64> = bars.iter().map(|b| b.db).collect();
+    levels.sort_by(f64::total_cmp);
+    let (quiet, loud) = (levels[levels.len() * 5 / 100], levels[levels.len() * 95 / 100]);
+    move |d| round(((d - quiet) / (loud - quiet).max(1.0)).clamp(0.0, 1.0), 2)
 }
 
 /// A song's music grid for porting old sequences (B79): every bar split into `per_bar` equal slots (16 for the 16ths of

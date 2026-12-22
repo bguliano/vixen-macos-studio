@@ -30,6 +30,9 @@ pub mod activity;
 #[path = "studio_taste.rs"]
 pub mod taste;
 
+#[path = "studio_bar_report.rs"]
+pub mod bar_report;
+
 const OMITTED: [&str; 3] = ["background artwork", "fixture beams", "GPU antialiasing"];
 const GPU_OMITTED: [&str; 1] = ["fixture beams"];
 
@@ -185,6 +188,22 @@ impl Renderer {
             scratch: Default::default(),
             states: Vec::new(),
         })
+    }
+
+    /// Adds the lights of `elements` that the preview doesn't show, so they can be measured (not painted: call it only
+    /// on a renderer that measures). Groups made earlier don't include them.
+    fn measure_unlinked(&mut self, core: &AppCore, elements: &HashSet<Uuid>) {
+        let system = core.system.read();
+        let linked: HashSet<Uuid> = self.lights.iter().map(|l| l.element).collect();
+        for &element in elements.difference(&linked) {
+            let (Some(node), Some(index)) = (system.tree.find_by_element(&element), self.schedule.elements().index_of(&element)) else { continue };
+            let colors: Vec<Option<[u8; 3]>> = if system.tree.is_discrete(node) {
+                system.tree.valid_colors(node, false).iter().map(|c| Some([c.r, c.g, c.b])).collect()
+            } else {
+                vec![None]
+            };
+            self.lights.extend(colors.into_iter().map(|discrete| Light { x: 0.0, y: 0.0, size: 0.0, index: index as usize, element, discrete }));
+        }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -714,7 +733,8 @@ pub fn activity(
 }
 
 /// render_analyze: dark stretches, change rate ("spazzing"), changes off the marks and colours per section, over the
-/// preview (or `scope`'s lights in it) and each of `elements`. The session lock is held only to render effects.
+/// preview (or `scope`'s lights in it) and each of `elements`; with `bars`, how they follow the song bar by bar, and
+/// whether the lights of the element beside it show the same colours. The session lock is held only to render effects.
 pub fn analyze(
     core: &AppCore,
     shared: &Arc<Mutex<SequenceSession>>,
@@ -722,6 +742,7 @@ pub fn analyze(
     scope: Option<(Uuid, String, HashSet<Uuid>)>,
     elements: &[(Uuid, String, HashSet<Uuid>)],
     input: &taste::Input,
+    bars: Option<(bar_report::Input, Option<(Uuid, String, HashSet<Uuid>)>)>,
 ) -> Result<Value, String> {
     let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
     let main = match &scope {
@@ -734,7 +755,18 @@ pub fn analyze(
     let mut groups = vec![main];
     groups.extend(elements.iter().map(|(id, name, under)| activity::Group::of(&renderer, *id, name.clone(), under)));
     let times: Vec<f64> = range.times().collect();
-    let mut out = taste::analyze(&mut renderer, &times, range.end_ms, &groups, input)?;
+    let mut brightness = Vec::with_capacity(times.len());
+    let mut out = taste::analyze(&mut renderer, &times, range.end_ms, &groups, input, &mut brightness)?;
+    if let Some((bars, compare)) = bars {
+        let compare = compare
+            .map(|(id, name, under)| {
+                renderer.measure_unlinked(core, &under);
+                let group = activity::Group::of(&renderer, id, name, &under);
+                if group.lights() == 0 { Err("compareScope has no lights".to_string()) } else { Ok(group) }
+            })
+            .transpose()?;
+        out["barReport"] = bar_report::report(&mut renderer, (&times, &brightness), &groups[0], compare.as_ref(), &bars)?;
+    }
     out["previewId"] = json!(range.preview_id.to_string());
     out["startMs"] = json!(range.start_ms);
     out["endMs"] = json!(range.end_ms);
@@ -842,7 +874,7 @@ pub fn section_sheet(
     let row_h = HEADER + tile_h + CAPTION + GAP;
     let (width, height) = (columns * cell_w + GAP, rows.len() as u32 * row_h + GAP);
     if width > 8192 || height > 8192 {
-        return Err(format!("Sheet would be {width}x{height}; keep it within 8192 (fewer moments per section, smaller tileWidth or fewer sections)"));
+        return Err(format!("Sheet would be {width}x{height}; keep it within 8192 (fewer rows, fewer frames per row or a smaller tileWidth)"));
     }
     let mut sheet = image::RgbaImage::from_pixel(width, height, image::Rgba([40, 40, 40, 255]));
     let mut tile = image::RgbaImage::new(tile_w, tile_h);
