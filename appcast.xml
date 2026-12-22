@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 18</title>
+      <pubDate>Tue, 22 Dec 2026 00:42:36 GMT</pubDate>
+      <sparkle:version>8995</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 18</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.18</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Upstream VIX-4061: WiX v7 installer upgrade, nothing to port (715724135)&lt;/li&gt;&lt;li&gt;VIX-4061 Finalize plan for pull request validation (2bdc62609)&lt;/li&gt;&lt;li&gt;VIX-4061 Skip downloading installed prerequisites and clarify download failure message (939ba2d05)&lt;/li&gt;&lt;li&gt;VIX-4061 Remove non-working .pdb exclude and fix ICE60 in the MSI (f2f5052a7)&lt;/li&gt;&lt;li&gt;VIX-4061 Revise the plan (a505829c9)&lt;/li&gt;&lt;li&gt;VIX-4061 Add installer evidence report (4c3cfcdbc)&lt;/li&gt;&lt;li&gt;VIX-4061 Download pinned VC++ redistributable instead of embedding it (06e8d216f)&lt;/li&gt;&lt;li&gt;VIX-4061 Upgrade installer projects to WiX v7 (50bf888f5)&lt;/li&gt;&lt;li&gt;VIX-4061 Capture WiX v5 installer baseline (1fab5c703)&lt;/li&gt;&lt;li&gt;VIX-4061 Initial plan and jira sync (3a1241963)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.18/Vixen-Studio-3.13.4-studio-alpha.18.zip" sparkle:edSignature="pRG4MgIgRcmnSITOztFG2Ix1AYnFKBNRD0qIB83i3AZ8Z9+0aKIPsqWQidYYGtnoVaff/88vxlOSSPgudJ0/Bw==" length="49907720" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 17</title>
       <pubDate>Sun, 20 Dec 2026 02:12:15 GMT</pubDate>
       <sparkle:version>8982</sparkle:version>
