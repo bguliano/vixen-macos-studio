@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 19</title>
+      <pubDate>Tue, 22 Dec 2026 03:11:56 GMT</pubDate>
+      <sparkle:version>9005</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 19</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.19</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B158: keep the window editable while an agent analyses music (0f766820d)&lt;/li&gt;&lt;li&gt;Backlog B157: studio_status reports transport and Live Output state (ae78ea3f6)&lt;/li&gt;&lt;li&gt;Backlog B156: log the main thread&amp;#x27;s stack when the windows freeze (11210da28)&lt;/li&gt;&lt;li&gt;Backlog B155: Cancel an agent&amp;#x27;s running request from Agent Activity (b999b2bdb)&lt;/li&gt;&lt;li&gt;Wipe: a Brightness curve (LevelCurve) over the whole effect (67d5f914d)&lt;/li&gt;&lt;li&gt;Keep the app responsive while an agent previews or exports (f039f8a49)&lt;/li&gt;&lt;li&gt;Keep an agent&amp;#x27;s sequence rendering after its window closes (9b133a010)&lt;/li&gt;&lt;li&gt;End a render wait when the sequence has closed (17ce92b23)&lt;/li&gt;&lt;li&gt;Say which side Curtain and Wipe Movement light (e2a667bbb)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.19/Vixen-Studio-3.13.4-studio-alpha.19.zip" sparkle:edSignature="Lg1WuxGyLQgX9S0QEGZBN4ENcKBXVsN+YZlHeXDCdlEn6gb2piYtaQZvSBfTLsTc8yDZhd0RJJ2w0O23czR4Aw==" length="50085661" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 18</title>
       <pubDate>Tue, 22 Dec 2026 00:42:36 GMT</pubDate>
       <sparkle:version>8995</sparkle:version>
