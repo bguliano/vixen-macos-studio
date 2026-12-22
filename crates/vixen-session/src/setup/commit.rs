@@ -57,7 +57,7 @@ impl AppCore {
     /// change or be found as open.
     pub fn unregister_sequence_session(&self, session: &Arc<Mutex<SequenceSession>>) {
         // STUDIO-BEGIN agent-owned-sequence: a window on a sequence the agent opened closes without closing it for the agent
-        if self.studio_display.owned_sequences.lock().values().any(|owned| Arc::ptr_eq(owned, session)) {
+        if self.studio_display.owns_sequence(session) {
             return;
         }
         // STUDIO-END agent-owned-sequence

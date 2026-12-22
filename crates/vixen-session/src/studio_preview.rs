@@ -103,7 +103,9 @@ impl Renderer {
             .max(bottom)
             .clamp(64, 2048) as u32;
         session.render_all_dirty();
-        session.wait_for_renders();
+        if !session.wait_for_renders() {
+            return Err("The sequence closed before its effects finished rendering; sequence_open it again".into());
+        }
         let schedule = session.schedule();
         let resolved = scene.resolve_nodes(&system.tree);
         let mut lights = Vec::new();

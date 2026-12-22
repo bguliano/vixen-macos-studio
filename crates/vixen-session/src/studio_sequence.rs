@@ -1,14 +1,15 @@
 //! Shared Studio sequence authoring, analysis and export commands. No transport or hardware startup.
 use crate::{
     app::AppCore,
-    sequence::{EffectId, SequenceSession},
+    sequence::{EffectId, RenderWait, SequenceSession},
     undo::{AddRemoveKind, MoveKind, UndoAction},
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::{
     path::{Component, Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{atomic::AtomicBool, Arc, Weak},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 use vixen_core::{marks::Mark, MarkCollection, TimeSpan};
@@ -783,9 +784,9 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
         "sequence_undo" => json!({"steps":s.undo(1)}),
         "sequence_redo" => json!({"steps":s.redo(1)}),
         "sequence_render" => {
+            // `execute` waits for it once the sequence gate is free: see `finish_render`.
             s.render_all_dirty();
-            s.wait_for_renders();
-            json!({"effects":s.effect_count(),"rendered":s.effects().filter(|e|e.is_rendered()).count(),"scheduleEntries":s.schedule().entry_count()})
+            Value::Null
         }
         "sequence_save" => {
             confirm(a)?;
@@ -1884,7 +1885,7 @@ pub fn tools() -> Vec<Value> {
         ("effect_gallery",effect_gallery::DESCRIPTION,effect_gallery::schema(),vec!["targetId","variants","file","confirm"],false),
         ("sequence_undo","Undo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_redo","Redo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
-        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output.",json!({"sequenceId":string}),vec!["sequenceId"],false),
+        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output. Waits at most 5 minutes, then returns an error while the render carries on: call it again to keep waiting. Also returns an error if the sequence closes meanwhile.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_save","Save/overwrite a .tim filename under profile Sequence. scratch:true saves under Sequence/.scratch instead, hidden from the app's sequence list, for throwaway builds and previews (sequence_open with scratch:true reads it back). backup:false overwrites without copying the old file into auto_backup. label (e.g. \"WiW v6\") also keeps a copy of this save under that name, unique per sequence file, which sequence_versions lists and sequence_version_restore puts back. The build tags (section_rebuild, build_edits) are saved beside the file. Requires confirmation.",json!({"sequenceId":string,"file":string,"scratch":boolean,"backup":boolean,"label":builds::label_schema(),"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
         ("sequence_export_fseq","Render and export uncompressed FSEQ v2 at 50 ms under profile Export. Requires confirmation; no network transfer.",json!({"sequenceId":string,"file":string,"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
     ];
@@ -1903,6 +1904,47 @@ pub fn tools() -> Vec<Value> {
     entries.into_iter().map(|(name,description,properties,required,read_only)|(name,unlit::described(name,description),properties,required,read_only)).map(|(name,description,properties,required,read_only)|json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":matches!(name,"effect_delete"|"effects_batch"|"section_rebuild"|"sequence_version_restore"|"marks_collection_delete"|"motif_delete"|"sequence_clear"|"sequence_close"|"layer_delete"|"sequence_save"|"sequence_export_fseq"|"library_discard"|"library_export_fseq"|"preview_frame"|"preview_video"|"preview_sheet"|"preview_section_sheet"|"effect_gallery"|"sequence_play"|"sequence_seek"),"openWorldHint":matches!(name,"sequence_play"|"sequence_seek")}})).collect()
 }
 
+/// How long one `sequence_render` call waits. The render itself isn't stopped.
+const RENDER_WAIT: Duration = Duration::from_secs(300);
+
+/// `sequence_render`'s wait. It takes the sequence gate and the sequence's lock only to look, so opening a sequence, other agent calls and
+/// quitting never wait for a long render (#75). Between looks it holds no strong reference either: `close` counts those as app windows.
+fn finish_render(core: &AppCore, a: &Value, limit: Duration) -> Result<Value, String> {
+    let closed = || "The sequence closed before its effects finished rendering; sequence_open it again".to_string();
+    let deadline = Instant::now() + limit;
+    let mut watched: Option<Weak<Mutex<SequenceSession>>> = None;
+    loop {
+        {
+            let _gate = core.studio_display.sequence_gate.lock();
+            if core.studio_display.is_stopped() {
+                return Err("Profile is closing".into());
+            }
+            let shared = match &watched {
+                Some(weak) => weak.upgrade().ok_or_else(closed)?,
+                None => find(core, uuid(a, "sequenceId")?)?,
+            };
+            watched.get_or_insert_with(|| Arc::downgrade(&shared));
+            let mut s = shared.lock();
+            match s.poll_renders() {
+                RenderWait::Finished => {
+                    return Ok(json!({"effects":s.effect_count(),"rendered":s.effects().filter(|e|e.is_rendered()).count(),"scheduleEntries":s.schedule().entry_count()}));
+                }
+                RenderWait::Closed => return Err(closed()),
+                RenderWait::Waiting if Instant::now() >= deadline => {
+                    return Err(format!(
+                        "Still rendering after {} s: {} of {} effects left. The render carries on; call sequence_render again to keep waiting",
+                        limit.as_secs(),
+                        s.unrendered_count(),
+                        s.effect_count()
+                    ));
+                }
+                RenderWait::Waiting => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 pub fn execute(core: &AppCore, name: &str, args: &Value, agent: bool) -> Result<Value, String> {
     // The user's favorites and recents touch no document, so they neither wait for the sequence gate (the window reads
     // them while an agent's long batch holds it) nor report a document change.
@@ -1913,8 +1955,11 @@ pub fn execute(core: &AppCore, name: &str, args: &Value, agent: bool) -> Result<
     if core.studio_display.is_stopped() {
         return Err("Profile is closing".into());
     }
-    let result = execute_inner(core, name, args, agent);
+    let mut result = execute_inner(core, name, args, agent);
     drop(guard);
+    if name == "sequence_render" && result.is_ok() {
+        result = finish_render(core, args, RENDER_WAIT);
+    }
     if result.is_ok()
         && tools()
             .iter()
@@ -1957,6 +2002,82 @@ mod tests {
         core.unregister_sequence_session(&window_only);
         assert!(find(&core, window_id).is_err(), "closed in the app, even while its views still hold it");
         core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Runs a call on its own thread, so one that never returns fails the test instead of hanging it.
+    fn within_ten_seconds<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(call());
+        });
+        done.recv_timeout(Duration::from_secs(10)).expect("the call returns")
+    }
+
+    /// A sequence the agent made, with one Pulse on it.
+    fn agent_sequence(core: &AppCore) -> (Value, Arc<Mutex<SequenceSession>>) {
+        let target = core.studio_display.execute(core, "element_create", &json!({"name":"Light"}), false).unwrap()["result"]["ids"][0].clone();
+        let id = execute(core, "sequence_create", &json!({"lengthMs":10000}), true).unwrap()["sequenceId"].clone();
+        let pulse = vixen_effect_registry::all().iter().find(|d| d.name == "Pulse").unwrap().type_id.to_string();
+        execute(core, "effect_add", &json!({"sequenceId":id,"typeId":pulse,"targetId":target,"startMs":0,"durationMs":400}), true).unwrap();
+        let shared = find(core, id.as_str().unwrap().parse().unwrap()).unwrap();
+        (id, shared)
+    }
+
+    #[test]
+    fn an_agents_sequence_still_renders_after_its_window_closes_and_the_display_changes() {
+        let root = std::env::temp_dir().join(format!("studio-render-window-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let (id, shared) = agent_sequence(&core);
+        let settings = Arc::new(vixen_io::settings::ProfileSettings::open(root.join("Settings.xml")));
+        let mut window = crate::sequencer::state::SequencerState::with_settings(core.clone(), shared.clone(), settings, root.clone());
+        window.finish_close();
+        core.unregister_sequence_session(&shared);
+        drop(window);
+        drop(shared);
+        // As saving a preview layout does: every effect renders again.
+        let system = core.system.read().clone();
+        core.apply_display(system);
+        let caller = core.clone();
+        let rendered = within_ten_seconds(move || execute(&caller, "sequence_render", &json!({"sequenceId":id}), true)).unwrap();
+        assert_eq!(rendered["rendered"], 1);
+        core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_render_wait_ends_when_the_sequence_closes_and_blocks_nothing_meanwhile() {
+        let root = std::env::temp_dir().join(format!("studio-render-wait-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let (id, shared) = agent_sequence(&core);
+        execute(&core, "sequence_render", &json!({"sequenceId":id}), true).unwrap();
+        // A render that never comes back: one more is counted as sent than the worker has.
+        {
+            let mut s = shared.lock();
+            s.counters.queued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let effect = s.effects().next().unwrap().id;
+            let params = s.effect(effect).unwrap().node.params.clone();
+            s.set_params(effect, params);
+        }
+        let args = json!({"sequenceId":id});
+        let error = finish_render(&core, &args, Duration::ZERO).unwrap_err();
+        assert!(error.contains("Still rendering") && error.contains("1 of 1"), "{error}");
+
+        let (caller, waiting) = (core.clone(), args.clone());
+        let wait = std::thread::spawn(move || finish_render(&caller, &waiting, Duration::from_secs(60)));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!wait.is_finished());
+        let caller = core.clone();
+        within_ten_seconds(move || execute(&caller, "sequence_create", &json!({"lengthMs":1000}), true)).unwrap();
+        assert!(shared.try_lock_for(Duration::from_secs(5)).is_some(), "the wait leaves the sequence free");
+
+        shared.lock().close_video_cache();
+        let error = within_ten_seconds(move || wait.join().unwrap()).unwrap_err();
+        assert!(error.contains("closed"), "{error}");
+        core.studio_display.stop();
+        drop(shared);
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

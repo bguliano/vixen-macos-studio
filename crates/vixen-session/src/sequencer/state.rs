@@ -653,7 +653,11 @@ impl SequencerState {
     pub fn finish_close(&mut self) -> Option<String> {
         self.core.playback.stop_session(self.playback_id);
         self.session.lock().set_schedule_listener(None);
-        self.session.lock().close_video_cache();
+        // STUDIO-BEGIN agent-owned-renderer: closing the renderer is for good, and a sequence the agent opened stays open after its window (#75)
+        if !self.core.studio_display.owns_sequence(&self.session) {
+            self.session.lock().close_video_cache();
+        }
+        // STUDIO-END agent-owned-renderer
         self.save_window_settings().err().map(|e| e.to_string())
     }
 

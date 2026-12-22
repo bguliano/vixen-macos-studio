@@ -99,6 +99,10 @@ impl StudioDisplay {
     pub(crate) fn is_stopped(&self) -> bool {
         self.stopped.load(std::sync::atomic::Ordering::Acquire)
     }
+    /// Whether the agent holds this sequence open itself, so it outlives any window showing it.
+    pub(crate) fn owns_sequence(&self, session: &Arc<Mutex<crate::sequence::SequenceSession>>) -> bool {
+        self.owned_sequences.lock().values().any(|owned| Arc::ptr_eq(owned, session))
+    }
     pub fn stop(&self) {
         let _sequences = self.sequence_gate.lock();
         let _state = self.state.lock();
