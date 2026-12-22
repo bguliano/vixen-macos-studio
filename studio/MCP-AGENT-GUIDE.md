@@ -121,6 +121,10 @@ walkthrough in [MCP-AGENT-GAPS.md](MCP-AGENT-GAPS.md); before these tools it too
   does on a megatree, matrix, arch or line in plain words. Two surprises it spells out: plain Vertical `Wipe` moves
   *downward* (set ReverseDirection to rise), and `Chase` and `Spin` on a megatree group light only a one-string sliver
   at a time unless DepthOfEffect is 1, which steps whole strings around the trunk.
+- **Left and right can be the other way round from what the names suggest**, as in Vixen on Windows, and Studio keeps
+  it so shows look the same everywhere. `Curtain`'s Edge is the side that goes dark first: Edge Left half open lights the
+  viewer's *right* half (with TargetPositioning Locations). A `Wipe` in WipeMovement Movement runs Horizontal *right to
+  left* as MovementCurve rises, while Count and PulseLength go left to right. Check with `effect_gallery` when it matters.
 - **Match effects to props.** One-channel props get level effects (Pulse, Set Level, Twinkle across several of them);
   movement belongs on pixel props, or across props with `motif_place` target sets. Fixed-colour props show only their
   own colours. `sequence_summary` catches what slipped through.

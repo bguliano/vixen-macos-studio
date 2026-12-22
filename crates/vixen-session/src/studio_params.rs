@@ -433,7 +433,8 @@ pub fn note(effect: &str, param: &str) -> Option<&'static str> {
     })
 }
 
-/// Bars and Wipe motion, matching upstream Vixen (Bars.CalculateSpeed, Wipe.RenderMovement).
+/// Bars, Wipe and Curtain motion, matching upstream Vixen (Bars.CalculateSpeed, Wipe.RenderMovement and
+/// GetRenderedLRUD, Curtain.DrawCurtainLocation).
 fn motion_note(effect: &str, param: &str) -> Option<&'static str> {
     Some(match (effect, param) {
         ("Bars", "MovementType") => "Iterations: Speed (labelled Iterations) sets how many times the bars cycle over the effect; Speed 0 is static. Speed: SpeedCurve sets the speed over time. Zig Zag bars always use Speed.",
@@ -447,11 +448,13 @@ fn motion_note(effect: &str, param: &str) -> Option<&'static str> {
         ("Spiral", "MarkCollectionId") => "Used when StepToMarks is true and StepEveryMs is 0: the id of the mark collection whose marks step the spiral (sequence_overview lists the collections). Marks before the effect starts don't count.",
         ("Spiral", "StepEveryMs") => "Used when StepToMarks is true: above 0, the spiral turns one step every this many milliseconds from the effect's start instead of on MarkCollectionId's marks, for sequences without a beat track (e.g. 500 for 120 BPM). 0 (the default) steps on the marks.",
         ("Spiral", "StepsPerCycle") => "Used when StepToMarks is true: how many marks turn the spiral one whole color pattern (one stripe per colour). The default 3 with the default three Colors turns it one stripe per mark; the steps keep adding up, so the spiral goes all the way round.",
-        ("Wipe", "WipeMovement") => "Count and PulseLength sweep across the targets on their own. Movement places the pulse band by MovementCurve instead; it ignores ReverseDirection, WipeOn, WipeOff, PassCount and ColorHandling.",
-        ("Wipe", "MovementCurve") => "Used when WipeMovement is Movement: the leading edge of the pulse band over time. 0 = just before the first row in Direction's order (nothing lit), 100 = the band has fully passed the last row (nothing lit); the range covers the targets plus one band width. To run the other way, make the curve fall. Only the band is lit; passed rows go dark.",
+        ("Wipe", "WipeMovement") => "Count and PulseLength sweep across the targets on their own. Movement places the pulse band by MovementCurve instead, counted from the opposite side for Horizontal and Vertical (see MovementCurve); it ignores ReverseDirection, WipeOn, WipeOff, PassCount and ColorHandling.",
+        ("Wipe", "MovementCurve") => "Used when WipeMovement is Movement: the leading edge of the pulse band over time. A rising curve runs Horizontal right to left and Vertical bottom to top (the other way round from Count), DiagonalUp from the bottom right to the top left, DiagonalDown from the top right to the bottom left, and Burst, Circle and Diamond from the centre outward. 0 = just before the first row in that order (nothing lit), 100 = the band has fully passed the last row (nothing lit); the range covers the targets plus one band width. To run the other way, make the curve fall: Horizontal left to right is [[0,100],[100,0]]. Only the band is lit; passed rows go dark.",
         ("Wipe", "ReverseDirection") => "Count and PulseLength only. In Movement mode the direction comes from MovementCurve: a falling curve moves backwards.",
         ("Wipe", "WipeOn") => "Count only: on the last pass, rows stay lit once the wipe reaches them. Movement mode has no equivalent; only the pulse band is lit.",
         ("Wipe", "ReverseColorDirection") => "Movement only: flips the gradient across the band whenever MovementCurve falls, so the band's leading colour follows its travel.",
+        ("Curtain", "Edge") => "The side that goes dark first as the curtain opens; the light stays on the opposite side. Half open, Left lights the right half, Right the left half, Top the bottom half, Bottom the top half, Center both outer sides and Middle the top and bottom. Sides are the viewer's with TargetPositioning Locations; with Strings, left is the first string and right the last, wherever they hang.",
+        ("Curtain", "PositionCurve") => "Used when MovementType is Position: how much of the picture the curtain covers over time, 100 = all of it, 0 = none, measured from the side opposite Edge. Direction still applies although the native editor hides it: with CurtainClose or CurtainCloseOpen saved, the curve is reversed (100 = none), so keep CurtainOpen.",
         _ => return None,
     })
 }
