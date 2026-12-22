@@ -79,10 +79,14 @@ pub struct StudioDisplay {
     pub(crate) agent_started: Mutex<std::collections::HashSet<Uuid>>,
     /// The commissioning test running now (`studio_commission`).
     pub(crate) commission: Mutex<Option<crate::studio_commission::Running>>,
-    /// Held for a whole agent edit, and by the window's own edits on the main thread: nothing may hold it through a render or an encode (#76).
+    /// Held for a whole agent edit, and by the window's own edits on the main thread: nothing may hold it through a render, an encode (#76)
+    /// or a music analysis (B158).
     pub(crate) sequence_gate: Mutex<()>,
     /// One preview, analysis or export at a time (`studio_sequence::long_output`). Never taken while holding `sequence_gate`.
     pub(crate) output_gate: Mutex<()>,
+    /// One music analysis at a time (`studio_sequence::analyse`), apart from the outputs so it never waits for a long export. Never taken
+    /// while holding `sequence_gate`.
+    pub(crate) analysis_gate: Mutex<()>,
     /// How many of those are using each sequence, by playback id. Closing or reloading one of these is refused.
     outputs: Mutex<std::collections::HashMap<Uuid, usize>>,
     pub(crate) owned_sequences:

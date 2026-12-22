@@ -401,6 +401,46 @@ fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
         }
     }
 }
+/// The sequence gate, when this call holds it.
+type Gate<'a> = Option<MutexGuard<'a, ()>>;
+/// Runs `work`, a music analysis of a few seconds, without the sequence gate: the window's own edits wait for that on the main thread
+/// (B158). The gate is held again on return, also after an error, so the caller can go on to its edit. Meanwhile `shared` can't be closed
+/// or reloaded, but it can be edited: read what the edit builds on afterwards. A window's read holds no gate and just runs.
+fn analyse<'a, T>(core: &'a AppCore, shared: Option<&Arc<Mutex<SequenceSession>>>, gate: &mut Gate<'a>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if gate.is_none() {
+        return work();
+    }
+    let in_use = shared.map(|s| core.studio_display.begin_output(s.lock().playback_id()));
+    *gate = None;
+    let result = {
+        let _turn = core.studio_display.analysis_gate.lock();
+        work()
+    };
+    *gate = Some(core.studio_display.sequence_gate.lock());
+    drop(in_use);
+    if core.studio_display.is_stopped() {
+        return Err("Profile is closing".into());
+    }
+    result
+}
+/// `analyse` for a command that then edits `shared`, which the app may have closed or started playing meanwhile.
+fn analyse_to_edit<'a, T>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, agent: bool, gate: &mut Gate<'a>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let result = analyse(core, Some(shared), gate, work)?;
+    if !core.open_sequence_sessions().iter().any(|s| Arc::ptr_eq(s, shared)) {
+        return Err("The sequence closed during the analysis; sequence_open it again".into());
+    }
+    if agent {
+        refuse_while_live(core, shared.lock().playback_id())?;
+    }
+    Ok(result)
+}
+/// An agent's edit may not change what a sequence is playing on real lights.
+fn refuse_while_live(core: &AppCore, session_id: Uuid) -> Result<(), String> {
+    if core.playback.hardware_allowed() && core.playback.session_transport(session_id) != crate::playback::Transport::Stopped {
+        return Err("Stop this sequence locally before agent edits that may alter live output".into());
+    }
+    Ok(())
+}
 fn long_output(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, name: &str, a: &Value) -> Result<Value, String> {
     match name {
         "preview_frame" => {
@@ -451,8 +491,7 @@ fn export_fseq(core: &AppCore, shared: &Mutex<SequenceSession>, a: &Value) -> Re
     Ok(json!({"path":path}))
 }
 
-/// `gate` is the sequence gate, when this call holds it.
-fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Option<MutexGuard<'_, ()>>) -> Result<Value, String> {
+fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut gate: Gate<'a>) -> Result<Value, String> {
     let tool = tools()
         .into_iter()
         .find(|t| t["name"] == name)
@@ -463,15 +502,19 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
     if obj.keys().any(|k| !props.contains_key(k)) {
         return Err("Unknown command argument".into());
     }
-    if name == "music_analyze" {
-        let grid = match a.get("sequenceId") {
-            Some(_) => beat_grid::for_media(&find(core, uuid(a, "sequenceId")?)?.lock(), &filename(a, "media")?),
+    if name == "music_analyze" || name == "music_rhythm" {
+        let shared = match a.get("sequenceId") {
+            Some(_) => Some(find(core, uuid(a, "sequenceId")?)?),
             None => None,
         };
-        return Ok(analyze(core, a, grid.as_ref())?.0);
-    }
-    if name == "music_rhythm" {
-        return rhythm::music_rhythm(core, a);
+        return analyse(core, shared.as_ref(), &mut gate, || {
+            if name == "music_rhythm" {
+                return rhythm::music_rhythm(core, a, shared.as_ref());
+            }
+            let media = filename(a, "media")?;
+            let grid = shared.as_ref().and_then(|s| beat_grid::for_media(&s.lock(), &media));
+            Ok(analyze(core, a, grid.as_ref())?.0)
+        });
     }
     if name == "library_export_fseq" {
         return library::export_fseq(core, a, gate);
@@ -558,12 +601,8 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
             name,
             "sequence_pause" | "sequence_stop" | "sequence_play" | "sequence_seek"
         )
-        && core.playback.hardware_allowed()
-        && core.playback.session_transport(session_id) != crate::playback::Transport::Stopped
     {
-        return Err(
-            "Stop this sequence locally before agent edits that may alter live output".into(),
-        );
+        refuse_while_live(core, session_id)?;
     }
     if name == "sequence_close" {
         return close(core, shared, a);
@@ -578,17 +617,17 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
         return result;
     }
     if name == "sequence_onset_marks" {
-        return mark_effects::onset_marks(core, &shared, a, agent);
+        return mark_effects::onset_marks(core, &shared, a, agent, &mut gate);
     }
     if name == "sequence_section_marks" {
-        return rhythm::section_marks(core, &shared, a, agent);
+        return rhythm::section_marks(core, &shared, a, agent, &mut gate);
     }
     if name == "sequence_beat_grid" {
-        return beat_grid::execute(core, &shared, a, agent);
+        return beat_grid::execute(core, &shared, a, agent, &mut gate);
     }
     if name == "marks_import_from_sequence" || name == "effects_port_from_sequence" {
         // The music grid is read before the sequence is locked: the analysis takes a few seconds (B79).
-        let grid = marks_from_sequence::music_grid(core, &shared, a)?;
+        let grid = marks_from_sequence::music_grid(core, &shared, a, agent, &mut gate)?;
         let mut s = shared.lock();
         return if name == "marks_import_from_sequence" {
             marks_from_sequence::execute(&mut s, a, agent, grid)
@@ -598,7 +637,7 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
     }
     if name == "sequence_music_marks" {
         let grid = beat_grid::for_media(&shared.lock(), &filename(a, "media")?);
-        let (analysis, marks) = analyze(core, a, grid.as_ref())?;
+        let (analysis, marks) = analyse_to_edit(core, &shared, agent, &mut gate, || analyze(core, a, grid.as_ref()))?;
         let mut s = shared.lock();
         let mut old = s.marks().to_vec();
         let mut combined = old.clone();
@@ -2253,6 +2292,106 @@ mod tests {
             assert_eq!(closed["closed"], true, "{name}");
         }
         core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// B158: the analysis is held up by the test, so every command is caught in the middle of it.
+    #[test]
+    fn a_music_analysis_leaves_the_window_free_to_edit() {
+        let root = std::env::temp_dir().join(format!("studio-analysis-gate-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        std::fs::create_dir_all(core.paths.media_dir()).unwrap();
+        let beats: Vec<f64> = (1..32).map(|i| i as f64 * 500.0).collect();
+        click_track(&core.paths.media_dir().join("clicks.wav"), 16.0, &beats, &[]);
+        let source = root.join("Source.tim");
+        {
+            let mut other = SequenceSession::new_untitled(&core.session_environment());
+            other.set_length(TimeSpan::from_ms(16000.0));
+            let mut hits = MarkCollection { name: "Hits".into(), ..Default::default() };
+            hits.marks = vec![Mark::new(TimeSpan::from_ms(1010.0))];
+            other.set_marks(vec![hits]);
+            other.save(Some(&source)).unwrap();
+        }
+        let start = |name: &'static str, extra: Value| {
+            let id = execute(&core, "sequence_create", &json!({"lengthMs":16000,"media":"clicks.wav"}), true).unwrap()["sequenceId"].clone();
+            let shared = find(&core, id.as_str().unwrap().parse().unwrap()).unwrap();
+            let session = shared.lock().playback_id();
+            let mut args = extra;
+            args["sequenceId"] = id.clone();
+            let caller = core.clone();
+            let call = std::thread::spawn(move || execute(&caller, name, &args, true));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !core.studio_display.has_output(session) {
+                if call.is_finished() {
+                    panic!("{name} never analysed: {:?}", call.join().unwrap());
+                }
+                assert!(Instant::now() < deadline, "{name} never let go of the gate");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            (id, shared, call)
+        };
+
+        for (name, extra) in [
+            ("music_analyze", json!({"media":"clicks.wav"})),
+            ("music_rhythm", json!({})),
+            ("sequence_music_marks", json!({"media":"clicks.wav"})),
+            ("sequence_onset_marks", json!({})),
+            ("sequence_section_marks", json!({})),
+            ("sequence_beat_grid", json!({"action":"write"})),
+            ("marks_import_from_sequence", json!({"path":source,"grid":"16th"})),
+            ("effects_port_from_sequence", json!({"path":source,"grid":"16th"})),
+        ] {
+            let turn = core.studio_display.analysis_gate.lock();
+            let (id, shared, call) = start(name, extra);
+            let (caller, edit) = (core.clone(), json!({"sequenceId":id,"lengthMs":15000}));
+            within_ten_seconds(move || execute(&caller, "sequence_length", &edit, false)).unwrap();
+            let caller = core.clone();
+            within_ten_seconds(move || crate::studio_live::set_allowed_locally(&caller, false));
+            let (caller, close) = (core.clone(), json!({"sequenceId":id,"confirm":true}));
+            let error = within_ten_seconds(move || execute(&caller, "sequence_close", &close, true)).unwrap_err();
+            assert!(error.contains("still running"), "{name}: {error}");
+            assert!(!call.is_finished(), "{name}");
+            drop(turn);
+            let result = call.join().unwrap();
+            // The source has no effects to port; that is only found out after the analysis.
+            if name != "effects_port_from_sequence" {
+                result.unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+            assert_eq!(shared.lock().length().total_ms(), 15000.0, "{name} keeps the edit made meanwhile");
+            drop(shared);
+            let closed = execute(&core, "sequence_close", &json!({"sequenceId":id,"confirm":true}), true).unwrap();
+            assert_eq!(closed["closed"], true, "{name}");
+        }
+
+        // A grid written during the analysis is the one a correction starts from.
+        let turn = core.studio_display.analysis_gate.lock();
+        let (id, shared, call) = start("sequence_beat_grid", json!({"action":"shift","shiftMs":20}));
+        let given: Vec<f64> = (0..12).map(|i| 1000.0 + i as f64 * 1000.0).collect();
+        execute(&core, "sequence_beat_grid", &json!({"sequenceId":id,"action":"write","beatsMs":given}), true).unwrap();
+        drop(turn);
+        let shifted = call.join().unwrap().unwrap();
+        assert_eq!((&shifted["base"], &shifted["beats"], &shifted["firstDownbeatMs"]), (&json!("marks"), &json!(12), &json!(1020.0)), "{shifted}");
+
+        // Closed in the app, or the profile closed, during the analysis: nothing is edited.
+        let turn = core.studio_display.analysis_gate.lock();
+        let marks = shared.lock().marks().len();
+        let (_, closing, call) = start("sequence_music_marks", json!({"media":"clicks.wav"}));
+        let session = closing.lock().playback_id();
+        core.studio_display.owned_sequences.lock().remove(&session);
+        core.unregister_sequence_session(&closing);
+        drop(turn);
+        assert!(call.join().unwrap().unwrap_err().contains("closed during the analysis"));
+        assert!(closing.lock().marks().iter().all(|c| !c.name.starts_with("Music")));
+
+        let turn = core.studio_display.analysis_gate.lock();
+        let (_, stopped, call) = start("sequence_music_marks", json!({"media":"clicks.wav"}));
+        let caller = core.clone();
+        within_ten_seconds(move || caller.studio_display.stop());
+        drop(turn);
+        assert_eq!(call.join().unwrap().unwrap_err(), "Profile is closing");
+        assert!(stopped.lock().marks().iter().all(|c| !c.name.starts_with("Music")));
+        assert_eq!(shared.lock().marks().len(), marks);
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

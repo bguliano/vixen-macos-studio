@@ -5,7 +5,7 @@
 //! Sequence… (`vixen-ffi` `studio_marks_from_sequence.rs`) and the agent tool `marks_import_from_sequence` both build their candidates
 //! here and add them through the panel's import commit, one step on the sequence's Undo.
 use super::marks_panel::apply;
-use super::{beat_grid, filename, mark_effects::sequence_audio, rhythm::{beat_grid_points, grid_points}, string};
+use super::{analyse_to_edit, beat_grid, filename, mark_effects::sequence_audio, rhythm::{beat_grid_points, grid_points}, string, Gate};
 use crate::{app::AppCore, marks as logic, sequence::SequenceSession};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -350,8 +350,8 @@ pub fn snap_points(marks: &[MarkCollection], wanted: &str) -> Result<Vec<f64>, S
 }
 
 /// The song's music grid when the call asks for one (grid: 16th, 8th, beat or bar of music_rhythm's bars, from media or the
-/// sequence's audio). Read before the sequence is locked: the analysis takes a few seconds.
-pub(super) fn music_grid(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value) -> Result<Option<Vec<f64>>, String> {
+/// sequence's audio). Read before the sequence is locked, without the sequence gate: the analysis takes a few seconds.
+pub(super) fn music_grid<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool, gate: &mut Gate<'a>) -> Result<Option<Vec<f64>>, String> {
     let Some(grid) = a.get("grid") else { return Ok(None) };
     if a.get("snapTo").is_some() {
         return Err("Give snapTo or grid, not both".into());
@@ -371,7 +371,7 @@ pub(super) fn music_grid(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a
     if let Some(grid) = beat_grid::for_media(&shared.lock(), &media) {
         return Ok(Some(beat_grid_points(&grid, per_bar)));
     }
-    Ok(Some(grid_points(core, &media, per_bar)?))
+    Ok(Some(analyse_to_edit(core, shared, agent, gate, || grid_points(core, &media, per_bar))?))
 }
 
 /// The absolute `.tim` the call names.

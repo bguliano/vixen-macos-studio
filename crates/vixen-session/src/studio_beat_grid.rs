@@ -3,7 +3,7 @@
 //! writes it from the tracker and corrects it (shift, off-beat phase, half or double tempo, bar phase from a bar on), one
 //! undo step per call. When a sequence has one, music_rhythm, music_analyze, sequence_music_marks, sequence_onset_marks
 //! and the porting grid (grid_points) take its beats and bars as given instead of re-tracking.
-use super::{filename, mark_effects::sequence_audio, onsets, record, rhythm, string};
+use super::{analyse_to_edit, filename, mark_effects::sequence_audio, onsets, record, rhythm, string, Gate};
 use crate::{app::AppCore, sequence::SequenceSession, undo::UndoAction};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -282,7 +282,7 @@ pub(super) fn schema() -> Value {
 }
 
 /// sequence_beat_grid.
-pub(super) fn execute(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool) -> Result<Value, String> {
+pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool, gate: &mut Gate<'a>) -> Result<Value, String> {
     let action = string(a, "action")?;
     let range = match a.get("rangeMs").and_then(Value::as_array) {
         Some(r) => (r[0].as_f64().unwrap_or(0.0), r[1].as_f64().unwrap_or(f64::MAX)),
@@ -308,10 +308,10 @@ pub(super) fn execute(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &
         record(&mut s, "Beat grid: clear", UndoAction::MarksChanged { label: "Beat grid: clear".into(), marks: old }, agent);
         return Ok(json!({"collectionId":id.to_string(),"name":BEAT_GRID,"action":action,"beats":0}));
     }
-    let stored = if action == "write" { None } else { stored(&shared.lock()) };
+    let current = || if action == "write" { None } else { stored(&shared.lock()) };
     let given = a.get("beatsMs").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_f64).collect::<Vec<f64>>());
     let mut media = None;
-    let (base, source) = match (stored, given) {
+    let (base, source) = match (current(), given) {
         (Some(grid), _) => (grid, "marks"),
         (None, Some(beats)) => {
             let downbeats: Vec<f64> = a.get("downbeatsMs").and_then(Value::as_array).map_or(Vec::new(), |l| l.iter().filter_map(Value::as_f64).collect());
@@ -325,9 +325,16 @@ pub(super) fn execute(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &
                 Some(_) => filename(a, "media")?.to_string(),
                 None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio; pass media, or beatsMs")?,
             };
-            let (starts, beats) = rhythm::tracked_grid(core, &name, onsets::Mode::from_args(a)?, rhythm::BeatMode::from_args(a)?)?;
-            media = Some(name);
-            (Grid::new(&beats, &starts), "tracked")
+            let (mode, beat) = (onsets::Mode::from_args(a)?, rhythm::BeatMode::from_args(a)?);
+            let (starts, beats) = analyse_to_edit(core, shared, agent, gate, || rhythm::tracked_grid(core, &name, mode, beat))?;
+            match current() {
+                // Someone wrote a grid during the analysis: correct that one rather than replace it.
+                Some(grid) => (grid, "marks"),
+                None => {
+                    media = Some(name);
+                    (Grid::new(&beats, &starts), "tracked")
+                }
+            }
         }
     };
     let (grid, changed) = match action {

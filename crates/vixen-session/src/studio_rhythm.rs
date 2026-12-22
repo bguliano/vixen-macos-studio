@@ -1,6 +1,6 @@
 //! music_rhythm and sequence_section_marks: a song's bars, 16th-slot onset table, energy, estimated sections and
 //! repeated bars, and named section marks an agent can write and read back.
-use super::{analysis_audio, beat_grid, filename, find, mark_effects::sequence_audio, onsets, record, string, track, uuid};
+use super::{analyse_to_edit, analysis_audio, beat_grid, filename, mark_effects::sequence_audio, onsets, record, string, track, Gate};
 use crate::{app::AppCore, sequence::SequenceSession, undo::UndoAction};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1363,15 +1363,13 @@ fn round(v: f64, places: i32) -> f64 {
     (v * 10f64.powi(places)).round() / 10f64.powi(places)
 }
 
-/// The media to analyse and the sequence it came from, if any.
-fn source(core: &AppCore, a: &Value) -> Result<(String, Option<Arc<Mutex<SequenceSession>>>), String> {
-    let shared = if a.get("sequenceId").is_some() { Some(find(core, uuid(a, "sequenceId")?)?) } else { None };
-    let media = match (a.get("media"), &shared) {
-        (Some(_), _) => filename(a, "media")?,
-        (None, Some(s)) => sequence_audio(&s.lock()).ok_or("The sequence has no audio; pass media, a profile Media filename")?,
-        (None, None) => return Err("Pass media (a profile Media filename) or sequenceId".into()),
-    };
-    Ok((media, shared))
+/// The media to analyse.
+fn source(a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<String, String> {
+    match (a.get("media"), shared) {
+        (Some(_), _) => filename(a, "media"),
+        (None, Some(s)) => Ok(sequence_audio(&s.lock()).ok_or("The sequence has no audio; pass media, a profile Media filename")?),
+        (None, None) => Err("Pass media (a profile Media filename) or sequenceId".into()),
+    }
 }
 
 struct Run {
@@ -1446,11 +1444,12 @@ fn estimated_sections(analysis: &Analysis, duration: f64) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
-    let (media, shared) = source(core, a)?;
+/// music_rhythm, on `shared` when the call names a sequence.
+pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<Value, String> {
+    let media = source(a, shared)?;
     let mode = onsets::Mode::from_args(a)?;
     let beat = BeatMode::from_args(a)?;
-    let grid = shared.as_ref().filter(|_| a["trackedBeats"] != true).and_then(|s| beat_grid::for_media(&s.lock(), &media));
+    let grid = shared.filter(|_| a["trackedBeats"] != true).and_then(|s| beat_grid::for_media(&s.lock(), &media));
     let Run { audio, duration, detected, analysis, aligned, .. } = run_on(core, &media, mode, beat, grid.as_ref())?;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
     let (from, to) = match a.get("rangeMs").and_then(Value::as_array) {
@@ -1462,7 +1461,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value) -> Result<Value, String> {
     }
     let bars = &analysis.bars;
     let collection_name = if a.get("sectionsCollection").is_some() { string(a, "sectionsCollection")? } else { SECTIONS };
-    let marked = shared.as_ref().and_then(|s| {
+    let marked = shared.and_then(|s| {
         let s = s.lock();
         let length = s.length().total_ms();
         s.marks().iter().find(|c| c.name == collection_name && !c.marks.is_empty()).map(|c| sections_from_marks(c, bars, length))
@@ -1660,7 +1659,7 @@ fn bar_grid(bars: &[Bar], per_bar: usize) -> Vec<f64> {
     points
 }
 
-pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool) -> Result<Value, String> {
+pub(super) fn section_marks<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool, gate: &mut Gate<'a>) -> Result<Value, String> {
     let name = if a.get("collection").is_some() { string(a, "collection")? } else { SECTIONS };
     let given = a.get("sections").and_then(Value::as_array);
     let needs_audio = given.is_none_or(|list| list.iter().any(|s| s.get("bar").is_some()));
@@ -1671,7 +1670,7 @@ pub(super) fn section_marks(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>
         };
         let grid = beat_grid::for_media(&shared.lock(), &media);
         // Bars as music_rhythm numbers them by default.
-        Some(run_on(core, &media, onsets::Mode::Classic, BeatMode::default(), grid.as_ref())?)
+        Some(analyse_to_edit(core, shared, agent, gate, || run_on(core, &media, onsets::Mode::Classic, BeatMode::default(), grid.as_ref()))?)
     } else {
         None
     };

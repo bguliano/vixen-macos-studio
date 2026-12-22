@@ -1,7 +1,7 @@
 //! Onset marks and effects_on_marks: detected hits become editable mark collections, and one template effect is placed
 //! on every mark of a collection in one undo step.
 use super::{
-    analysis_audio, filename, onsets, parameter_value, plan_add, record, string, uuid, NewEffect, BATCH_LIMIT,
+    analyse_to_edit, analysis_audio, filename, onsets, parameter_value, plan_add, record, string, uuid, Gate, NewEffect, BATCH_LIMIT,
 };
 use crate::{
     app::AppCore,
@@ -30,17 +30,17 @@ pub(super) fn level_param(d: &EffectDescriptor) -> Option<&'static ParamDesc> {
 const COLOR_PARAMS: &[&str] = &["ColorGradient", "Color", "Colors"];
 
 /// sequence_onset_marks: one mark collection per band, each mark's text its strength.
-pub(super) fn onset_marks(
-    core: &AppCore,
+pub(super) fn onset_marks<'a>(
+    core: &'a AppCore,
     shared: &Arc<Mutex<SequenceSession>>,
     a: &Value,
     agent: bool,
+    gate: &mut Gate<'a>,
 ) -> Result<Value, String> {
     let media = match a.get("media") {
         Some(_) => filename(a, "media")?,
         None => sequence_audio(&shared.lock()).ok_or("The sequence has no audio; pass media, a profile Media filename")?,
     };
-    let audio = analysis_audio(core, &media)?;
     let bands: Vec<usize> = match a.get("bands") {
         Some(list) => {
             let mut bands: Vec<usize> = list
@@ -57,21 +57,24 @@ pub(super) fn onset_marks(
     };
     let min_strength = a.get("minStrength").and_then(Value::as_f64).unwrap_or(0.0);
     let prefix = if a.get("prefix").is_some() { string(a, "prefix")? } else { "Onsets" };
-    let (detected, aligned) = match onsets::Mode::from_args(a)? {
-        onsets::Mode::Classic => (onsets::detect(audio.mono(), audio.sample_rate()), None),
-        mode => match super::beat_grid::for_media(&shared.lock(), &media) {
+    let mode = onsets::Mode::from_args(a)?;
+    let grid = super::beat_grid::for_media(&shared.lock(), &media);
+    let (detected, aligned) = analyse_to_edit(core, shared, agent, gate, || {
+        let audio = analysis_audio(core, &media)?;
+        Ok(match (mode, grid) {
+            (onsets::Mode::Classic, _) => (onsets::detect(audio.mono(), audio.sample_rate()), None),
             // Snapped to the sequence's Beat Grid (B127) when it has one.
-            Some(grid) => {
+            (mode, Some(grid)) => {
                 let (detected, _, aligned) = super::rhythm::analyze_fixed(audio.mono(), audio.sample_rate(), &grid.bar_starts(), &grid.beats, mode);
                 (detected, aligned)
             }
-            None => {
+            (mode, None) => {
                 let (_, bar_starts, beats) = super::track(&audio)?;
                 let (detected, _, aligned) = super::rhythm::analyze_with(audio.mono(), audio.sample_rate(), &bar_starts, &beats, mode);
                 (detected, aligned)
             }
-        },
-    };
+        })
+    })?;
     let mut s = shared.lock();
     let length = s.length().total_ms();
     let mut old = s.marks().to_vec();
