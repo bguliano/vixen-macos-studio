@@ -26,6 +26,8 @@ mod subdivision;
 mod rhythm;
 #[path = "studio_melody.rs"]
 mod melody;
+#[path = "studio_melody_curve.rs"]
+mod melody_curve;
 #[path = "studio_beat_grid.rs"]
 mod beat_grid;
 #[path = "studio_step_effects.rs"]
@@ -400,7 +402,7 @@ pub(crate) fn is_long_output(name: &str) -> bool {
 pub(crate) fn analyses_music(name: &str) -> bool {
     matches!(
         name,
-        "music_analyze" | "music_rhythm" | "music_melody" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence"
+        "music_analyze" | "music_rhythm" | "music_melody" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence" | "effect_curve_from_melody"
     )
 }
 fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
@@ -637,6 +639,9 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
     }
     if name == "sequence_section_marks" {
         return rhythm::section_marks(core, &shared, a, agent, &mut gate);
+    }
+    if name == "effect_curve_from_melody" {
+        return melody_curve::execute(core, &shared, a, agent, &mut gate);
     }
     if name == "sequence_beat_grid" {
         return beat_grid::execute(core, &shared, a, agent, &mut gate);
@@ -2053,6 +2058,7 @@ pub fn tools() -> Vec<Value> {
         ("sequence_onset_marks","Detect per-band spectral-flux onsets (as music_analyze) in the sequence's audio, or media, and add them as mark collections in one undo step: one per band, named \"<prefix> - low\", \"- mid\" and \"- high\" (prefix default \"Onsets\"). Each mark's text is the hit's strength, 0..1 with two decimals, so the rhythm shows on the timeline and can be hand-edited (move, delete or add marks; retype a strength) before effects_on_marks places effects on it. bands picks which bands to add (default all three); minStrength drops weaker hits (default 0). Onset times are estimates, typically within 10 ms. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps marks within 5 ms of music_rhythm's 16th grid onto it (the sequence's \"Beat Grid\" from sequence_beat_grid when it has one), and returns gridAlignment. Returns each collection's id, name, band and mark count.",json!({"sequenceId":string,"media":string,"bands":{"type":"array","items":{"type":"string","enum":["low","mid","high"]},"minItems":1,"maxItems":3},"minStrength":{"type":"number","minimum":0,"maximum":1},"prefix":string,"onsetMode":rhythm::onset_mode_schema()}),vec!["sequenceId"],false),
         ("effects_on_marks",mark_effects::DESCRIPTION,mark_effects::schema(),vec!["sequenceId","markCollection","template"],false),
         ("effect_step",step_effects::DESCRIPTION,step_effects::schema(),vec!["sequenceId","mode","segments"],false),
+        ("effect_curve_from_melody",melody_curve::DESCRIPTION,melody_curve::schema(),vec!["sequenceId","effectIds"],false),
         ("motif_place",motifs::PLACE_DESCRIPTION,motifs::place_schema(),vec!["sequenceId","markCollection","targetSets"],false),
         ("motif_list",motifs::LIST_DESCRIPTION,json!({}),vec![],true),
         ("motif_save",motifs::SAVE_DESCRIPTION,motifs::save_schema(),vec!["name","recipe"],false),

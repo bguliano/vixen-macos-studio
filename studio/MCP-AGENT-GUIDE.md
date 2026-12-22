@@ -73,6 +73,7 @@ and none of them restricts what you can still do by hand.
 | Find effects by section, type, prop, build | `effects_find` |
 | Change many effects at once | `effects_edit` |
 | Brightness that follows the song's loudness | `effects_edit` `levelFromEnergy` |
+| A Curtain, Wipe or other curve that follows the tune's height | `effect_curve_from_melody` |
 | What is on at a moment | `effects_find` with `range:[t, t+1]`, `match:"overlaps"` |
 | Rebuild one section without losing hand edits | `section_rebuild`, `build_edits`, `build_tag` |
 | The whole sequence in one read, with problems | `sequence_summary` |

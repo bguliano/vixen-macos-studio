@@ -256,10 +256,56 @@ fn width((mid, side): (f64, f64)) -> Option<f64> {
     (mid + side > 1e-9).then(|| round(side / (mid + side), 3))
 }
 
+/// A song as this module reads it: its audio, bars, sections and steps per bar, on the sequence's Beat Grid when it has one.
+struct Song {
+    run: rhythm::Run,
+    sections: Vec<Value>,
+    slots: Vec<usize>,
+    on_grid: bool,
+}
+
+fn song(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>, media: &str) -> Result<Song, String> {
+    let asked = subdivision::from_args(a)?;
+    let grid = shared.filter(|_| a["trackedBeats"] != true).and_then(|s| beat_grid::for_media(&s.lock(), media));
+    let run = rhythm::run_on(core, media, onsets::Mode::default(), BeatMode::default(), grid.as_ref())?;
+    let sections = rhythm::named_sections(shared, &run.analysis, run.duration);
+    let starts: Vec<f64> = sections.iter().map(|s| s["startMs"].as_f64().unwrap_or(0.0)).collect();
+    let slots = subdivision::pick(&run.analysis.bars, &starts, &run.detected, asked).bars;
+    Ok(Song { run, sections, slots, on_grid: grid.is_some() })
+}
+
+/// The song's lead range: the 5th and 95th percentile of its notes.
+fn lead_range(lead: &[Vec<Note>]) -> Option<(i32, i32)> {
+    let mut pitches: Vec<i32> = lead.iter().flatten().map(|n| n.midi).collect();
+    pitches.sort_unstable();
+    (!pitches.is_empty()).then(|| (pitches[(pitches.len() - 1) * 5 / 100], pitches[(pitches.len() - 1) * 95 / 100]))
+}
+
+fn height(midi: i32, (low, high): (i32, i32)) -> f64 {
+    round((f64::from(midi - low) / f64::from((high - low).max(1))).clamp(0.0, 1.0), 2)
+}
+
+/// When each lead note of a sequence's song starts (ms) and its height, as music_melody lists them, without the ones only
+/// held from the bar before.
+pub(super) fn heights(core: &AppCore, a: &Value, shared: &Arc<Mutex<SequenceSession>>) -> Result<Vec<(f64, f64)>, String> {
+    let Song { run, slots, .. } = song(core, a, Some(shared), &rhythm::source(a, Some(shared))?)?;
+    let bars = &run.analysis.bars;
+    let lead = notes(run.audio.mono(), f64::from(run.audio.sample_rate()), bars, &slots);
+    let Some(range) = lead_range(&lead) else { return Ok(Vec::new()) };
+    Ok(bars
+        .iter()
+        .zip(&slots)
+        .zip(&lead)
+        .flat_map(|((b, count), notes)| {
+            let step = b.length / *count as f64;
+            notes.iter().filter(|n| !n.held).map(move |n| (round(b.start + n.step as f64 * step, 0), height(n.midi, range)))
+        })
+        .collect())
+}
+
 /// music_melody, on `shared` when the call names a sequence.
 pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<Value, String> {
     let media = rhythm::source(a, shared)?;
-    let asked = subdivision::from_args(a)?;
     let (from, to) = match a.get("rangeMs").and_then(Value::as_array) {
         Some(r) => (r[0].as_f64().unwrap_or(0.0), r[1].as_f64().unwrap_or(f64::MAX)),
         None => (0.0, f64::MAX),
@@ -267,23 +313,16 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
     if from >= to {
         return Err("rangeMs must be [startMs, endMs] with startMs < endMs".into());
     }
-    let grid = shared.filter(|_| a["trackedBeats"] != true).and_then(|s| beat_grid::for_media(&s.lock(), &media));
-    let rhythm::Run { audio, duration, detected, analysis, .. } =
-        rhythm::run_on(core, &media, onsets::Mode::default(), BeatMode::default(), grid.as_ref())?;
+    let Song { run, sections, slots, on_grid } = song(core, a, shared, &media)?;
+    let rhythm::Run { audio, duration, analysis, .. } = run;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
     let bars = &analysis.bars;
-    let sections = rhythm::named_sections(shared, &analysis, duration);
-    let starts: Vec<f64> = sections.iter().map(|s| s["startMs"].as_f64().unwrap_or(0.0)).collect();
-    let slots = subdivision::pick(bars, &starts, &detected, asked).bars;
     let (mono, sr) = (audio.mono(), f64::from(audio.sample_rate()));
     let channels = audio.channels() as usize;
 
     // The whole song's notes, so heights don't depend on rangeMs.
     let lead = include("notes").then(|| notes(mono, sr, bars, &slots));
-    let mut pitches: Vec<i32> = lead.iter().flatten().flatten().map(|n| n.midi).collect();
-    pitches.sort_unstable();
-    let range = (!pitches.is_empty()).then(|| (pitches[(pitches.len() - 1) * 5 / 100], pitches[(pitches.len() - 1) * 95 / 100]));
-    let height = |midi: i32| range.map(|(lo, hi)| round((f64::from(midi - lo) / f64::from((hi - lo).max(1))).clamp(0.0, 1.0), 2));
+    let range = lead.as_deref().and_then(lead_range);
     let mut chords = include("chord").then(|| Spectrum::new(mono, sr, 0.186)).flatten();
     const BLOCK_MS: f64 = 10.0;
     let per = ((sr * BLOCK_MS / 1000.0).round() as usize).max(1);
@@ -308,7 +347,7 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
             row["lead"] = json!(text(&lead[i], slots[i], subdivision::group(slots[i], b.beats.len())));
             row["notes"] = lead[i]
                 .iter()
-                .map(|n| json!({"step":n.step,"timeMs":round(b.start + n.step as f64 * step, 0),"midi":n.midi,"name":name(n.midi),"steps":n.steps,"held":n.held,"height":height(n.midi)}))
+                .map(|n| json!({"step":n.step,"timeMs":round(b.start + n.step as f64 * step, 0),"midi":n.midi,"name":name(n.midi),"steps":n.steps,"held":n.held,"height":range.map(|r| height(n.midi, r))}))
                 .collect();
         }
         if let Some(spectrum) = &mut chords {
@@ -339,7 +378,7 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
         "media": media,
         "durationMs": round(duration, 0),
         "barCount": bars.len(),
-        "beatSource": if grid.is_some() { beat_grid::BEAT_GRID } else { "tracker" },
+        "beatSource": if on_grid { beat_grid::BEAT_GRID } else { "tracker" },
         "stereo": channels >= 2,
         "bars": rows,
         "format": FORMAT,
@@ -352,7 +391,7 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
 
 const FORMAT: &str = "Bars, slotsPerBar and sections are music_rhythm's. lead: the bar's steps in beat groups: a note's name where it starts (C4 = middle C, midi 60; sharps only, so B flat is A#), - while it is held, . where no clear pitch sounds. notes: the same as a list, one entry per note: step (0-based) and its timeMs, midi, name, steps = how many steps of this bar it lasts, held = true when it sounds on from the bar before (no new attack), height = 0..1 from leadRange's low to its high (the 5th and 95th percentile of the song's lead notes; clamped outside). chord: the best-fitting major or minor triad over the bar and chordFit, 0..1 (0.5 = no harmony at all; null under 0.65). bands: mean level in dB, low <200 Hz, mid 200-2000 Hz, high >2000 Hz. width: the side channel's share of the power, 0 = mono, 0.5 = left and right unrelated, above = out of phase. sideDbByBeat: the side channel's level in dB on each beat of the bar. Both null in mono media.";
 
-pub(super) const DESCRIPTION: &str = "Which notes are played and by whom, one row per bar, for choreographing a tune: reads profile media (media) or a sequence's audio (sequenceId) on the same bars, slots and sections as music_rhythm, which says when things are hit. Each row: lead, the lead note on every 16th (or 12th in triplet bars) as text, e.g. \"C5 - - - | E5 - G5 - | . . . . | C6 - - -\" (- = held, . = none), and notes, the same as a list [{step, timeMs, midi, name, steps, held, height}], height 0..1 over the song's lead range, ready for a position or level that follows the tune; chord (a major or minor triad guess such as F#m, with chordFit) for telling verse from chorus; bands {low, mid, high} mean level in dB; width 0..1 (narrow = a lead voice in the middle, wide = a band, pads or a crowd) and sideDbByBeat, where a crowd shouting on the beat shows as a jump. The lead is the strongest pitch from C4 to C7: in a dense mix it can be a guitar, a backing part or an overtone of a lower voice (a tune sung below C4 reads an octave up), so check a passage by ear before building on it. include picks parts (default all); rangeMs [startMs,endMs] limits the rows (the analysis still covers the whole song); subdivision and trackedBeats as in music_rhythm. Reads only; no playback.";
+pub(super) const DESCRIPTION: &str = "Which notes are played and by whom, one row per bar, for choreographing a tune: reads profile media (media) or a sequence's audio (sequenceId) on the same bars, slots and sections as music_rhythm, which says when things are hit. Each row: lead, the lead note on every 16th (or 12th in triplet bars) as text, e.g. \"C5 - - - | E5 - G5 - | . . . . | C6 - - -\" (- = held, . = none), and notes, the same as a list [{step, timeMs, midi, name, steps, held, height}], height 0..1 over the song's lead range, ready for a position or level that follows the tune (effect_curve_from_melody writes it into an effect's curve); chord (a major or minor triad guess such as F#m, with chordFit) for telling verse from chorus; bands {low, mid, high} mean level in dB; width 0..1 (narrow = a lead voice in the middle, wide = a band, pads or a crowd) and sideDbByBeat, where a crowd shouting on the beat shows as a jump. The lead is the strongest pitch from C4 to C7: in a dense mix it can be a guitar, a backing part or an overtone of a lower voice (a tune sung below C4 reads an octave up), so check a passage by ear before building on it. include picks parts (default all); rangeMs [startMs,endMs] limits the rows (the analysis still covers the whole song); subdivision and trackedBeats as in music_rhythm. Reads only; no playback.";
 
 pub(super) fn schema() -> Value {
     json!({

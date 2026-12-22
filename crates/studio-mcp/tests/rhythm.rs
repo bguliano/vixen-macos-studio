@@ -199,6 +199,31 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
     assert!(rows.iter().all(|b| b["width"].as_f64().is_some_and(|w| w < 0.2) && b["sideDbByBeat"].as_array().unwrap().len() == 4), "{rows:?}");
     let first = &rows.iter().find(|b| b["notes"][0]["step"] == 0).unwrap();
     assert!((first["notes"][0]["timeMs"].as_f64().unwrap() - first["downbeatMs"].as_f64().unwrap()).abs() <= 1.0, "{first}");
+    // B163: a Curtain over two of those bars gets the same notes' heights, held until the next note, and one Undo clears them.
+    let mut tool = |name: &str, arguments: Value| -> Value {
+        let result = rpc("tools/call", json!({"name":name,"arguments":arguments}));
+        assert_eq!(result["isError"], false, "{name}: {result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let element = tool("element_create", json!({"name":"Melody Tree"}))["result"]["ids"][0].clone();
+    let sequence = tool("sequence_create", json!({"lengthMs":60000,"media":SANDSTORM}))["sequenceId"].clone();
+    let (start, span) = (rows[2]["downbeatMs"].as_f64().unwrap(), rows[2]["lengthMs"].as_f64().unwrap() + rows[3]["lengthMs"].as_f64().unwrap());
+    let curtain = tool("effect_add", json!({"sequenceId":sequence,"typeId":vixen_effect_registry::all().iter().find(|d| d.name == "Curtain").unwrap().type_id.to_string(),"targetId":element,"startMs":start,"durationMs":span}))["effectId"].clone();
+    let position = |parameters: Value| parameters["parameters"].as_array().unwrap().iter().find(|p| p["name"] == "PositionCurve").unwrap()["value"].clone();
+    let before = position(tool("effect_parameters", json!({"sequenceId":sequence,"effectId":curtain})));
+    let written = tool("effect_curve_from_melody", json!({"sequenceId":sequence,"effectIds":[curtain],"shape":"step"}));
+    let points: Vec<(f64, f64)> = serde_json::from_value(position(tool("effect_parameters", json!({"sequenceId":sequence,"effectId":curtain})))).unwrap();
+    let heard: Vec<&Value> = rows[2..4].iter().flat_map(|b| b["notes"].as_array().unwrap()).filter(|n| n["held"] == false).collect();
+    assert_eq!(written["effects"][0]["notes"], heard.len(), "{written}");
+    for note in heard {
+        // Just after the note starts, the curtain is at its height.
+        let x = (note["timeMs"].as_f64().unwrap() + 2.0 - start) / span * 100.0;
+        let level = points.iter().rev().find(|p| p.0 <= x).unwrap().1;
+        assert!((level - note["height"].as_f64().unwrap() * 100.0).abs() < 0.01, "{note}: {level} in {points:?}");
+    }
+    tool("sequence_undo", json!({"sequenceId":sequence}));
+    assert_eq!(position(tool("effect_parameters", json!({"sequenceId":sequence,"effectId":curtain}))), before);
+    let mut melody = |arguments: Value| tool("music_melody", arguments);
     if media.join(CANON).exists() {
         let canon = melody(json!({"media":CANON,"rangeMs":[10000,60000],"include":["chord"]}));
         let chords: Vec<&str> = canon["bars"].as_array().unwrap().iter().map(|b| b["chord"].as_str().unwrap_or("-")).collect();
