@@ -782,7 +782,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
             );
             json!({})
         }
-        "effect_parameters"=>{let effect=effect_id(&s,a)?;let entry=s.effect(effect).unwrap();let desc=entry.descriptor.ok_or("Unknown effect type")?;json!({"parameters":desc.params.iter().map(|p|{let mut o=json!({"name":p.name,"value":crate::studio_params::encode_param(p,entry.node.params.get(p.name)),"schema":crate::studio_params::param_schema(p)});if let Some(n)=crate::studio_params::note(desc.name,p.name){o["note"]=json!(n);}o}).collect::<Vec<_>>()})},
+        "effect_parameters"=>{let effect=effect_id(&s,a)?;let entry=s.effect(effect).unwrap();let desc=entry.descriptor.ok_or("Unknown effect type")?;json!({"parameters":desc.params.iter().map(|p|{let mut o=json!({"name":p.name,"value":crate::studio_params::encode_of(p,&entry.node.params),"schema":crate::studio_params::param_schema(p)});if let Some(n)=crate::studio_params::note(desc.name,p.name){o["note"]=json!(n);}o}).collect::<Vec<_>>()})},
         "effect_set_parameter" => {
             let effect = effect_id(&s, a)?;
             let entry = s.effect(effect).unwrap();
@@ -980,10 +980,17 @@ fn parameter_values(
         .as_object()
         .filter(|o| o.len() <= 256)
         .ok_or("params must be an object of parameter name to value (max 256)")?;
-    object
+    let mut values = object
         .iter()
         .map(|(name, value)| parameter_value(descriptor, name, value))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    // Morph's other setters trim, refill and rescale the shapes it has, so shapes given with them go last.
+    values.sort_by_key(|(name, _)| match *name {
+        "MorphPolygonData" => 1,
+        "PolygonContainer" => 2,
+        _ => 0,
+    });
+    Ok(values)
 }
 const TARGET_LIMIT: usize = 4096;
 /// The targets of an add, with their names: targetId, targetIds, or targetSlice (a group's children picked by position).

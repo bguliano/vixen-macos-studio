@@ -415,6 +415,10 @@
   "file": "app/Sources/VixenSetup/Sheets/TemplateSheet.swift",
   "hash": "e3b0c44298fc1c14"
  },
+ "block:morph-shapes-json": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "c25fca5ab09d6eb1"
+ },
  "block:name-sheet-verb": {
   "file": "app/Sources/VixenKit/NameGeneratorSheet.swift",
   "hash": "b2138e4777feb526"
@@ -2655,9 +2659,17 @@
   "file": "crates/vixen-session/src/timeline/session_link.rs",
   "hash": "a97c2b6d9dd6f98b"
  },
+ "line:crates/vixen-session/src/tools/polygon.rs:31b7640e619b3b98": {
+  "file": "crates/vixen-session/src/tools/polygon.rs",
+  "hash": "31b7640e619b3b98"
+ },
  "line:crates/vixen-session/src/tools/polygon.rs:b4af995a3473c185": {
   "file": "crates/vixen-session/src/tools/polygon.rs",
   "hash": "b4af995a3473c185"
+ },
+ "line:crates/vixen-session/src/tools/polygon/morph.rs:298f9df185f98fb7": {
+  "file": "crates/vixen-session/src/tools/polygon/morph.rs",
+  "hash": "298f9df185f98fb7"
  },
  "line:crates/vixen-session/src/undo.rs:68f9eacc46d03920": {
   "file": "crates/vixen-session/src/undo.rs",

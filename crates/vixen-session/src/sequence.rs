@@ -677,6 +677,14 @@ impl SequenceSession {
         let audio_loaded = self.shared.audio.is_some();
         let Some(entry) = self.effects.get_mut(&id) else { return };
         let Some(descriptor) = entry.descriptor else { return };
+        // STUDIO-BEGIN morph-shapes-json: shapes a tool wrote update MorphPolygonData as the Polygon Editor does (B162)
+        if let ("PolygonContainer", ParamValue::RecordList(rows)) = (name, &value) {
+            entry.node.params = crate::tools::polygon::studio_json::apply(&entry.node.params, rows);
+            entry.generation += 1;
+            self.touch();
+            return;
+        }
+        // STUDIO-END morph-shapes-json
         let info = TargetInfo {
             tree: &tree,
             targets: &entry.targets,

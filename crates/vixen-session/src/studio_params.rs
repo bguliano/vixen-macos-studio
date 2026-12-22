@@ -1,11 +1,22 @@
 //! JSON parameter codec using native effect descriptors; unsupported raw XML is never accepted.
 use serde_json::{json, Value};
 use vixen_core::{Color, ColorGradient, ColorPoint, Curve, GradientLevelPair, TimeSpan};
-use vixen_effects::framework::{Display, Editor, FontDesc, ParamDesc, ParamKind, ParamValue, Params};
+use crate::tools::polygon::studio_json as morph_shapes;
+use vixen_effects::framework::{Display, Editor, FontDesc, ParamDesc, ParamKind, ParamValue, Params, RecordDesc};
 
 /// Text's `TextLines`, the only `List<string>`: stored as raw XML, written here as a list of strings.
 fn is_string_list(kind: ParamKind) -> bool {
     matches!(kind, ParamKind::Other("List<string>"))
+}
+/// Custom Value's 64-bit value, the only `ulong`: stored as its decimal text.
+fn is_ulong(kind: ParamKind) -> bool {
+    matches!(kind, ParamKind::Other("ulong"))
+}
+/// The largest integer every JSON client reads exactly (JavaScript numbers are doubles).
+const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
+/// Morph's shapes: computed from `MorphPolygonData`, so reading them takes the whole effect.
+fn is_morph_shapes(kind: ParamKind) -> bool {
+    matches!(kind, ParamKind::Other("PolygonContainer"))
 }
 const MAX_LINES: usize = 64;
 const MAX_LINE_BYTES: usize = 1024;
@@ -40,9 +51,9 @@ pub fn range(p: &ParamDesc) -> Option<(f64, f64)> {
 /// The writable schema of one native parameter: its type's shape with the real range, unit and default.
 pub fn param_schema(p: &ParamDesc) -> Value {
     let mut s = match p.kind {
-        ParamKind::Record(desc) => record_schema(desc.params),
+        ParamKind::Record(desc) => record_schema(desc),
         ParamKind::RecordList(desc) => {
-            json!({"type":"array","items":record_schema(desc.params),"maxItems":128})
+            json!({"type":"array","items":record_schema(desc),"maxItems":128})
         }
         kind => schema(kind),
     };
@@ -74,15 +85,21 @@ pub fn param_schema(p: &ParamDesc) -> Value {
         s["description"] = json!(text);
     }
     let default = (p.default)();
-    let default = if is_string_list(p.kind) { Some(encode_param(p, &default)) } else { writable(&default) };
+    let default = if is_string_list(p.kind) || is_ulong(p.kind) { Some(encode_param(p, &default)) } else { writable(&default) };
     if let Some(default) = default {
         s["default"] = default;
     }
     s
 }
 
-fn record_schema(params: &[ParamDesc]) -> Value {
-    json!({"type":"object","properties":params.iter().map(|p|(p.name.to_string(),param_schema(p))).collect::<serde_json::Map<_,_>>(),"additionalProperties":false})
+/// Fields that read as null when they hold nothing: a Morph row's label and the two of its three shapes it isn't.
+fn nullable(record: &RecordDesc, p: &ParamDesc) -> bool {
+    matches!((p.default)(), ParamValue::None) || (record.xml_type == "MorphPolygonData" && p.name == "Polygon")
+}
+
+fn record_schema(record: &RecordDesc) -> Value {
+    let field = |p: &ParamDesc| if nullable(record, p) { json!({"anyOf":[param_schema(p),{"type":"null"}]}) } else { param_schema(p) };
+    json!({"type":"object","properties":record.params.iter().map(|p|(p.name.to_string(),field(p))).collect::<serde_json::Map<_,_>>(),"additionalProperties":false})
 }
 
 /// A gradient through the given colours at evenly spaced stops, as the writable JSON describes it.
@@ -203,9 +220,13 @@ pub fn schema(kind: ParamKind) -> Value {
         ParamKind::Other("List<string>") => {
             json!({"title":"stringList","type":"array","items":{"type":"string","maxLength":MAX_LINE_BYTES},"minItems":1,"maxItems":MAX_LINES,"description":"Lines of text, one string per line, e.g. [\"Happy\",\"New Year\"]"})
         }
-        ParamKind::Record(desc) => record_schema(desc.params),
+        ParamKind::Other("ulong") => {
+            json!({"title":"uint64","anyOf":[{"type":"integer","minimum":0,"maximum":u64::MAX},{"type":"string","pattern":"^[0-9]{1,20}$"}],"description":"A whole number 0..18446744073709551615. Above 9007199254740991 write it as a string of digits, as it reads, since many JSON clients round larger numbers"})
+        }
+        ParamKind::Other("PolygonContainer") => morph_shapes::schema(),
+        ParamKind::Record(desc) => record_schema(desc),
         ParamKind::RecordList(desc) => {
-            json!({"type":"array","items":record_schema(desc.params),"maxItems":128})
+            json!({"type":"array","items":record_schema(desc),"maxItems":128})
         }
         _ => {
             json!({"not":{},"description":"Not yet supported by Studio JSON; use the native editor"})
@@ -440,7 +461,18 @@ pub fn decode(kind: ParamKind, v: &Value) -> Result<ParamValue, String> {
                     .iter()
                     .find(|f| f.name == key)
                     .ok_or("Unknown record field")?;
-                p.set(key, decode(field.kind, value)?);
+                let value = if value.is_null() && nullable(desc, field) { ParamValue::None } else { decode(field.kind, value)? };
+                p.set(key, value);
+            }
+            if desc.xml_type == "MorphPolygonData" {
+                let given = |k: &&str| values.get(*k).is_some_and(|v| !v.is_null());
+                match ["Polygon", "Line", "Ellipse"].iter().filter(|k| given(k)).collect::<Vec<_>>()[..] {
+                    [] | [&"Polygon"] => {}
+                    [_] => {
+                        p.set("Polygon", ParamValue::None); // the default shape
+                    }
+                    _ => return Err("A row holds one shape: Polygon, Line or Ellipse".into()),
+                }
             }
             ParamValue::Record(Box::new(p))
         }
@@ -455,12 +487,40 @@ pub fn decode(kind: ParamKind, v: &Value) -> Result<ParamValue, String> {
         ),
         ParamKind::Font => ParamValue::Font(font(v, 8.0)?),
         ParamKind::Other("List<string>") => string_list(v)?,
+        ParamKind::Other("ulong") => {
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let n = v.as_u64().or_else(|| v.as_str().filter(|s| digits(s)).and_then(|s| s.parse().ok()));
+            ParamValue::Raw(n.ok_or("Expected a whole number 0..18446744073709551615, or a string of its digits")?.to_string())
+        }
+        ParamKind::Other("PolygonContainer") => morph_shapes::decode(v)?,
         _ => return Err("This parameter type is not supported by Studio JSON yet".into()),
     })
 }
 
-/// One parameter's value as JSON. A string list is stored as raw XML that only its kind tells apart.
+/// One parameter of an effect as JSON, in the form a write takes.
+pub fn encode_of(p: &ParamDesc, params: &Params) -> Value {
+    if is_morph_shapes(p.kind) {
+        return morph_shapes::encode(params);
+    }
+    encode_param(p, params.get(p.name))
+}
+
+/// One parameter's value as JSON. A string list and a ulong are stored as raw XML that only their kind tells apart, and
+/// Morph's shapes aren't in their parameter's own value at all (`encode_of` reads them).
 pub fn encode_param(p: &ParamDesc, value: &ParamValue) -> Value {
+    if is_morph_shapes(p.kind) {
+        return Value::Null;
+    }
+    if is_ulong(p.kind) {
+        // As the effect reads it: text that isn't a number counts as 0.
+        let n = match value {
+            ParamValue::Raw(s) | ParamValue::Str(s) => s.trim().parse().unwrap_or(0),
+            ParamValue::Long(n) => *n as u64,
+            ParamValue::Int(n) => *n as u64,
+            _ => 0,
+        };
+        return if n > MAX_EXACT_INTEGER { json!(n.to_string()) } else { json!(n) };
+    }
     if is_string_list(p.kind) {
         return json!(fx_pixel_graphics::text::text_lines_of(value));
     }
@@ -561,6 +621,8 @@ fn motion_note(effect: &str, param: &str) -> Option<&'static str> {
         ("Wipe", "ReverseDirection") => "Count and PulseLength only. In Movement mode the direction comes from MovementCurve: a falling curve moves backwards.",
         ("Wipe", "WipeOn") => "Count only: on the last pass, rows stay lit once the wipe reaches them. Movement mode has no equivalent; only the pulse band is lit.",
         ("Wipe", "ReverseColorDirection") => "Movement only: flips the gradient across the band whenever MovementCurve falls, so the band's leading colour follows its travel.",
+        ("Morph", "PolygonContainer") => "The shapes, as the native Polygon Editor edits them. PolygonType decides how they are used. Pattern: one shape, repeated by RepeatCount; only the first given is kept, and its fill sets FillType. FreeForm: every shape on its own; its colors, head and timing are in the MorphPolygonData row with the same shape. TimeBased: the effect morphs from shape to shape in order of time, so give two or more of one type with equal numbers of points, normally from time 0 to 1. Set PolygonType before or together with the shapes: switching to Pattern or TimeBased keeps only the first shape already there.",
+        ("Morph", "MorphPolygonData") => "One row per shape with its settings; used in FreeForm. Each row holds one of Polygon, Line or Ellipse, the others null. A write replaces every row, so write back all the rows read, changed as needed. To move or add shapes, PolygonContainer is simpler and keeps these settings.",
         ("Curtain", "Edge") => "The side that goes dark first as the curtain opens; the light stays on the opposite side. Half open, Left lights the right half, Right the left half, Top the bottom half, Bottom the top half, Center both outer sides and Middle the top and bottom. Sides are the viewer's with TargetPositioning Locations; with Strings, left is the first string and right the last, wherever they hang.",
         ("Curtain", "PositionCurve") => "Used when MovementType is Position: how much of the picture the curtain covers over time, 100 = all of it, 0 = none, measured from the side opposite Edge. Direction still applies although the native editor hides it: with CurtainClose or CurtainCloseOpen saved, the curve is reversed (100 = none), so keep CurtainOpen.",
         _ => return None,
@@ -750,6 +812,47 @@ mod tests {
         for bad in [json!("2027"), json!([]), json!([2027]), json!(["a\nb"]), json!(["]]>"]), json!(["\u{ffff}"]), json!(vec!["x"; 65]), json!(["x".repeat(1025)])] {
             assert!(decode_param(p, &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn custom_value_takes_64_bit_numbers() {
+        let p = param("Custom Value", "Value64Bit");
+        assert_eq!(param_schema(p)["default"], json!(0));
+        assert!(param_schema(p).get("not").is_none());
+        for (given, stored, read) in [
+            (json!(42), "42", json!(42)),
+            (json!("0042"), "42", json!(42)),
+            (json!(9007199254740991u64), "9007199254740991", json!(9007199254740991u64)),
+            (json!(u64::MAX), "18446744073709551615", json!("18446744073709551615")),
+            (json!("18446744073709551615"), "18446744073709551615", json!("18446744073709551615")),
+        ] {
+            let value = decode_param(p, &given).unwrap();
+            assert_eq!(value, ParamValue::Raw(stored.into()), "stored as the native editor stores it");
+            assert_eq!(encode_param(p, &value), read);
+            assert_eq!(decode_param(p, &read).unwrap(), value);
+        }
+        for bad in [json!(-1), json!(1.5), json!("18446744073709551616"), json!(""), json!("+1"), json!("1e3"), json!(true), json!(null)] {
+            assert!(decode_param(p, &bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn morph_rows_write_back_with_their_empty_shapes() {
+        let p = param("Morph", "MorphPolygonData");
+        let row = |v: Value| match decode_param(p, &json!([v])) {
+            Ok(ParamValue::RecordList(mut rows)) => Ok(rows.remove(0)),
+            Ok(_) => panic!(),
+            Err(e) => Err(e),
+        };
+        let line = row(json!({"Line":{"Points":[{"X":0,"Y":0},{"X":9,"Y":0}]},"HeadLength":7})).unwrap();
+        assert!(line.record("Polygon").is_none() && line.record("Line").is_some(), "a Line replaces the default polygon");
+        for native in [line, row(json!({})).unwrap()] {
+            let value = ParamValue::RecordList(vec![native]);
+            let read = encode_param(p, &value);
+            assert_eq!(decode_param(p, &read).unwrap(), value, "{read}");
+        }
+        assert!(row(json!({"Line":{},"Ellipse":{}})).is_err());
+        assert!(row(json!({"HeadLength":null})).is_err());
     }
 
     #[test]

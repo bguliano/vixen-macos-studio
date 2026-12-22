@@ -2,6 +2,7 @@
 //! References: PolygonEditorViewModel.cs and Morph.cs, specialized-editors F70–F93.
 mod interaction;
 mod morph;
+pub use morph::studio_json; // STUDIO: Morph's shapes as JSON for the tools (B162)
 pub mod studio_live; // STUDIO: the live Polygon Editor writes as it changes, one undo step at Done (B8)
 #[cfg(test)]
 mod tests;

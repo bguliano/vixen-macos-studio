@@ -377,6 +377,85 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// B162: Morph takes its shapes, and Custom Value its 64-bit value, from JSON; both draw or save as the native editor's.
+    #[test]
+    fn morph_shapes_and_64_bit_values_are_writable() {
+        let (core, root, _, tree) = tree_in_preview();
+        let run = |name: &str, args: Value| super::super::execute(&core, name, &args, true).unwrap();
+        let square = |x: f64| json!([[x, 0.0], [x + 2.0, 0.0], [x + 2.0, 4.0], [x, 4.0]]);
+        let sheet = run("effect_gallery", json!({"targetId":tree,"file":"morph.png","confirm":true,"frames":4,"variants":[
+            {"effect":"Morph","params":{"PolygonType":"FreeForm","PolygonContainer":[{"type":"Polygon","points":square(0.0),"fill":"Solid"}]}},
+            {"effect":"Morph","params":{"PolygonType":"FreeForm","PolygonContainer":[]}},
+            {"effect":"Morph","params":{"PolygonType":"TimeBased","FillPolygon":true,"PolygonContainer":[
+                {"type":"Polygon","points":square(0.0),"time":0},{"type":"Polygon","points":square(5.0),"time":1}]}},
+        ]}));
+        assert_eq!(sheet["variants"][0]["maxIlluminated"], 15, "a 3 x 5 pixel square: {sheet}");
+        assert_eq!(sheet["variants"][1]["maxIlluminated"], 0, "no shapes, no light: {sheet}");
+        assert!(sheet["variants"][2]["maxIlluminated"].as_u64().unwrap() > 0, "{sheet}");
+
+        let id = run("sequence_create", json!({"lengthMs":5000}))["sequenceId"].clone();
+        let type_id = |name: &str| vixen_effect_registry::all().iter().find(|d| d.name == name).unwrap().type_id.to_string();
+        let read = |effect: &Value, name: &str| run("effect_parameters", json!({"sequenceId":id,"effectId":effect}))["parameters"]
+            .as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["value"].clone();
+        let write = |effect: &Value, name: &str, value: &Value| run("effect_set_parameter", json!({"sequenceId":id,"effectId":effect,"parameter":name,"value":value}));
+        let morph = run("effect_add", json!({"sequenceId":id,"typeId":type_id("Morph"),"targetId":tree,"startMs":0,"durationMs":1000,
+            "params":{"PolygonType":"FreeForm","PolygonContainer":[
+                {"type":"Polygon","points":square(0.0),"label":"Door"},
+                {"type":"Line","points":[[0,9],[7,9]],"fill":"Outline"},
+                {"type":"Ellipse","points":[[1,1],[5,1],[5,7],[1,7]],"fill":"Solid"}]}}))["effectId"].clone();
+        let shapes = read(&morph, "PolygonContainer");
+        assert_eq!(shapes.as_array().unwrap().iter().map(|s| s["type"].as_str().unwrap()).collect::<Vec<_>>(), ["Polygon", "Line", "Ellipse"]);
+        assert_eq!((&shapes[0]["points"], &shapes[0]["label"], &shapes[0]["fill"]), (&square(0.0), &json!("Door"), &json!("Wipe")));
+        write(&morph, "PolygonContainer", &shapes);
+        assert_eq!(read(&morph, "PolygonContainer"), shapes, "a read value writes back unchanged");
+
+        // Rows carry each shape's own settings, and a shape moved by id keeps them.
+        let mut rows = read(&morph, "MorphPolygonData");
+        assert_eq!(rows[1]["Polygon"], Value::Null);
+        rows[0]["HeadLength"] = json!(7);
+        write(&morph, "MorphPolygonData", &rows);
+        assert_eq!(read(&morph, "MorphPolygonData"), rows);
+        assert_eq!(read(&morph, "PolygonContainer"), shapes);
+        write(&morph, "PolygonContainer", &json!([shapes[2], {"type":"Polygon","points":square(4.0),"id":shapes[0]["id"]}]));
+        let moved = read(&morph, "MorphPolygonData");
+        assert_eq!(moved.as_array().unwrap().len(), 2, "shapes left out are removed");
+        assert!(moved[0]["Ellipse"].is_object(), "in the order given");
+        assert_eq!((&moved[1]["HeadLength"], &moved[1]["Label"]), (&json!(7), &json!("Door")));
+        assert_eq!(read(&morph, "PolygonContainer")[1]["points"], square(4.0));
+        run("sequence_undo", json!({"sequenceId":id}));
+        assert_eq!(read(&morph, "PolygonContainer"), shapes, "one undo step");
+
+        // A Pattern keeps its one shape's settings and takes its fill from FillType.
+        let pattern = run("effect_add", json!({"sequenceId":id,"typeId":type_id("Morph"),"targetId":tree,"startMs":1000,"durationMs":1000,
+            "params":{"PolygonContainer":[{"type":"Polygon","points":square(1.0)}],"PolygonType":"Pattern","FillType":"Solid","FillBrightness":[[0,50],[100,50]]}}))["effectId"].clone();
+        assert_eq!(read(&pattern, "PolygonContainer")[0]["fill"], "Solid");
+        assert_eq!(read(&pattern, "FillType"), "Solid");
+        assert_eq!(read(&pattern, "MorphPolygonData")[0]["FillBrightness"], json!([[0.0, 50.0], [100.0, 50.0]]));
+
+        for bad in [
+            json!({}), json!([{"type":"Polygon","points":[[0,0],[1,1]]}]), json!([{"type":"Line","points":[[0,0],[1,1],[2,2]]}]),
+            json!([{"type":"Ellipse","points":[[0,0],[1,1],[2,2]]}]), json!([{"type":"Star","points":square(0.0)}]),
+            json!([{"type":"Polygon","points":[[0,0],[1,0],[2,1],[1,2],[0,1]],"fill":"Wipe"}]), json!([{"type":"Line","points":[[0,0],[1e9,1]]}]),
+            json!([{"type":"Polygon","points":square(0.0),"angle":5}]), json!([{"type":"Polygon","points":square(0.0),"time":2}]),
+            json!([{"type":"Polygon","points":square(0.0),"color":"#ff0000"}]), json!([shapes[0], shapes[0]]),
+        ] {
+            let args = json!({"sequenceId":id,"effectId":morph,"parameter":"PolygonContainer","value":bad});
+            assert!(super::super::execute(&core, "effect_set_parameter", &args, true).is_err(), "{bad}");
+        }
+        assert_eq!(read(&morph, "PolygonContainer"), shapes, "a refused write changes nothing");
+
+        let custom = run("effect_add", json!({"sequenceId":id,"typeId":type_id("Custom Value"),"targetId":tree,"startMs":0,"durationMs":1000,
+            "params":{"ValueType":"_64Bit","Value64Bit":"18446744073709551615"}}))["effectId"].clone();
+        assert_eq!(read(&custom, "Value64Bit"), "18446744073709551615");
+        run("sequence_save", json!({"sequenceId":id,"file":"shapes.tim","confirm":true}));
+        let saved = std::fs::read_to_string(root.join("Sequence/shapes.tim")).unwrap();
+        assert!(saved.contains("Value64Bit>18446744073709551615<"), "saved as a plain number");
+        assert!(saved.contains(shapes[0]["id"].as_str().unwrap()), "saved with its shapes");
+        core.studio_display.stop();
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn gallery_renders_each_variant_on_the_prop_without_touching_sequences() {
         let (core, root, preview, tree) = tree_in_preview();

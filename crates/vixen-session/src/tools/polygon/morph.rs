@@ -8,6 +8,8 @@ use vixen_effects::{
     pixel::{display_element_size_as, StringOrientation, TargetPositioning},
 };
 
+pub mod studio_json; // STUDIO: Morph's shapes as JSON for the tools (B162)
+
 pub fn morph_defaults() -> Params {
     vixen_effect_registry::by_data_type("MorphData")
         .expect("registered Morph effect")
