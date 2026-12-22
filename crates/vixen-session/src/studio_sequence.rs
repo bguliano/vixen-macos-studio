@@ -2,6 +2,7 @@
 use crate::{
     app::AppCore,
     sequence::{EffectId, RenderWait, SequenceSession},
+    studio_display::cancel,
     undo::{AddRemoveKind, MoveKind, UndoAction},
 };
 use parking_lot::{Mutex, MutexGuard};
@@ -385,11 +386,20 @@ fn analyze(core: &AppCore, a: &Value, grid: Option<&beat_grid::Grid>) -> Result<
 
 /// Previews, analyses and exports: they change nothing in the sequence and can take minutes, so they let go of the sequence gate once they
 /// have found it. Holding it froze every window, since the inspector rereads the sequence on the main thread after each edit (#76).
-fn is_long_output(name: &str) -> bool {
+pub(crate) fn is_long_output(name: &str) -> bool {
     matches!(
         name,
         "preview_frame" | "preview_video" | "preview_sheet" | "preview_section_sheet" | "sequence_activity" | "sequence_summary" | "render_analyze" | "sequence_export_fseq"
     )
+}
+/// The output gate, once whatever holds it is done; a cancelled request stops queueing for it.
+fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
+    loop {
+        cancel::check()?;
+        if let Some(turn) = core.studio_display.output_gate.try_lock_for(Duration::from_millis(50)) {
+            return Ok(turn);
+        }
+    }
 }
 fn long_output(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, name: &str, a: &Value) -> Result<Value, String> {
     match name {
@@ -434,7 +444,10 @@ fn export_fseq(core: &AppCore, shared: &Mutex<SequenceSession>, a: &Value) -> Re
     };
     let export = crate::export::PreparedExport::prepare(&mut s, &system, &request).map_err(|e| e.to_string())?;
     drop(s);
-    export.run(&AtomicBool::new(false), &mut |_, _| {}).map_err(|e| e.to_string())?;
+    // A cancelled run leaves an earlier export of that name alone.
+    if export.run(&cancel::flag(), &mut |_, _| {}).map_err(|e| e.to_string())?.cancelled {
+        cancel::check()?;
+    }
     Ok(json!({"path":path}))
 }
 
@@ -472,7 +485,7 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
     if name == "effect_gallery" {
         // It renders a sequence of its own.
         drop(gate);
-        let _output = core.studio_display.output_gate.lock();
+        let _output = output_turn(core)?;
         return effect_gallery::execute(core, a);
     }
     match name {
@@ -558,9 +571,7 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Optio
     if is_long_output(name) {
         let in_use = core.studio_display.begin_output(session_id);
         drop(gate);
-        let output = core.studio_display.output_gate.lock();
-        let result = long_output(core, &shared, name, a);
-        drop(output);
+        let result = output_turn(core).and_then(|_turn| long_output(core, &shared, name, a));
         // The sequence goes before its mark, so a close never counts this as a window.
         drop(shared);
         drop(in_use);
@@ -1910,7 +1921,7 @@ pub fn tools() -> Vec<Value> {
         ("effect_gallery",effect_gallery::DESCRIPTION,effect_gallery::schema(),vec!["targetId","variants","file","confirm"],false),
         ("sequence_undo","Undo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_redo","Redo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
-        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output. Waits at most 5 minutes, then returns an error while the render carries on: call it again to keep waiting. Also returns an error if the sequence closes meanwhile.",json!({"sequenceId":string}),vec!["sequenceId"],false),
+        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output. Waits at most 5 minutes, then returns an error while the render carries on: call it again to keep waiting. Also returns an error if the sequence closes meanwhile, or when the user or agent_request_cancel cancels the wait.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_save","Save/overwrite a .tim filename under profile Sequence. scratch:true saves under Sequence/.scratch instead, hidden from the app's sequence list, for throwaway builds and previews (sequence_open with scratch:true reads it back). backup:false overwrites without copying the old file into auto_backup. label (e.g. \"WiW v6\") also keeps a copy of this save under that name, unique per sequence file, which sequence_versions lists and sequence_version_restore puts back. The build tags (section_rebuild, build_edits) are saved beside the file. Requires confirmation.",json!({"sequenceId":string,"file":string,"scratch":boolean,"backup":boolean,"label":builds::label_schema(),"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
         ("sequence_export_fseq","Render and export uncompressed FSEQ v2 at 50 ms under profile Export. Requires confirmation; no network transfer.",json!({"sequenceId":string,"file":string,"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
     ];
@@ -1939,6 +1950,10 @@ fn finish_render(core: &AppCore, a: &Value, limit: Duration) -> Result<Value, St
     let deadline = Instant::now() + limit;
     let mut watched: Option<Weak<Mutex<SequenceSession>>> = None;
     loop {
+        cancel::check().map_err(|e| format!("{e}. Only the wait ended: effects already queued still render"))?;
+        if cancel::client_gone() {
+            return Err("The client disconnected; the render carries on".into());
+        }
         {
             let _gate = core.studio_display.sequence_gate.lock();
             if core.studio_display.is_stopped() {
@@ -2004,6 +2019,19 @@ pub fn execute(core: &AppCore, name: &str, args: &Value, agent: bool) -> Result<
         );
     }
     result
+}
+
+#[doc(hidden)]
+/// Tests only: one effect's render never comes back, so everything that waits for renders keeps waiting.
+pub fn hang_renders(shared: &Mutex<SequenceSession>) {
+    let mut s = shared.lock();
+    // One more is counted as sent than the worker has.
+    s.counters.queued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let effect = s.effects().next().unwrap().id;
+    let params = s.effect(effect).unwrap().node.params.clone();
+    s.set_params(effect, params);
+    let generation = s.effect(effect).unwrap().generation;
+    s.queued_generations.insert(effect, generation);
 }
 
 #[cfg(test)]
@@ -2105,6 +2133,71 @@ mod tests {
         assert!(error.contains("closed"), "{error}");
         core.studio_display.stop();
         drop(shared);
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancelling_a_request_ends_a_render_wait_a_preview_and_an_export() {
+        let root = std::env::temp_dir().join(format!("studio-cancel-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let preview = core.studio_display.execute(&core, "preview_create", &json!({"name":"Yard"}), false).unwrap()["result"]["previewId"].clone();
+        for (name, extra) in [
+            ("sequence_render", json!({})),
+            ("preview_sheet", json!({"previewId":preview,"startMs":0,"endMs":1000,"file":"sheet.png","confirm":true})),
+            ("sequence_export_fseq", json!({"file":"out.fseq","confirm":true})),
+        ] {
+            let (id, shared) = agent_sequence(&core);
+            execute(&core, "sequence_render", &json!({"sequenceId":id}), true).unwrap();
+            hang_renders(&shared);
+            let mut args = extra;
+            args["sequenceId"] = id;
+            let caller = core.clone();
+            let call = std::thread::spawn(move || {
+                let request = cancel::Request::begin(&caller, "client-1", name, None);
+                let result = execute(&caller, name, &args, true);
+                request.finish(result.is_ok());
+                (result, cancel::check())
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!call.is_finished(), "{name}");
+            let listed = core.studio_display.activity_snapshot()["requests"][0].clone();
+            assert_eq!((&listed["tool"], &listed["cancellable"], &listed["cancelling"]), (&json!(name), &json!(true), &json!(false)));
+            let request = listed["id"].as_u64().unwrap();
+            assert_eq!(core.studio_display.cancel_request(request, cancel::By::User).unwrap()["cancelling"], true);
+            let (result, after) = within_ten_seconds(move || call.join().unwrap());
+            let error = result.unwrap_err();
+            assert!(error.contains("Cancelled by the user"), "{name}: {error}");
+            assert!(after.is_ok(), "the thread's next request starts afresh");
+            let snapshot = core.studio_display.activity_snapshot();
+            assert_eq!(snapshot["requests"], json!([]));
+            let last = snapshot["actions"].as_array().unwrap().last().unwrap().clone();
+            assert_eq!((&last["command"], &last["succeeded"], &last["cancelled"]), (&json!(name), &json!(false), &json!(true)));
+            assert!(core.studio_display.cancel_request(request, cancel::By::User).is_err(), "already over");
+        }
+        assert!(!root.join("Export/sheet.png").exists() && !root.join("Export/out.fseq").exists());
+        core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_edit_cannot_be_cancelled_and_a_panicking_request_leaves_the_list() {
+        let root = std::env::temp_dir().join(format!("studio-cancel-edit-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let request = cancel::Request::begin(&core, "client-1", "effect_add", None);
+        let id = core.studio_display.running_requests()[0]["id"].as_u64().unwrap();
+        assert!(core.studio_display.cancel_request(id, cancel::By::User).unwrap_err().contains("can't be cancelled"));
+        assert!(cancel::check().is_ok());
+        request.finish(true);
+        let caller = core.clone();
+        let panicked = std::thread::spawn(move || {
+            let _request = cancel::Request::begin(&caller, "client-1", "effect_add", None);
+            panic!("boom");
+        });
+        assert!(panicked.join().is_err());
+        assert_eq!(core.studio_display.running_requests(), json!([]));
+        core.studio_display.stop();
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

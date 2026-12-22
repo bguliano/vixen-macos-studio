@@ -1,0 +1,17 @@
+{
+  "steps": [
+    { "action": "wait", "seconds": 4 },
+    { "action": "focus", "window": "Vixen Studio" },
+    { "action": "wait", "seconds": 22 },
+    { "action": "studioAgentActivity", "name": "show" },
+    { "action": "wait", "seconds": 2 },
+    { "action": "studioAgentActivity" },
+    { "action": "windows" },
+    { "action": "focus", "window": "" },
+    { "action": "click", "label": "Cancel" },
+    { "action": "wait", "seconds": 3 },
+    { "action": "studioAgentActivity" },
+    { "action": "wait", "seconds": 4 },
+    { "action": "quit" }
+  ]
+}

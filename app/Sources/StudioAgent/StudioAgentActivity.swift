@@ -10,12 +10,23 @@ public final class StudioAgentActivity {
         public let command: String
         public let summary: String
         public let succeeded: Bool
-        public init(id: UInt64, command: String, summary: String, succeeded: Bool) {
-            self.id = id; self.command = command; self.summary = summary; self.succeeded = succeeded
+        /// The user or an agent cancelled it, or its client disconnected while it waited.
+        public let cancelled: Bool
+        public init(id: UInt64, command: String, summary: String, succeeded: Bool, cancelled: Bool = false) {
+            self.id = id; self.command = command; self.summary = summary; self.succeeded = succeeded; self.cancelled = cancelled
         }
+    }
+    /// A request an agent is waiting on.
+    public struct Request: Identifiable, Sendable, Decodable {
+        public let id: UInt64
+        public let tool: String
+        public let client: String
+        public let cancellable: Bool
+        public let cancelling: Bool
     }
     public private(set) var connectedClients: [String] = []
     public private(set) var currentTool: String?
+    public private(set) var requests: [Request] = []
     public private(set) var recentActions: [Action] = []
     public private(set) var changedDocumentId: String?
     public private(set) var revision: UInt64 = 0
@@ -23,11 +34,12 @@ public final class StudioAgentActivity {
     public init() {}
 
     /// Snapshot replacement makes reconnects idempotent and avoids dropping revision gaps.
-    public func applySnapshot(revision: UInt64, clients: [String], currentTool: String?, actions: [Action]) {
+    public func applySnapshot(revision: UInt64, clients: [String], requests: [Request], actions: [Action]) {
         guard revision >= self.revision else { return }
         self.revision = revision
         connectedClients = clients
-        self.currentTool = currentTool
+        self.requests = requests
+        currentTool = requests.isEmpty ? nil : requests.map(\.tool).joined(separator: ", ")
         recentActions = Array(actions.suffix(100))
         isAvailable = true
     }
@@ -35,6 +47,7 @@ public final class StudioAgentActivity {
         isAvailable = false
         connectedClients = []
         currentTool = nil
+        requests = []
         revision = 0
     }
 }
@@ -61,12 +74,17 @@ extension StudioAgentActivity {
         })
         refresh(core: core)
     }
-    private struct Snapshot: Decodable {let revision: UInt64; let clients: [String]; let tools: [String]; let actions: [Action]}
+    private struct Snapshot: Decodable {let revision: UInt64; let clients: [String]; let requests: [Request]; let actions: [Action]}
     public func refresh(core: VixenCore) {
         if let data = core.studioAgentSnapshot().data(using: .utf8), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            applySnapshot(revision: snapshot.revision, clients: snapshot.clients, currentTool: snapshot.tools.isEmpty ? nil : snapshot.tools.joined(separator: ", "), actions: snapshot.actions)
+            applySnapshot(revision: snapshot.revision, clients: snapshot.clients, requests: snapshot.requests, actions: snapshot.actions)
         }
         isAvailable = core.studioMcpIsRunning()
+    }
+    /// Asks a running request to stop; the list follows once it has.
+    public func cancel(_ request: Request, core: VixenCore) {
+        _ = core.studioCancelAgentRequest(id: request.id)
+        refresh(core: core)
     }
     public func stopObserving(core: VixenCore) {
         core.studioStopObservingDisplay()
@@ -80,9 +98,9 @@ extension StudioAgentActivity {
         case "clientConnected": if !connectedClients.contains(command) { connectedClients.append(command) }
         case "clientDisconnected": connectedClients.removeAll { $0 == command }
         case "commandStarted": currentTool = command
-        case "commandFinished", "commandFailed":
+        case "commandFinished", "commandFailed", "commandCancelled":
             currentTool = nil
-            recentActions.append(Action(id: revision, command: command, summary: command, succeeded: kind == "commandFinished"))
+            recentActions.append(Action(id: revision, command: command, summary: command, succeeded: kind == "commandFinished", cancelled: kind == "commandCancelled"))
             recentActions = Array(recentActions.suffix(100))
         default: break // displayChanged still updates revision, triggering the pane's snapshot refresh.
         }

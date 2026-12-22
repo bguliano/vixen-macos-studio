@@ -3,14 +3,14 @@
 //! instantly) and its state: open, unsaved, rendered, missing audio, FSEQ export up to date. Its commands create a
 //! sequence from a song, duplicate one, remove a file one of them made (the show window's Undo) and export FSEQ.
 use super::{confirm, filename, output};
-use crate::{app::AppCore, sequence::SequenceSession};
+use crate::{app::AppCore, sequence::SequenceSession, studio_display::cancel};
 use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 use std::{
     fs::File,
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::Arc,
     time::UNIX_EPOCH,
 };
 use uuid::Uuid;
@@ -442,7 +442,7 @@ pub(super) fn export_fseq(core: &AppCore, a: &Value, gate: Option<MutexGuard<'_,
         core.studio_display.begin_output(id)
     });
     drop(gate);
-    let output = core.studio_display.output_gate.lock();
+    let output = super::output_turn(core)?;
     let shared = match open {
         Some(shared) => shared,
         None => Arc::new(Mutex::new(SequenceSession::open(&source, &core.session_environment()).map_err(|e| e.to_string())?)),
@@ -464,7 +464,9 @@ pub(super) fn export_fseq(core: &AppCore, a: &Value, gate: Option<MutexGuard<'_,
     // The sequence goes before its mark, so a close never counts this as a window.
     drop(shared);
     drop(in_use);
-    export.run(&AtomicBool::new(false), &mut |_, _| {}).map_err(|e| e.to_string())?;
+    if export.run(&cancel::flag(), &mut |_, _| {}).map_err(|e| e.to_string())?.cancelled {
+        cancel::check()?;
+    }
     drop(output);
     Ok(json!({"path": path, "includesUnsavedChanges": unsaved}))
 }

@@ -4,6 +4,7 @@ use crate::{Server, MAX_MESSAGE};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
+    os::fd::AsRawFd,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -164,6 +165,13 @@ impl Drop for SocketServer {
         remove_if_same(&self.path, self.inode);
     }
 }
+/// Whether the other end of a socket or pipe has closed altogether. A client that only finished sending still wants its replies: that
+/// doesn't count, so this never asks about reading.
+pub fn hung_up(writer: &impl AsRawFd) -> bool {
+    let mut fd = libc::pollfd { fd: writer.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+    // One valid pollfd, and no waiting.
+    unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0 }
+}
 fn handle(mut stream: UnixStream, core: Arc<AppCore>, shared: bool, idle: Duration) -> io::Result<()> {
     // Darwin may inherit the listener nonblocking flag on accepted sockets.
     stream.set_nonblocking(false)?;
@@ -186,7 +194,9 @@ fn handle(mut stream: UnixStream, core: Arc<AppCore>, shared: bool, idle: Durati
         return Err(io::Error::other("Wrong profile"));
     }
     writeln!(stream, "{{\"ready\":true}}")?;
-    crate::serve(&mut Server::attach(core, shared), input, stream)
+    let peer = stream.try_clone()?;
+    let mut server = Server::attach(core, shared).with_hang_up(Arc::new(move || hung_up(&peer)));
+    crate::serve(&mut server, input, stream)
 }
 /// None only when no endpoint exists. Any existing-but-broken endpoint fails closed.
 /// Whether this process holds the profile's exclusive Vixen lock: the lock file is a regular file naming this pid on this machine.
@@ -301,12 +311,14 @@ pub fn connect(profile: &Path) -> io::Result<Option<UnixStream>> {
 /// A stdio bridge attached to someone else's session: copies `input` lines to the session and its replies to `output`.
 /// After `keepalive` without a write it sends a `ping` and drops the reply, so the session's idle limit closes the connection
 /// only when the bridge itself is gone or stuck, never because its MCP client is quiet. Returns when `input` ends and the
-/// session has answered everything sent before it.
+/// session has answered everything sent before it, or once `gone` says nobody reads `output` any more: hanging up then ends a render
+/// wait the client left behind.
 pub fn proxy(
     socket: UnixStream,
     mut input: impl BufRead,
     output: impl Write + Send + 'static,
     keepalive: Duration,
+    gone: impl Fn() -> bool,
 ) -> io::Result<()> {
     let writer = Arc::new(Mutex::new((socket.try_clone()?, Instant::now())));
     let reader = BufReader::new(socket.try_clone()?);
@@ -349,6 +361,14 @@ pub fn proxy(
     let shutdown = socket.shutdown(std::net::Shutdown::Write);
     forwarded?;
     shutdown?;
+    while !inbound.is_finished() {
+        if gone() {
+            // Already closed by the session: nothing left to hang up.
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
     inbound.join().map_err(|_| io::Error::other("socket reader failed"))?
 }
 fn copy_replies(mut reader: impl BufRead, mut output: impl Write) -> io::Result<()> {

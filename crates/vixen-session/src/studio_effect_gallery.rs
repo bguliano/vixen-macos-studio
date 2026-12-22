@@ -5,6 +5,7 @@ use super::{apply_add, confirm, filename, output, plan_add, string, uuid};
 use crate::{
     app::AppCore,
     sequence::SequenceSession,
+    studio_display::cancel,
     studio_preview::{self, Renderer},
 };
 use parking_lot::Mutex;
@@ -219,6 +220,7 @@ pub fn execute(core: &AppCore, a: &Value) -> Result<Value, String> {
         let mut scratch = image::RgbaImage::new(tile_w, tile_h);
         for (i, lit) in lit.iter_mut().enumerate() {
             for time in gallery.times(i, frames) {
+                cancel::check()?;
                 *lit = (*lit).max(gallery.renderer.paint(time, &mut scratch));
             }
         }
@@ -244,6 +246,7 @@ pub fn execute(core: &AppCore, a: &Value) -> Result<Value, String> {
             let y = LINE + GAP + i as u32 * cell_h;
             studio_preview::caption(&mut sheet, 3, y + tile_h.saturating_sub(10) / 2, &fit(&gallery.variants[i].label, chars));
             for (k, time) in gallery.times(i, frames).into_iter().enumerate() {
+                cancel::check()?;
                 lit[i] = lit[i].max(gallery.renderer.paint(time, &mut tile));
                 image::imageops::replace(&mut sheet, &tile, i64::from(label_w + GAP + k as u32 * cell_w), i64::from(y));
             }

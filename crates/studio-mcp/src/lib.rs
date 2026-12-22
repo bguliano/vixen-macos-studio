@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use vixen_session::app::AppCore;
 use vixen_session::setup::SetupSession;
+use vixen_session::studio_display::cancel;
 use vixen_session::studio_preview::geometry;
 
 pub const MAX_MESSAGE: usize = 1024 * 1024;
@@ -44,6 +45,8 @@ pub struct Server {
     listed_plugin_tools: Option<Vec<Value>>,
     /// The build of the vixen-studio-mcp bridge relaying this client, as it announced it (`BRIDGE_NOTIFICATION`).
     bridge: Option<Value>,
+    /// Whether this client has disconnected, asked while a render wait runs.
+    hang_up: Option<cancel::HangUp>,
 }
 impl Server {
     /// The live display when serving a core, otherwise the snapshot loaded at startup, with its revision.
@@ -76,6 +79,7 @@ impl Server {
             plugins: None,
             listed_plugin_tools: None,
             bridge: None,
+            hang_up: None,
         })
     }
     pub fn from_core(core: Arc<AppCore>) -> Self {
@@ -102,12 +106,23 @@ impl Server {
             plugins: None,
             listed_plugin_tools: None,
             bridge: None,
+            hang_up: None,
         }
     }
     /// Uses `host` instead of the shared plugin host (tests).
     pub fn with_plugin_host(mut self, host: &'static studio_plugins::PluginHost) -> Self {
         self.plugins = Some(host);
         self
+    }
+    /// Ends a render wait once `gone` says nobody is left to read the reply.
+    pub fn with_hang_up(mut self, gone: cancel::HangUp) -> Self {
+        self.hang_up = Some(gone);
+        self
+    }
+    /// Lists the call in Agent Activity, and lets it be cancelled, until the returned request ends.
+    fn begin_request(&self, tool: &str) -> Option<cancel::Request> {
+        let core = self.core.as_ref()?;
+        Some(cancel::Request::begin(core, self.client_id.as_deref().unwrap_or(""), tool, self.hang_up.clone()))
     }
     fn plugin_host(&self) -> Result<&'static studio_plugins::PluginHost, String> {
         match self.plugins {
@@ -183,6 +198,8 @@ impl Server {
                 tools.extend(studio_plugins::mcp::tools());
                 tools.push(send_test_frame_tool());
                 tools.push(required_tool());
+                tools.push(agent_requests_tool());
+                tools.push(agent_request_cancel_tool());
                 tools.push(controller_action_tool());
                 let plugin_tools = self.plugin_tools();
                 tools.extend(plugin_tools.iter().cloned());
@@ -208,6 +225,8 @@ impl Server {
                     && name != "patch_ranges"
                     && name != "controller_lights"
                     && name != "command_palette"
+                    && name != "agent_requests"
+                    && name != "agent_request_cancel"
                     && !vixen_session::studio_updates::is_tool(name)
                     && !vixen_session::studio_display::command_tools()
                         .iter()
@@ -216,19 +235,10 @@ impl Server {
                     return Some(error(id, -32602, "Unknown tool"));
                 }
                 let args = p.get("arguments").cloned().unwrap_or(json!({}));
-                if let Some(c) = &self.core {
-                    c.studio_display.activity("commandStarted", name);
-                }
+                let request = self.begin_request(name);
                 let outcome = self.call(name, &args);
-                if let Some(c) = &self.core {
-                    c.studio_display.activity(
-                        if outcome.is_ok() {
-                            "commandFinished"
-                        } else {
-                            "commandFailed"
-                        },
-                        name,
-                    );
+                if let Some(request) = request {
+                    request.finish(outcome.is_ok());
                 }
                 match outcome {
                     Ok(value) => {
@@ -283,9 +293,7 @@ impl Server {
             return None;
         }
         let args = p.get("arguments").cloned().unwrap_or(json!({}));
-        if let Some(c) = &self.core {
-            c.studio_display.activity("commandStarted", name);
-        }
+        let request = self.begin_request(name);
         let outcome = match self.plugin_host() {
             Err(why) => Err(format!("The plugin folder can't be opened: {why}")),
             Ok(host) if name.starts_with(studio_plugins::tools::PREFIX) => host.call_tool(name, args),
@@ -298,9 +306,8 @@ impl Server {
             }
         };
         let answer = outcome.unwrap_or_else(|message| json!({"content":[{"type":"text","text":message}],"isError":true}));
-        if let Some(c) = &self.core {
-            let failed = answer["isError"] == json!(true);
-            c.studio_display.activity(if failed { "commandFailed" } else { "commandFinished" }, name);
+        if let Some(request) = request {
+            request.finish(answer["isError"] != json!(true));
         }
         Some(answer)
     }
@@ -373,6 +380,20 @@ impl Server {
         result["pluginId"] = json!(plugin);
         Ok(result)
     }
+    /// What Agent Activity's Running list shows, and its Cancel button.
+    fn requests(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let cancelling = name == "agent_request_cancel";
+        let object = args.as_object().ok_or("arguments must be an object")?;
+        if let Some(key) = object.keys().find(|k| !(cancelling && *k == "requestId")) {
+            return Err(format!("Unknown argument {key}"));
+        }
+        if !cancelling {
+            return Ok(json!({"requests":self.core.as_ref().map_or(json!([]), |c| c.studio_display.running_requests()),"client":self.client_id}));
+        }
+        let id = args["requestId"].as_u64().ok_or("requestId must be an id from agent_requests")?;
+        let core = self.core.as_ref().ok_or("No requests are running")?;
+        core.studio_display.cancel_request(id, cancel::By::Agent)
+    }
     fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         if vixen_session::studio_live::tools()
             .iter()
@@ -419,6 +440,9 @@ impl Server {
             }
             let core = self.core.as_ref().unwrap();
             return core.studio_display.execute(core, name, args, true);
+        }
+        if name == "agent_requests" || name == "agent_request_cancel" {
+            return self.requests(name, args);
         }
         if name == "command_palette" {
             return vixen_session::studio_palette::execute(args);
@@ -504,6 +528,14 @@ impl Server {
 /// What the show window's missing-plugin banner reads.
 fn required_tool() -> Value {
     json!({"name":"plugin_required","description":"The plugins this show's controllers need (its SystemData/StudioPlugins.json, rewritten on every save) and whether each is ready: id, versionRange, installedVersion, state, satisfied, newerInstalled (a newer version than the range is installed: controller_configure moves each of its controllers to it, then a save updates the range) and, when not satisfied, message (\"Needs plugin … — not installed\"). The show window shows a banner while any isn't satisfied.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}})
+}
+
+fn agent_requests_tool() -> Value {
+    json!({"name":"agent_requests","description":"The requests agents are running in this session right now, on every connection, as the toolbar's Agent Activity lists them: id, tool, client, cancellable, cancelling. client at the top level is this connection. This call lists itself. A connection serves one call at a time, so watch a long call from a second one.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}})
+}
+
+fn agent_request_cancel_tool() -> Value {
+    json!({"name":"agent_request_cancel","description":"Cancel a running request by its id from agent_requests, from another connection, as Agent Activity's Cancel button does. Only the ones listed as cancellable: sequence_render (the wait ends; effects already queued still render), previews, analyses and exports (no file is written, and an earlier one of that name stays). The cancelled call returns an error at its next step. Cancel only requests you started.","inputSchema":{"type":"object","properties":{"requestId":{"type":"integer","minimum":1,"description":"id from agent_requests."}},"required":["requestId"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}})
 }
 
 fn controller_action_tool() -> Value {

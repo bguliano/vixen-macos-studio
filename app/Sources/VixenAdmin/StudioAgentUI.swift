@@ -4,7 +4,7 @@ import VixenBridge
 import VixenKit
 
 /// The show window's agent status: hidden while no agent is connected, "Agent Connected" once one is, and
-/// "Agent: <tool>" while it works. Click for the recent actions; agent edits undo from the Edit menu like your own.
+/// "Agent: <tool>" while it works. Click for what's running, with Cancel, and the recent actions; agent edits undo from the Edit menu like your own.
 struct StudioAgentStatusButton: View {
     let activity: StudioAgentActivity
     @State private var showingActions = false
@@ -20,15 +20,26 @@ struct StudioAgentStatusButton: View {
                 }
             }
             .labelStyle(.titleAndIcon)
-            .help("An AI agent is connected through MCP. Click to see what it has done.")
+            .help("An AI agent is connected through MCP. Click to see what it is doing, cancel it, or see what it has done.")
             .popover(isPresented: $showingActions, arrowEdge: .bottom) {
                 StudioAgentActionsList(activity: activity)
+            }
+            .onAppear {
+                // `{ "action": "studioAgentActivity", "name": "show" }` opens or closes the popover; any answer lists what it shows.
+                guard UITestHarness.isActive else { return }
+                UITestHarness.customActions["studioAgentActivity"] = { step in
+                    if let name = step.name { showingActions = name == "show" }
+                    let running = activity.requests.map { "\($0.tool)\($0.cancellable ? " cancellable" : "")\($0.cancelling ? " cancelling" : "")" }
+                    let recent = activity.recentActions.map { "\($0.command) \($0.cancelled ? "cancelled" : $0.succeeded ? "ok" : "failed")" }
+                    return (true, "running: \(running.joined(separator: ", ")) | recent: \(recent.joined(separator: ", "))")
+                }
             }
         }
     }
 }
 
 private struct StudioAgentActionsList: View {
+    @Environment(AdminModel.self) private var admin
     let activity: StudioAgentActivity
 
     var body: some View {
@@ -39,6 +50,31 @@ private struct StudioAgentActionsList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
+            if !activity.requests.isEmpty {
+                Text("Running")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                ForEach(activity.requests) { request in
+                    HStack {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(StudioAgentText.toolName(request.tool))
+                        Spacer()
+                        if request.cancellable {
+                            Button(request.cancelling ? "Cancelling…" : "Cancel") {
+                                if let core = admin.app.core { activity.cancel(request, core: core) }
+                            }
+                            .controlSize(.small)
+                            .disabled(request.cancelling)
+                            .help(request.tool == "sequence_render"
+                                ? "Stop the agent waiting for this render. Effects already queued still render."
+                                : "Stop this and tell the agent you cancelled it. No file is written.")
+                            .accessibilityLabel("Cancel \(StudioAgentText.toolName(request.tool))")
+                        }
+                    }
+                }
+                Divider()
+            }
             if activity.recentActions.isEmpty {
                 Text("No actions yet.")
                     .foregroundStyle(.secondary)
@@ -46,9 +82,14 @@ private struct StudioAgentActionsList: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(activity.recentActions.reversed()) { action in
-                            Label(StudioAgentText.toolName(action.summary),
-                                  systemImage: action.succeeded ? "checkmark.circle" : "exclamationmark.triangle")
-                                .foregroundStyle(action.succeeded ? Color.primary : Color.orange)
+                            if action.cancelled {
+                                Label("\(StudioAgentText.toolName(action.summary)), cancelled", systemImage: "xmark.circle")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Label(StudioAgentText.toolName(action.summary),
+                                      systemImage: action.succeeded ? "checkmark.circle" : "exclamationmark.triangle")
+                                    .foregroundStyle(action.succeeded ? Color.primary : Color.orange)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

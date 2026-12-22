@@ -78,7 +78,7 @@ fn proxied(tag: &str, keepalive: std::time::Duration) -> (std::os::unix::net::Un
     let socket = studio_mcp::socket::connect(&root).unwrap().unwrap();
     let (client, bridge_in) = UnixStream::pair().unwrap();
     let (bridge_out, client_out) = UnixStream::pair().unwrap();
-    std::thread::spawn(move || studio_mcp::socket::proxy(socket, BufReader::new(bridge_in), bridge_out, keepalive));
+    std::thread::spawn(move || studio_mcp::socket::proxy(socket, BufReader::new(bridge_in), bridge_out, keepalive, || false));
     client_out.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     (client, BufReader::new(client_out), root, server, core)
 }
@@ -153,6 +153,123 @@ fn a_client_over_the_limit_is_told_why() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(studio_mcp::socket::connect(&root).unwrap().is_some(), "a freed slot takes the next client");
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn send(stream: &mut impl Write, id: u32, method: &str, params: Value) {
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+}
+fn reply(reader: &mut impl BufRead) -> Value {
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap_or(Value::Null)
+}
+fn initialize(stream: &mut impl Write, reader: &mut impl BufRead) {
+    send(stream, 1, "initialize", json!({"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}));
+    assert!(reply(reader)["result"].is_object());
+}
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+/// A session whose one sequence has an effect that never finishes rendering, and that sequence's id.
+fn stuck_render(tag: &str) -> (std::path::PathBuf, Arc<vixen_session::app::AppCore>, studio_mcp::socket::SocketServer, Value) {
+    use vixen_session::studio_sequence::{execute, find};
+    let root = std::env::temp_dir().join(format!("studio-stuck-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let core = Arc::new(vixen_session::app::AppCore::open(root.clone(), true).unwrap());
+    let server = studio_mcp::socket::start_headless_idle(&core, std::time::Duration::from_secs(30)).unwrap();
+    let target = core.studio_display.execute(&core, "element_create", &json!({"name":"Light"}), false).unwrap()["result"]["ids"][0].clone();
+    let id = execute(&core, "sequence_create", &json!({"lengthMs":10000}), true).unwrap()["sequenceId"].clone();
+    let pulse = vixen_effect_registry::all().iter().find(|d| d.name == "Pulse").unwrap().type_id.to_string();
+    execute(&core, "effect_add", &json!({"sequenceId":id,"typeId":pulse,"targetId":target,"startMs":0,"durationMs":400}), true).unwrap();
+    execute(&core, "sequence_render", &json!({"sequenceId":id}), true).unwrap();
+    let shared = find(&core, id.as_str().unwrap().parse().unwrap()).unwrap();
+    vixen_session::studio_sequence::hang_renders(&shared);
+    drop(shared);
+    (root, core, server, id)
+}
+fn rendering(core: &vixen_session::app::AppCore) -> bool {
+    core.studio_display.running_requests()[0]["tool"] == "sequence_render"
+}
+
+#[test]
+fn a_render_wait_ends_when_its_client_disconnects_but_not_when_it_only_stops_sending() {
+    let (root, core, server, id) = stuck_render("gone");
+    let mut stream = studio_mcp::socket::connect(&root).unwrap().unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    initialize(&mut stream, &mut reader);
+    send(&mut stream, 2, "tools/call", json!({"name":"sequence_render","arguments":{"sequenceId":id}}));
+    wait_until("the wait starts", || rendering(&core));
+    // What a script piping its requests in does: it still wants the reply.
+    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(rendering(&core), "a half-closed client is still waiting");
+    drop(reader);
+    drop(stream);
+    wait_until("the wait ends and frees the client's slot", || !rendering(&core) && server.clients() == 0);
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_bridge_hangs_up_once_nobody_reads_its_replies() {
+    use std::process::{Command, Stdio};
+    let (root, core, server, id) = stuck_render("bridge");
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_vixen-studio-mcp"))
+        .arg("--profile")
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = bridge.stdin.take().unwrap();
+    let mut replies = BufReader::new(bridge.stdout.take().unwrap());
+    initialize(&mut client, &mut replies);
+    send(&mut client, 2, "tools/call", json!({"name":"sequence_render","arguments":{"sequenceId":id}}));
+    wait_until("the wait starts", || rendering(&core));
+    drop(client);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(rendering(&core), "the client still reads");
+    drop(replies);
+    wait_until("the wait ends", || !rendering(&core) && server.clients() == 0);
+    bridge.wait().unwrap();
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn another_connection_lists_and_cancels_a_running_request() {
+    let (root, core, server, id) = stuck_render("cancel");
+    let mut stream = studio_mcp::socket::connect(&root).unwrap().unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    initialize(&mut stream, &mut reader);
+    send(&mut stream, 2, "tools/call", json!({"name":"sequence_render","arguments":{"sequenceId":id}}));
+    wait_until("the wait starts", || rendering(&core));
+
+    let mut other = studio_mcp::socket::connect(&root).unwrap().unwrap();
+    other.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut answers = BufReader::new(other.try_clone().unwrap());
+    initialize(&mut other, &mut answers);
+    send(&mut other, 2, "tools/call", json!({"name":"agent_requests","arguments":{}}));
+    let listed: Value = serde_json::from_str(reply(&mut answers)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(listed["requests"][0]["tool"], "sequence_render", "{listed}");
+    assert_eq!(listed["requests"][1]["tool"], "agent_requests", "{listed}");
+    assert_eq!(listed["requests"][1]["cancellable"], false, "{listed}");
+    send(&mut other, 3, "tools/call", json!({"name":"agent_request_cancel","arguments":{"requestId":listed["requests"][0]["id"]}}));
+    assert_eq!(reply(&mut answers)["result"]["isError"], false);
+
+    let ended = reply(&mut reader);
+    assert_eq!(ended["result"]["isError"], true, "{ended}");
+    assert!(ended["result"]["content"][0]["text"].as_str().unwrap().contains("Cancelled by an agent"), "{ended}");
+    send(&mut stream, 3, "tools/call", json!({"name":"sequence_status","arguments":{"sequenceId":id}}));
+    assert_eq!(reply(&mut reader)["result"]["isError"], false, "the connection carries on");
     drop(server);
     let _ = std::fs::remove_dir_all(root);
 }

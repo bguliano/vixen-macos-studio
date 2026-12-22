@@ -6,6 +6,9 @@ use std::{collections::VecDeque, sync::Arc};
 use uuid::Uuid;
 use vixen_io::SystemData;
 
+#[path = "studio_cancel.rs"]
+pub mod cancel;
+
 const HISTORY_LIMIT: usize = 20;
 #[derive(Clone, Debug)]
 pub struct StudioEvent {
@@ -66,7 +69,7 @@ struct State {
 #[derive(Default)]
 struct Activity {
     clients: std::collections::BTreeSet<String>,
-    tools: Vec<String>,
+    running: Vec<cancel::Running>,
 }
 #[derive(Default)]
 pub struct StudioDisplay {
@@ -187,12 +190,6 @@ impl StudioDisplay {
                 "clientDisconnected" => {
                     activity.clients.remove(&event.command);
                 }
-                "commandStarted" => activity.tools.push(event.command.clone()),
-                "commandFinished" | "commandFailed" => {
-                    if let Some(index) = activity.tools.iter().position(|t| t == &event.command) {
-                        activity.tools.remove(index);
-                    }
-                }
                 _ => {}
             }
             events.push_back(event.clone());
@@ -208,7 +205,7 @@ impl StudioDisplay {
     pub fn activity_snapshot(&self) -> Value {
         let events = self.events.lock();
         let activity = self.activity_state.lock();
-        json!({"revision":events.back().map_or(0,|e|e.revision),"clients":activity.clients.iter().collect::<Vec<_>>(),"tools":activity.tools,"actions":events.iter().filter(|e|matches!(e.kind.as_str(),"commandFinished"|"commandFailed")).map(|e|json!({"id":e.revision,"command":e.command,"summary":e.command,"succeeded":e.kind=="commandFinished"})).collect::<Vec<_>>()})
+        json!({"revision":events.back().map_or(0,|e|e.revision),"clients":activity.clients.iter().collect::<Vec<_>>(),"tools":activity.running.iter().map(cancel::Running::tool).collect::<Vec<_>>(),"requests":activity.running.iter().map(cancel::Running::json).collect::<Vec<_>>(),"actions":events.iter().filter(|e|matches!(e.kind.as_str(),"commandFinished"|"commandFailed"|"commandCancelled")).map(|e|json!({"id":e.revision,"command":e.command,"summary":e.command,"succeeded":e.kind=="commandFinished","cancelled":e.kind=="commandCancelled"})).collect::<Vec<_>>()})
     }
     pub fn history(&self) -> Value {
         let s = self.state.lock();

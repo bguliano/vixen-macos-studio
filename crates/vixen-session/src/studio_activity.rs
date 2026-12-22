@@ -57,18 +57,20 @@ impl Group {
 }
 
 /// Evaluates the schedule at each of `times` and fills every group's series. A group with no lights is never lit.
-pub fn measure(renderer: &mut Renderer, times: &[f64], level: f32, groups: &mut [Group]) {
+pub fn measure(renderer: &mut Renderer, times: &[f64], level: f32, groups: &mut [Group]) -> Result<(), String> {
     let mut levels = Vec::new();
     for group in groups.iter_mut() {
         group.series = Vec::with_capacity(times.len());
     }
     for &time in times {
+        crate::studio_display::cancel::check()?;
         renderer.levels(time, &mut levels);
         for group in groups.iter_mut() {
             let lit = group.lights.iter().filter(|&&i| levels[i] >= level).count();
             group.series.push(if group.lights.is_empty() { 0.0 } else { lit as f32 / group.lights.len() as f32 });
         }
     }
+    Ok(())
 }
 
 /// A run of dark frames: from the first dark frame's time to the next lit frame's (or the span's end).

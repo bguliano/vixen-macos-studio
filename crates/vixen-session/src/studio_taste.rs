@@ -345,7 +345,7 @@ fn top(bins: &[f64; 9], total: f64, sums: Option<&[[f64; 3]; 9]>) -> Vec<Value> 
 }
 
 /// Samples the schedule at `times` and checks groups[0] (the preview or the scope) and every other group.
-pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[activity::Group], input: &Input) -> Value {
+pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[activity::Group], input: &Input) -> Result<Value, String> {
     let palette: Vec<[f32; 3]> = input.palette.iter().filter_map(|h| parse_hex(h)).collect();
     let mut lit: Vec<Vec<f32>> = vec![Vec::with_capacity(times.len()); groups.len()];
     let mut changes: Vec<Vec<bool>> = vec![Vec::with_capacity(times.len()); groups.len()];
@@ -353,6 +353,7 @@ pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[ac
     let mut tallies: Vec<Tally> = input.sections.iter().map(|_| Tally::default()).collect();
     let (mut colors, mut previous) = (Vec::new(), Vec::new());
     for (f, &time) in times.iter().enumerate() {
+        crate::studio_display::cancel::check()?;
         renderer.colors(time, &mut colors);
         for (g, group) in groups.iter().enumerate() {
             let lights = group.indices();
@@ -498,7 +499,7 @@ pub fn analyze(renderer: &mut Renderer, times: &[f64], end_ms: f64, groups: &[ac
     if !input.palette.is_empty() {
         main["palette"] = json!(input.palette);
     }
-    main
+    Ok(main)
 }
 
 #[cfg(test)]

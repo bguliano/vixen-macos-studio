@@ -216,6 +216,11 @@ impl VixenCore {
     pub fn studio_agent_snapshot(&self) -> String {
         self.inner.studio_display.activity_snapshot().to_string()
     }
+    /// Agent Activity's Cancel: asks a running request (an id from `studio_agent_snapshot`'s requests) to stop. False when it has already
+    /// finished or can't be cancelled.
+    pub fn studio_cancel_agent_request(&self, id: u64) -> bool {
+        self.inner.studio_display.cancel_request(id, vixen_session::studio_display::cancel::By::User).is_ok()
+    }
     pub fn studio_mcp_is_running(&self) -> bool {
         self.inner.studio_display.runtime.lock().is_some()
     }

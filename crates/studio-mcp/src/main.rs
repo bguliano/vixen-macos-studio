@@ -134,10 +134,15 @@ fn host(root: &Path) -> Result<Host, Box<dyn std::error::Error>> {
     Ok(Host { endpoint, core, _held: held })
 }
 
+/// Whether the MCP client has closed its end of stdout.
+fn client_gone() -> bool {
+    studio_mcp::socket::hung_up(&std::io::stdout())
+}
+
 fn proxy(mut socket: UnixStream) -> Result<(), Box<dyn std::error::Error>> {
     // Tell the session this bridge's own build, which can differ from the app's (studio_status' bridge).
     writeln!(socket, "{}", studio_mcp::bridge_notification())?;
-    studio_mcp::socket::proxy(socket, std::io::stdin().lock(), std::io::stdout(), studio_mcp::socket::KEEPALIVE)?;
+    studio_mcp::socket::proxy(socket, std::io::stdin().lock(), std::io::stdout(), studio_mcp::socket::KEEPALIVE, client_gone)?;
     Ok(())
 }
 
@@ -150,7 +155,7 @@ fn stdio(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         // Another bridge may have taken the lock a moment ago and be about to serve.
         Err(error) => return proxy(attach_within(root, Duration::from_secs(3))?.ok_or(error)?),
     };
-    let mut server = studio_mcp::Server::attach(host.core.clone(), false);
+    let mut server = studio_mcp::Server::attach(host.core.clone(), false).with_hang_up(Arc::new(client_gone));
     studio_mcp::serve(&mut server, std::io::stdin().lock(), std::io::stdout().lock())?;
     drop(server);
     // Scripts that attached to this session keep it until they disconnect.

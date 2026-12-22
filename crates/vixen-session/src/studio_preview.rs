@@ -4,6 +4,7 @@
 use crate::{
     app::AppCore,
     sequence::{RenderWait, SequenceSession},
+    studio_display::cancel,
 };
 use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
@@ -74,6 +75,7 @@ pub struct Renderer {
 pub(crate) fn rendered<'a>(core: &AppCore, shared: &'a Mutex<SequenceSession>) -> Result<MutexGuard<'a, SequenceSession>, String> {
     shared.lock().render_all_dirty();
     loop {
+        cancel::check()?;
         if core.studio_display.is_stopped() {
             return Err("Profile is closing".into());
         }
@@ -610,7 +612,7 @@ pub fn video(
     // Dead air across the whole preview at the default thresholds, from the same schedule: cheap next to painting.
     let thresholds = activity::Thresholds::DEFAULT;
     let mut whole = [activity::Group::whole(&renderer)];
-    activity::measure(&mut renderer, &times, thresholds.level, &mut whole);
+    activity::measure(&mut renderer, &times, thresholds.level, &mut whole)?;
     let (dark, dark_ms) = activity::dark_json(&times, range.end_ms, &whole[0].series, thresholds);
     Ok(json!({
         "path": path,
@@ -696,7 +698,7 @@ pub fn activity(
     let mut groups = vec![activity::Group::whole(&renderer)];
     groups.extend(elements.iter().map(|(id, name, under)| activity::Group::of(&renderer, *id, name.clone(), under)));
     let times: Vec<f64> = range.times().collect();
-    activity::measure(&mut renderer, &times, thresholds.level, &mut groups);
+    activity::measure(&mut renderer, &times, thresholds.level, &mut groups)?;
     let mut out = activity::group_json(&groups[0], &times, range.end_ms, thresholds, series);
     out["previewId"] = json!(range.preview_id.to_string());
     out["startMs"] = json!(range.start_ms);
@@ -732,7 +734,7 @@ pub fn analyze(
     let mut groups = vec![main];
     groups.extend(elements.iter().map(|(id, name, under)| activity::Group::of(&renderer, *id, name.clone(), under)));
     let times: Vec<f64> = range.times().collect();
-    let mut out = taste::analyze(&mut renderer, &times, range.end_ms, &groups, input);
+    let mut out = taste::analyze(&mut renderer, &times, range.end_ms, &groups, input)?;
     out["previewId"] = json!(range.preview_id.to_string());
     out["startMs"] = json!(range.start_ms);
     out["endMs"] = json!(range.end_ms);
@@ -782,6 +784,7 @@ pub fn sheet(
     let mut tile = image::RgbaImage::new(tile_w, tile_h);
     let mut lit = 0usize;
     for (i, time) in times.iter().enumerate() {
+        cancel::check()?;
         lit = lit.max(renderer.paint(*time, &mut tile));
         let (x, y) = (
             GAP + (i as u32 % columns) * cell_w,
@@ -855,6 +858,7 @@ pub fn section_sheet(
         caption(&mut sheet, GAP + 1, top + 1, &header);
         let mut illuminated = Vec::with_capacity(row.times.len());
         for (i, time) in row.times.iter().enumerate() {
+            cancel::check()?;
             let count = renderer.paint(*time, &mut tile);
             lit = lit.max(count);
             illuminated.push(count);

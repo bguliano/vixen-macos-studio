@@ -326,6 +326,10 @@ fn encode(
     let (mut frames, mut video_done, mut audio_done) = (0usize, false, audio.is_none());
     // Feed both inputs as each becomes ready: the writer interleaves them and stalls one that runs ahead.
     while !(video_done && audio_done) {
+        if let Err(cancelled) = crate::studio_display::cancel::check() {
+            unsafe { writer.cancelWriting() };
+            return Err(cancelled);
+        }
         let mut progressed = false;
         if !video_done && unsafe { video.isReadyForMoreMediaData() } {
             let buffer = pixel_buffer(width as usize, height as usize)?;
