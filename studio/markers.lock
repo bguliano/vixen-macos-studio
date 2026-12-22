@@ -2479,6 +2479,10 @@
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "71eeca2dd233139f"
  },
+ "line:crates/vixen-session/src/lib.rs:83a66c75e0daeda4": {
+  "file": "crates/vixen-session/src/lib.rs",
+  "hash": "83a66c75e0daeda4"
+ },
  "line:crates/vixen-session/src/lib.rs:88d1393c937905ed": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "88d1393c937905ed"

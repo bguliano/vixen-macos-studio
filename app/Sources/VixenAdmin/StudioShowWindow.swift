@@ -98,6 +98,23 @@ struct StudioShowWindow: View {
                     step.name == "on" ? admin.startExecution() : admin.stopExecution()
                     return (true, nil)
                 }
+                // `{ "action": "studioMainThread", "name": "freeze", "seconds": 6 }` blocks the main thread, and `modal` holds an alert
+                // open as long, which isn't a freeze: for the watchdog's check (`scripts/check_studio_watchdog.py`).
+                UITestHarness.customActions["studioMainThread"] = { step in
+                    let seconds = step.seconds ?? 5
+                    switch step.name {
+                    case "freeze": studioFreezeForTest(seconds)
+                    case "modal":
+                        let timer = Timer(timeInterval: seconds, repeats: false) { _ in MainActor.assumeIsolated { NSApp.abortModal() } }
+                        RunLoop.main.add(timer, forMode: .common)
+                        let alert = NSAlert()
+                        alert.messageText = "Watchdog check"
+                        alert.runModal()
+                        alert.window.orderOut(nil)
+                    default: return (false, "freeze or modal")
+                    }
+                    return (true, nil)
+                }
             }
         }
         .task { await admin.start() }
@@ -699,4 +716,10 @@ struct StudioAreaPane: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
+
+/// Its own function, so the check can look for its name in the logged stack.
+@inline(never)
+private func studioFreezeForTest(_ seconds: Double) {
+    Thread.sleep(forTimeInterval: seconds)
 }

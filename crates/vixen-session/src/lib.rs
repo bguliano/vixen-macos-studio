@@ -108,6 +108,8 @@ pub mod studio_schedule; // STUDIO: the Schedule pane's live show and schedule e
 
 pub mod studio_heartbeat; // STUDIO: memory heartbeat and unclean-exit report in the logs
 
+pub mod studio_watchdog; // STUDIO: logs the main thread's stack when the windows freeze (B156)
+
 pub mod studio_diagnostics; // STUDIO: reusable agent and UI profile diagnostics
 
 pub mod studio_paths; // STUDIO: protect profile output and backup boundaries

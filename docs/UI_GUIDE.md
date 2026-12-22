@@ -163,6 +163,10 @@ keyboard (`focus timeline|graph|designer`), reports what VoiceOver would read (`
 `access-<canvas>.txt`), and lists or runs the selected item's menu (`menu`, `choose`); `scripts/check_studio_access.py`
 drives all three with keys only.
 
+**Freezes:** when the main thread doesn't answer for three seconds, `studio_watchdog.rs` logs its stack once and then how long
+the freeze lasted, both as warnings from `VixenApplication.Program`. Look there first when a window hung. A frame without a
+name shows its offset in the binary, for `atos`. `scripts/check_studio_watchdog.py` checks it in the app.
+
 Set `VIXEN_UI_TEST_TRACE=1` to log each step before and after it runs when diagnosing a stalled script. The in-process accessibility reader handles both plain and attributed text returned by SwiftUI; some offscreen icon controls are still absent from that tree, so use posted native pointer events and verify their resulting state when label lookup cannot reach them.
 
 Tests must not make sound or send anything to hardware or the network. The harness sets `VIXEN_MUTE=1`, and output controllers stay stopped unless a test starts them.

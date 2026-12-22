@@ -2,6 +2,7 @@
 //! in the logs. Every 30 seconds the app writes its pid and memory footprint to `studio-heartbeat` in the logs folder, and logs the
 //! footprint whenever it has grown by 512 MB since the last line. A clean shutdown removes the file; the next launch that finds it
 //! naming a process that no longer exists logs that the previous session ended without shutting down, with its last footprint.
+//! The main-thread watchdog (`studio_watchdog`) starts and stops with it, since this thread keeps beating through a frozen window.
 use crate::logging;
 use std::{
     fs,
@@ -114,10 +115,12 @@ pub fn start() {
             std::thread::sleep(INTERVAL);
         }
     });
+    crate::studio_watchdog::start();
 }
 
 /// A clean shutdown: no more beats, and no leftover for the next launch to report.
 pub fn stop() {
+    crate::studio_watchdog::stop();
     RUNNING.store(false, Ordering::Release);
     if let Some(path) = PATH.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = fs::remove_file(path);

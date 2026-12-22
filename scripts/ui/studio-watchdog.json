@@ -1,0 +1,38 @@
+{
+  "steps": [
+    {
+      "action": "wait",
+      "seconds": 5
+    },
+    {
+      "action": "studioMainThread",
+      "name": "modal",
+      "seconds": 6
+    },
+    {
+      "action": "wait",
+      "seconds": 2
+    },
+    {
+      "action": "studioMainThread",
+      "name": "freeze",
+      "seconds": 6
+    },
+    {
+      "action": "wait",
+      "seconds": 3
+    },
+    {
+      "action": "studioMainThread",
+      "name": "freeze",
+      "seconds": 2
+    },
+    {
+      "action": "wait",
+      "seconds": 2
+    },
+    {
+      "action": "quit"
+    }
+  ]
+}
