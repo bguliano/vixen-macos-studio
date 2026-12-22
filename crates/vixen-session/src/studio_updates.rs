@@ -9,7 +9,6 @@ use crate::execution::ExecutionState;
 use serde_json::{json, Value};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use vixen_engine::Transport;
 
 /// Starts a check for update information in the app. It returns at once; the result arrives through [`publish`].
 pub type CheckHook = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
@@ -56,12 +55,14 @@ pub fn register_check(hook: CheckHook) {
     *store().hook.lock().unwrap_or_else(|p| p.into_inner()) = Some(hook);
 }
 
-/// Whether a show is running, for the updater: a sequence or a scheduled show playing (or paused mid-show), or Live
-/// Output on. While either is true the updater keeps its prompt and relaunch for later.
+/// Whether a show is running, for the updater: a sequence or a scheduled show playing (or paused mid-show), live effects
+/// lit (from the web page or a preview), or Live Output on. While any is true the updater keeps its prompt and relaunch
+/// for later. The web server's live context is registered as long as the server runs, so an idle one doesn't count.
 pub fn show_activity(core: &AppCore) -> Value {
-    let playing = core.playback.context_states().iter().any(|c| c.transport != Transport::Stopped);
+    let playing = !core.playback.sequence_states().is_empty();
+    let live_effects = core.live.has_effects();
     let live_output = core.playback.execution_state() != ExecutionState::Closed;
-    json!({"playing": playing, "liveOutput": live_output, "busy": playing || live_output})
+    json!({"playing": playing, "liveEffects": live_effects, "liveOutput": live_output, "busy": playing || live_effects || live_output})
 }
 
 fn current() -> Result<Value, String> {
@@ -82,7 +83,7 @@ fn no_arguments(args: &Value) -> Result<(), String> {
 pub fn tools() -> Vec<Value> {
     let status = json!({"type":"object","properties":{},"additionalProperties":false});
     vec![
-        json!({"name":"app_update_status","description":"Vixen Studio's automatic updates, as Settings ▸ General ▸ Updates shows them: enabled (false in builds without an update feed), currentVersion and currentBuild, automaticallyChecks and checkIntervalHours, automaticallyDownloads (install updates without asking), lastCheck, checking, available (the newer version the last check found: version, build, title, notesUrl; null when up to date), deferred (a scheduled update kept as a reminder because a sequence plays or Live Output is on), showRunning, waitingForShowToStop (an accepted install waiting to relaunch), readyToInstallOnQuit and lastError. Needs the running app. Read-only.","inputSchema":status,"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}}),
+        json!({"name":"app_update_status","description":"Vixen Studio's automatic updates, as Settings ▸ General ▸ Updates shows them: enabled (false in builds without an update feed), currentVersion and currentBuild, automaticallyChecks and checkIntervalHours, automaticallyDownloads (install updates without asking), lastCheck, checking, available (the newer version the last check found: version, build, title, notesUrl; null when up to date), deferred (a scheduled update kept as a reminder because a sequence plays, live effects are lit or Live Output is on), showRunning, waitingForShowToStop (an accepted install waiting to relaunch), readyToInstallOnQuit and lastError. Needs the running app. Read-only.","inputSchema":status,"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}}),
         json!({"name":"app_update_check","description":"Ask Vixen Studio's updater to check its feed now and wait for the answer (up to 45 s); returns app_update_status afterwards. It only checks: nothing is downloaded or installed, and no window opens. Installing, and the automatic-install switch, stay the user's. An update already showing or installing is reported in lastError; refused in builds without an update feed. Needs the running app.","inputSchema":status,"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":true}}),
     ]
 }
@@ -178,5 +179,45 @@ mod tests {
         assert_eq!(check(Duration::from_millis(10)).unwrap_err(), "An update is already in progress.");
         register_check(Box::new(|| Ok(())));
         assert!(check(Duration::from_millis(20)).unwrap_err().contains("didn't finish in time"));
+    }
+
+    #[test]
+    fn an_idle_live_context_is_not_a_running_show() {
+        use crate::sequence::SequenceSession;
+        use vixen_core::{Color, TimeSpan};
+
+        let root = std::env::temp_dir().join(format!("studio-updates-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let core = AppCore::open(root.clone(), true).unwrap();
+        let idle = json!({"playing":false,"liveEffects":false,"liveOutput":false,"busy":false});
+        assert_eq!(show_activity(&core), idle);
+
+        // What the web server keeps registered for as long as it runs.
+        core.live.ensure(&core, "Web Server");
+        assert_eq!(core.playback.context_states().len(), 1);
+        assert_eq!(show_activity(&core), idle);
+
+        // Lights someone turned on do count, until they're off again.
+        core.live.state_preview(&core, &[(uuid::Uuid::new_v4(), Color::RED, false)]);
+        assert_eq!(show_activity(&core), json!({"playing":false,"liveEffects":true,"liveOutput":false,"busy":true}));
+        core.live.clear("State Preview");
+        assert_eq!(show_activity(&core), idle);
+
+        // A scheduled song counts, playing or paused.
+        let session = SequenceSession::new_untitled(&core.session_environment());
+        let song = core.playback.start_named_context("Song", "Song.tim", session.schedule(), None, TimeSpan::from_secs(60.0));
+        assert_eq!(show_activity(&core)["playing"], true);
+        song.pause();
+        assert_eq!(show_activity(&core)["busy"], true);
+        song.stop();
+        assert_eq!(show_activity(&core), idle);
+
+        core.execution().open();
+        core.live.ensure(&core, "Web Server");
+        assert_eq!(show_activity(&core), json!({"playing":false,"liveEffects":false,"liveOutput":true,"busy":true}));
+        core.execution().close();
+        assert_eq!(show_activity(&core), idle);
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

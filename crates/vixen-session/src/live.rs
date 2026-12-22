@@ -116,6 +116,13 @@ impl LiveContexts {
         if let Some(context) = self.shared.groups.lock().get_mut(&Self::name(name)) { context.effects.clear(); context.publish(); }
     }
 
+    // STUDIO-BEGIN live-has-effects: the updater waits for lit live effects, not for the web server's idle context (B161)
+    /// Whether any live context has something lit. A context with no effects stays registered and Playing while its owner runs.
+    pub fn has_effects(&self) -> bool {
+        self.shared.groups.lock().values().any(|context| !context.effects.is_empty() && !context.playback.is_finished())
+    }
+    // STUDIO-END live-has-effects
+
     pub fn release(&self, name: &str) { self.shared.groups.lock().remove(&Self::name(name)); }
     pub fn release_all(&self) { self.shared.groups.lock().clear(); }
 

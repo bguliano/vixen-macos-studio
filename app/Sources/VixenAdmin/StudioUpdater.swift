@@ -62,7 +62,7 @@ public final class StudioUpdater: NSObject {
         studioUpdatesRegister(checker: StudioUpdateCheckHook())
         publish()
         // Sparkle checks as soon as it starts when a check is due. Start it once the show has loaded, so it can tell
-        // whether a sequence plays or Live Output is on (the profile opens Live Output as it loads).
+        // whether a sequence plays, live effects are lit or Live Output is on (the profile opens Live Output as it loads).
         Task { [weak self] in
             while self?.app?.core == nil {
                 try? await Task.sleep(for: .milliseconds(500))
@@ -120,12 +120,13 @@ public final class StudioUpdater: NSObject {
 
     // MARK: Shows
 
-    /// Why a show is running ("A sequence is playing", "Live Output is on"), or nil when none is.
+    /// Why a show is running ("A sequence is playing", "Live effects are on", "Live Output is on"), or nil when none is.
     private var showRunningReason: String? {
         guard let core = app?.core else { return "Vixen Studio is still loading the show" }
         guard let data = core.studioShowActivity().data(using: .utf8),
               let activity = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         if activity["playing"] as? Bool == true { return "A sequence is playing" }
+        if activity["liveEffects"] as? Bool == true { return "Live effects are on" }
         if activity["liveOutput"] as? Bool == true { return "Live Output is on" }
         return nil
     }

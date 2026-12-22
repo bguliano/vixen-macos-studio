@@ -347,6 +347,10 @@
   "file": "app/Sources/VixenSequencer/SequencerLipSync.swift",
   "hash": "49eea8b2488965f3"
  },
+ "block:live-has-effects": {
+  "file": "crates/vixen-session/src/live.rs",
+  "hash": "6e35ae7ce15a2d7f"
+ },
  "block:lyric-map-word": {
   "file": "app/Sources/VixenMarks/LyricConverterView.swift",
   "hash": "9c9a8f58e158ae5a"
