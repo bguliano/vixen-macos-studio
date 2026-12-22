@@ -6,7 +6,7 @@
 
 use crate::app::AppCore;
 use crate::export::{audio_file_name, ExportPause, ExportRequest, PreparedExport};
-use crate::sequence::SequenceSession;
+use crate::sequence::{RenderWait, SequenceSession};
 use crate::sequencer::format_timespan_raw;
 use parking_lot::Mutex;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -471,25 +471,9 @@ fn write_controller_file(job: &ExportJobSpec, sequence_length: &str) -> Result<O
 }
 
 /// Like `SequenceSession::wait_for_renders`, but holding the session's lock only for moments, so the sequencer window stays responsive
-/// while the last effects render. Gives up when the run is cancelled.
+/// while the last effects render. Gives up when the run is cancelled or the sequence closes; `PreparedExport::prepare` reports the latter.
 fn wait_for_renders(session: &Mutex<SequenceSession>, cancel: &AtomicBool) {
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        {
-            let mut session = session.lock();
-            session.apply_finished_renders();
-            if session.unrendered_count() == 0 {
-                return;
-            }
-            let queued = session.counters.queued.load(Ordering::Acquire);
-            let finished = session.counters.finished.load(Ordering::Acquire);
-            if finished >= queued {
-                // Everything sent came back and something is still dirty: it changed since. Send it.
-                session.render_all_dirty();
-            }
-        }
+    while !cancel.load(Ordering::Relaxed) && session.lock().poll_renders() == RenderWait::Waiting {
         std::thread::sleep(Duration::from_millis(5));
     }
 }

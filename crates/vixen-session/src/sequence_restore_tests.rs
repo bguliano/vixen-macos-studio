@@ -101,3 +101,21 @@ fn undo_deleted_completed_effect_reuses_valid_cache_and_rejects_old_generation_o
     assert!(Arc::ptr_eq(session.effect(id).unwrap().intents.as_ref().unwrap(), &completed));
     assert!(queue.try_recv().is_err());
 }
+
+#[test]
+fn waiting_for_renders_ends_when_the_sequence_has_closed() {
+    let (mut session, id, queue) = fixture();
+    drop(receive(&queue));
+    session.close_video_cache();
+    // A display change or an edit after the close leaves effects dirty with no worker to render them.
+    session.set_param(id, "IntensityLevel", ParamValue::Double(0.5));
+    session.render_all_dirty();
+    // On its own thread, so a wait that never ends fails the test instead of hanging it.
+    let (send, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let finished = session.wait_for_renders();
+        let _ = send.send((finished, session.poll_renders()));
+    });
+    let outcome = done.recv_timeout(Duration::from_secs(10)).expect("the wait ends");
+    assert_eq!(outcome, (false, RenderWait::Closed));
+}

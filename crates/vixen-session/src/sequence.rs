@@ -103,6 +103,15 @@ pub struct RenderCounters {
     pub edits: AtomicU64,
 }
 
+/// Where waiting for a sequence's renders has got to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RenderWait {
+    Finished,
+    Waiting,
+    /// The sequence closed first, so the effects still dirty will never render.
+    Closed,
+}
+
 /// Called with each schedule the session produces. Playback hands this to the engine.
 pub type ScheduleListener = Box<dyn Fn(Arc<Schedule>) + Send + Sync>;
 
@@ -1026,25 +1035,45 @@ impl SequenceSession {
         self.finished_batches.take()
     }
 
-    /// Waits for renders in progress and applies them. For tests and export, which need the finished result.
-    pub fn wait_for_renders(&mut self) {
-        loop {
+    /// One step of waiting for renders: applies what has finished, and sends again what changed since it was sent. A caller sharing the
+    /// session calls this with a pause between, so the lock is held only for moments.
+    pub fn poll_renders(&mut self) -> RenderWait {
+        self.apply_finished_renders();
+        if self.unrendered_count() == 0 {
+            return RenderWait::Finished;
+        }
+        // Read before the counters: once closed, the worker drops whatever it still has, so nothing dirty will ever finish.
+        if self.is_closed() {
+            return RenderWait::Closed;
+        }
+        let queued = self.counters.queued.load(Ordering::Acquire);
+        let finished = self.counters.finished.load(Ordering::Acquire);
+        if finished >= queued {
             self.apply_finished_renders();
             if self.unrendered_count() == 0 {
-                return;
+                return RenderWait::Finished;
             }
-            let queued = self.counters.queued.load(Ordering::Acquire);
-            let finished = self.counters.finished.load(Ordering::Acquire);
-            if finished >= queued {
-                self.apply_finished_renders();
-                if self.unrendered_count() == 0 {
-                    return;
-                }
-                // Everything sent has come back and something is still dirty: it changed since. Send it.
-                self.render_all_dirty();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            // Everything sent has come back and something is still dirty: it changed since. Send it.
+            self.render_all_dirty();
         }
+        RenderWait::Waiting
+    }
+
+    /// Waits for renders in progress and applies them. For tests and export, which need the finished result. False when the sequence
+    /// has closed with effects still unrendered.
+    pub fn wait_for_renders(&mut self) -> bool {
+        loop {
+            match self.poll_renders() {
+                RenderWait::Finished => return true,
+                RenderWait::Closed => return false,
+                RenderWait::Waiting => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
+    }
+
+    /// The editor closed it (`close_video_cache`): its render worker has stopped for good.
+    pub fn is_closed(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 
     /// Messages about effects that failed to render, and media that failed to load.

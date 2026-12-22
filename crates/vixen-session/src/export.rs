@@ -169,7 +169,9 @@ impl PreparedExport {
         if request.update_interval_ms <= 0 {
             return Err(SessionError::Other("The update interval must be above zero.".to_string()));
         }
-        session.wait_for_renders();
+        if !session.wait_for_renders() {
+            return Err(SessionError::Other("The sequence closed before its effects finished rendering.".to_string()));
+        }
         let schedule = session.schedule();
         let graph = build_output_graph(system, &schedule.elements().ids);
 
