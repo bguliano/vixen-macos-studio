@@ -24,6 +24,8 @@ mod mark_effects;
 mod subdivision;
 #[path = "studio_rhythm.rs"]
 mod rhythm;
+#[path = "studio_melody.rs"]
+mod melody;
 #[path = "studio_beat_grid.rs"]
 mod beat_grid;
 #[path = "studio_step_effects.rs"]
@@ -394,11 +396,11 @@ pub(crate) fn is_long_output(name: &str) -> bool {
         "preview_frame" | "preview_video" | "preview_sheet" | "preview_section_sheet" | "sequence_activity" | "sequence_summary" | "render_analyze" | "sequence_export_fseq"
     )
 }
-/// The tools that analyse music, for a few seconds and without the sequence gate (`analyse`); all but the first two then edit.
+/// The tools that analyse music, for a few seconds and without the sequence gate (`analyse`); all but the first three then edit.
 pub(crate) fn analyses_music(name: &str) -> bool {
     matches!(
         name,
-        "music_analyze" | "music_rhythm" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence"
+        "music_analyze" | "music_rhythm" | "music_melody" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence"
     )
 }
 fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
@@ -513,7 +515,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
     if obj.keys().any(|k| !props.contains_key(k)) {
         return Err("Unknown command argument".into());
     }
-    if name == "music_analyze" || name == "music_rhythm" {
+    if matches!(name, "music_analyze" | "music_rhythm" | "music_melody") {
         let shared = match a.get("sequenceId") {
             Some(_) => Some(find(core, uuid(a, "sequenceId")?)?),
             None => None,
@@ -521,6 +523,9 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
         return analyse(core, shared.as_ref(), &mut gate, || {
             if name == "music_rhythm" {
                 return rhythm::music_rhythm(core, a, shared.as_ref());
+            }
+            if name == "music_melody" {
+                return melody::music_melody(core, a, shared.as_ref());
             }
             let media = filename(a, "media")?;
             let grid = shared.as_ref().and_then(|s| beat_grid::for_media(&s.lock(), &media));
@@ -2041,6 +2046,7 @@ pub fn tools() -> Vec<Value> {
         ("sequence_marks","List mark collections and timestamps.",json!({"sequenceId":string}),vec!["sequenceId"],true),
         ("marks_create","Create undoable timestamp marks, optionally authored phrase/word/phoneme text. No automatic speech recognition.",json!({"sequenceId":string,"name":string,"timesMs":{"type":"array","items":number,"maxItems":10000},"texts":{"type":"array","items":string,"maxItems":10000},"collectionType":{"type":"string","enum":["generic","phrase","word","phoneme","state"]}}),vec!["sequenceId","name","timesMs"],false),
         ("music_rhythm",rhythm::RHYTHM_DESCRIPTION,rhythm::rhythm_schema(),vec![],true),
+        ("music_melody",melody::DESCRIPTION,melody::schema(),vec![],true),
         ("sequence_section_marks",rhythm::SECTION_MARKS_DESCRIPTION,rhythm::section_marks_schema(),vec!["sequenceId"],false),
         ("sequence_beat_grid",beat_grid::DESCRIPTION,beat_grid::schema(),vec!["sequenceId","action"],false),
         ("sequence_music_marks","Analyze profile media and append beat/bar collections to the sequence in one undo step. When the sequence has a \"Beat Grid\" (sequence_beat_grid) for this media, Music - All and the bar collection get its corrected beats and downbeats instead of the tracker's.",json!({"sequenceId":string,"media":string}),vec!["sequenceId","media"],false),
@@ -2347,6 +2353,7 @@ mod tests {
         for (name, extra) in [
             ("music_analyze", json!({"media":"clicks.wav"})),
             ("music_rhythm", json!({})),
+            ("music_melody", json!({})),
             ("sequence_music_marks", json!({"media":"clicks.wav"})),
             ("sequence_onset_marks", json!({})),
             ("sequence_section_marks", json!({})),
@@ -2500,6 +2507,7 @@ mod tests {
         for (name, extra) in [
             ("music_analyze", json!({"media":"clicks.wav"})),
             ("music_rhythm", json!({})),
+            ("music_melody", json!({})),
             ("sequence_music_marks", json!({"media":"clicks.wav"})),
             ("sequence_onset_marks", json!({})),
             ("sequence_section_marks", json!({})),

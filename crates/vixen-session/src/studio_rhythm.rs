@@ -113,7 +113,7 @@ pub(super) fn bars(samples: &[f32], sr: f64, bar_starts: &[f64], beats: &[f64]) 
         .collect()
 }
 
-fn db(power: f64) -> f64 {
+pub(super) fn db(power: f64) -> f64 {
     (10.0 * power.max(1e-9).log10()).max(-90.0)
 }
 
@@ -1372,7 +1372,7 @@ pub(super) fn round(v: f64, places: i32) -> f64 {
 }
 
 /// The media to analyse.
-fn source(a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<String, String> {
+pub(super) fn source(a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<String, String> {
     match (a.get("media"), shared) {
         (Some(_), _) => filename(a, "media"),
         (None, Some(s)) => Ok(sequence_audio(&s.lock()).ok_or("The sequence has no audio; pass media, a profile Media filename")?),
@@ -1380,12 +1380,12 @@ fn source(a: &Value, shared: Option<&Arc<Mutex<SequenceSession>>>) -> Result<Str
     }
 }
 
-struct Run {
+pub(super) struct Run {
     media: String,
-    audio: vixen_audio::AudioClip,
-    duration: f64,
-    detected: Vec<onsets::Onset>,
-    analysis: Analysis,
+    pub audio: vixen_audio::AudioClip,
+    pub duration: f64,
+    pub detected: Vec<onsets::Onset>,
+    pub analysis: Analysis,
     aligned: Option<Aligned>,
 }
 
@@ -1401,7 +1401,7 @@ fn run(core: &AppCore, media: &str, mode: onsets::Mode, beat: BeatMode) -> Resul
 }
 
 /// run on a sequence's Beat Grid (B127) when it has one for this media, else on the tracker.
-fn run_on(core: &AppCore, media: &str, mode: onsets::Mode, beat: BeatMode, grid: Option<&beat_grid::Grid>) -> Result<Run, String> {
+pub(super) fn run_on(core: &AppCore, media: &str, mode: onsets::Mode, beat: BeatMode, grid: Option<&beat_grid::Grid>) -> Result<Run, String> {
     let Some(grid) = grid else { return run(core, media, mode, beat) };
     let audio = analysis_audio(core, media)?;
     let duration = audio.duration().total_ms();
@@ -1450,6 +1450,16 @@ fn estimated_sections(analysis: &Analysis, duration: f64) -> Vec<Value> {
             json!({"name":s.label,"kind":s.kind,"group":s.group.to_string(),"startMs":round(start, 0),"endMs":round(end, 0),"startBar":s.bars.0 + 1,"endBar":s.bars.1,"levelDb":round(s.db, 1),"source":"estimate"})
         })
         .collect()
+}
+
+/// The song's sections: the sequence's "Sections" marks when it has them, else the estimate.
+pub(super) fn named_sections(shared: Option<&Arc<Mutex<SequenceSession>>>, analysis: &Analysis, duration: f64) -> Vec<Value> {
+    let marked = shared.and_then(|s| {
+        let s = s.lock();
+        let length = s.length().total_ms();
+        s.marks().iter().find(|c| c.name == SECTIONS && !c.marks.is_empty()).map(|c| sections_from_marks(c, &analysis.bars, length))
+    });
+    marked.unwrap_or_else(|| estimated_sections(analysis, duration))
 }
 
 /// music_rhythm, on `shared` when the call names a sequence.

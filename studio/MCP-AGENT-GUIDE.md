@@ -62,6 +62,7 @@ and none of them restricts what you can still do by hand.
 | What props are there, where, how controllable, which colours | `display_layout` |
 | Where each light of a prop is (strings, height, angle) | `display_geometry` |
 | Song structure, bars, tempo, loudness, repeats | `music_rhythm`, then `sequence_section_marks` |
+| Which note plays when, chords, lead voice or crowd (stereo width) | `music_melody` |
 | Beat, bar and hit marks | `sequence_music_marks`, `sequence_onset_marks` |
 | One effect on every mark | `effects_on_marks` |
 | A multi-effect figure on every mark, chases across props | `motif_place` (`motif_list`, `motif_save`) |

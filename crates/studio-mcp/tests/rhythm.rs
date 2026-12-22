@@ -27,6 +27,7 @@ impl Drop for ProfileDir {
 
 const SANDSTORM: &str = "Darude_Sandstorm.mp3";
 const RUDOLPH: &str = "10 Run Rudolph Run.mp3";
+const CANON: &str = "Christmas Canon.mp3";
 const CAROL: &str = "Carol Of The Bells (lindsey stirling).mp3";
 
 /// B77 on two real songs of different tempo, against downbeats checked by hand on the level envelope (where a section
@@ -183,6 +184,25 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
         assert!(figure.count() >= 8, "{rows:?}");
         let forced = call(json!({"media":CAROL,"include":["bars"],"subdivision":"16"}));
         assert!(forced["subdivision"]["chosenBy"] == "caller" && forced["bars"][0]["mid"].as_str().unwrap().len() == 19, "{}", forced["bars"][0]);
+    }
+
+    // #80: music_melody reads Sandstorm's riff note by note on the same bars, and Pachelbel's chords in the Christmas Canon.
+    let mut melody = |arguments: Value| -> Value {
+        let result = rpc("tools/call", json!({"name":"music_melody","arguments":arguments}));
+        assert_eq!(result["isError"], false, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let riff = melody(json!({"media":SANDSTORM,"rangeMs":[34000,50000],"include":["notes","width"]}));
+    let rows = riff["bars"].as_array().unwrap();
+    let on_b = rows.iter().filter(|b| b["lead"].as_str().unwrap().starts_with("B4 B4 B4 B4 | B4 - B4 B4 | B4 B4 B4 B4 | B4 ")).count();
+    assert!(on_b >= 5 && riff["stereo"] == true && rows[0].get("chord").is_none(), "{rows:?}");
+    assert!(rows.iter().all(|b| b["width"].as_f64().is_some_and(|w| w < 0.2) && b["sideDbByBeat"].as_array().unwrap().len() == 4), "{rows:?}");
+    let first = &rows.iter().find(|b| b["notes"][0]["step"] == 0).unwrap();
+    assert!((first["notes"][0]["timeMs"].as_f64().unwrap() - first["downbeatMs"].as_f64().unwrap()).abs() <= 1.0, "{first}");
+    if media.join(CANON).exists() {
+        let canon = melody(json!({"media":CANON,"rangeMs":[10000,60000],"include":["chord"]}));
+        let chords: Vec<&str> = canon["bars"].as_array().unwrap().iter().map(|b| b["chord"].as_str().unwrap_or("-")).collect();
+        assert!(chords.join(" ").contains("D A Bm F#m G D G A D A Bm F#m G"), "{chords:?}");
     }
     drop(input);
     child.wait().unwrap();
