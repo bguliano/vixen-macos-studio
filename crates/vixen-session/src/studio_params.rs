@@ -448,6 +448,8 @@ fn motion_note(effect: &str, param: &str) -> Option<&'static str> {
         ("Spiral", "MarkCollectionId") => "Used when StepToMarks is true and StepEveryMs is 0: the id of the mark collection whose marks step the spiral (sequence_overview lists the collections). Marks before the effect starts don't count.",
         ("Spiral", "StepEveryMs") => "Used when StepToMarks is true: above 0, the spiral turns one step every this many milliseconds from the effect's start instead of on MarkCollectionId's marks, for sequences without a beat track (e.g. 500 for 120 BPM). 0 (the default) steps on the marks.",
         ("Spiral", "StepsPerCycle") => "Used when StepToMarks is true: how many marks turn the spiral one whole color pattern (one stripe per colour). The default 3 with the default three Colors turns it one stripe per mark; the steps keep adding up, so the spiral goes all the way round.",
+        ("Wipe", "LevelCurve") => "Studio only: brightness over the whole effect, in every WipeMovement, like the other effects' LevelCurve; it multiplies Curve. 100 (the default) changes nothing. Windows Vixen and the vanilla port ignore it and play the wipe at full brightness, so for one constant level that shows everywhere, lower Curve instead.",
+        ("Wipe", "Curve") => "The brightness across each pulse, from one edge of the band to the other, not over the effect's time: that is LevelCurve.",
         ("Wipe", "WipeMovement") => "Count and PulseLength sweep across the targets on their own. Movement places the pulse band by MovementCurve instead, counted from the opposite side for Horizontal and Vertical (see MovementCurve); it ignores ReverseDirection, WipeOn, WipeOff, PassCount and ColorHandling.",
         ("Wipe", "MovementCurve") => "Used when WipeMovement is Movement: the leading edge of the pulse band over time. A rising curve runs Horizontal right to left and Vertical bottom to top (the other way round from Count), DiagonalUp from the bottom right to the top left, DiagonalDown from the top right to the bottom left, and Burst, Circle and Diamond from the centre outward. 0 = just before the first row in that order (nothing lit), 100 = the band has fully passed the last row (nothing lit); the range covers the targets plus one band width. To run the other way, make the curve fall: Horizontal left to right is [[0,100],[100,0]]. Only the band is lit; passed rows go dark.",
         ("Wipe", "ReverseDirection") => "Count and PulseLength only. In Movement mode the direction comes from MovementCurve: a falling curve moves backwards.",
@@ -638,7 +640,7 @@ mod tests {
     fn motion_parameters_are_explained() {
         for (name, params) in [
             ("Bars", &["MovementType", "Speed", "SpeedCurve"][..]),
-            ("Wipe", &["WipeMovement", "MovementCurve", "ReverseDirection", "WipeOn", "ReverseColorDirection"][..]),
+            ("Wipe", &["LevelCurve", "Curve", "WipeMovement", "MovementCurve", "ReverseDirection", "WipeOn", "ReverseColorDirection"][..]),
         ] {
             for param in params {
                 assert!(effect(name).params.iter().any(|p| p.name == *param), "{name}.{param} missing");

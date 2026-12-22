@@ -226,7 +226,7 @@ fn render(ctx: &RenderCtx, p: &Params) -> EffectIntents {
             break;
         }
     }
-    w.out
+    crate::studio_wipe_level::apply(w.out, &p.curve("LevelCurve"), ctx.time_span) // STUDIO: LevelCurve scales the whole effect (#74)
 }
 
 impl Wipe<'_> {

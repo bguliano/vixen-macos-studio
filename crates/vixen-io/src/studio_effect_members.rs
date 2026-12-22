@@ -1,4 +1,5 @@
-//! Effect members only Studio has (Bars' Step on Marks, #67; Spiral's, B51; Step Every for both, B55).
+//! Effect members only Studio has (Bars' Step on Marks, #67; Spiral's, B51; Step Every for both, B55;
+//! Wipe's LevelCurve, #74).
 //!
 //! Real Vixen and the vanilla port ignore or keep members they don't know, but writing them on every effect would
 //! change files nobody edited that way. So a Studio member is left out while it holds its table default, and a file
@@ -7,7 +8,7 @@
 use vixen_effects::framework::{ParamDesc, ParamValue};
 
 /// (CLR namespace of the effect's data class, member name).
-const MEMBERS: [(&str, &str); 8] = [
+const MEMBERS: [(&str, &str); 9] = [
     ("VixenModules.Effect.Bars", "MarkCollectionId"),
     ("VixenModules.Effect.Bars", "StepEveryMs"),
     ("VixenModules.Effect.Bars", "StepsPerCycle"),
@@ -16,6 +17,7 @@ const MEMBERS: [(&str, &str); 8] = [
     ("VixenModules.Effect.Spiral", "StepEveryMs"),
     ("VixenModules.Effect.Spiral", "StepsPerCycle"),
     ("VixenModules.Effect.Spiral", "StepToMarks"),
+    ("VixenModules.Effect.Wipe", "LevelCurve"),
 ];
 
 pub(crate) fn is_studio_member(d: &ParamDesc) -> bool {
@@ -73,5 +75,17 @@ mod tests {
             assert_eq!(back.int("StepsPerCycle"), 8, "{name}");
             assert_eq!(back.int("StepEveryMs"), 250, "{name}");
         }
+    }
+
+    #[test]
+    fn a_wipes_level_curve_is_written_only_once_shaped() {
+        use vixen_core::Curve;
+        let d = effect("Wipe");
+        let mut p = Params::defaults(d.params);
+        assert!(!params_to_members(&p).iter().any(|m| m.local == "LevelCurve"));
+        assert_eq!(round_trip(d, &p).curve("LevelCurve"), Curve::flat100());
+        let shaped = Curve::from_points(vec![(0.0, 30.0), (100.0, 80.0)]);
+        p.set("LevelCurve", ParamValue::Curve(shaped.clone()));
+        assert_eq!(round_trip(d, &p).curve("LevelCurve"), shaped);
     }
 }

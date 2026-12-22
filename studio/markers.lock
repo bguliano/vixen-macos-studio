@@ -823,6 +823,10 @@
   "file": "app/Sources/VixenSequencer/SequencerModel.swift",
   "hash": "73ba48fdd6b8a706"
  },
+ "block:wipe-level-curve": {
+  "file": "crates/fx-basic/src/generated/wipe.rs",
+  "hash": "63e8f38caebbab2a"
+ },
  "block:wire-sheet-verb": {
   "file": "app/Sources/VixenKit/WireDiagramSheet.swift",
   "hash": "9b24a5fe9125295f"
@@ -2046,6 +2050,18 @@
  "line:app/Sources/VixenTools/ToolsScene.swift:75b5cc3524a19c2d": {
   "file": "app/Sources/VixenTools/ToolsScene.swift",
   "hash": "75b5cc3524a19c2d"
+ },
+ "line:crates/fx-basic/src/generated/wipe.rs:37113ec1d7ca177d": {
+  "file": "crates/fx-basic/src/generated/wipe.rs",
+  "hash": "37113ec1d7ca177d"
+ },
+ "line:crates/fx-basic/src/lib.rs:2b8e85a8dc2c7861": {
+  "file": "crates/fx-basic/src/lib.rs",
+  "hash": "2b8e85a8dc2c7861"
+ },
+ "line:crates/fx-basic/src/wipe.rs:e98d4a333296a59b": {
+  "file": "crates/fx-basic/src/wipe.rs",
+  "hash": "e98d4a333296a59b"
  },
  "line:crates/fx-pixel-motion/src/bars.rs:1236985970805fb8": {
   "file": "crates/fx-pixel-motion/src/bars.rs",

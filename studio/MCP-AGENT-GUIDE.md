@@ -42,7 +42,9 @@ and none of them restricts what you can still do by hand.
 9. **Adjust in bulk: `effects_find` / `effects_edit`.** Same filter for both: `range` or `section` (`"Chorus*"`),
    `types`, `targetIds`, `fromBuild`, `layerId`. `effects_edit` sets `params`, `color`, `levelFromEnergy`, `levelScale`,
    `shiftMs`, `stretch`, or deletes (`delete:true, confirm:true`). `levelFromEnergy` (`{range:[20,100]}`) shapes each
-   effect's level curve from the song's loudness over its span: a build-up or swell that follows the music.
+   effect's level curve from the song's loudness over its span: a build-up or swell that follows the music. A `Wipe` has
+   `LevelCurve` for this too (Studio only: Windows Vixen plays the wipe at full brightness); its `Curve` shapes each
+   pulse, and `levelScale` scales that one until `LevelCurve` is set.
 10. **Taste check: `render_analyze`** (`marks:["Music - All"]`, `sections:"Sections"`) flags dark stretches, spazzing,
     changes off the beat and colours that lean blue/purple or leave the palette, each with a time to jump to. Watch only
     what it flags: `preview_section_sheet` (key moments of every section in one image), `preview_sheet` (a contact

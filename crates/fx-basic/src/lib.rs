@@ -13,6 +13,7 @@ pub mod rds;
 pub mod set_level;
 pub mod spin;
 pub mod strobe;
+mod studio_wipe_level; // STUDIO: Wipe's LevelCurve (#74)
 pub mod twinkle;
 pub mod wipe;
 

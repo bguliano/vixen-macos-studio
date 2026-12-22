@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use vixen_core::{marks::Mark, Color, MarkCollection, TimeSpan};
-use vixen_effects::framework::{ParamKind, ParamValue};
+use vixen_effects::framework::{EffectDescriptor, ParamDesc, ParamKind, ParamValue};
 
 /// The beat collection sequence_music_marks adds; the default snap grid.
 const BEATS: &str = "Music - All";
@@ -20,6 +20,12 @@ const BEATS: &str = "Music - All";
 const ONSET_MARK_MS: f64 = 25.0;
 /// Level parameters levelFromStrength scales, in order of preference.
 pub(super) const LEVEL_PARAMS: &[&str] = &["LevelCurve", "Curve", "PulseCurve", "IntensityLevel"];
+
+/// The level parameter to scale by one factor. A Wipe's is its pulse Curve, which Windows Vixen plays too; its
+/// LevelCurve is Studio's own (#74), for brightness that changes over the effect.
+pub(super) fn level_param(d: &EffectDescriptor) -> Option<&'static ParamDesc> {
+    LEVEL_PARAMS.iter().filter(|n| d.name != "Wipe" || **n != "LevelCurve").find_map(|n| d.params.iter().find(|p| p.name == *n))
+}
 /// Colour parameters cycleColors prefers, before any other colour-kind parameter.
 const COLOR_PARAMS: &[&str] = &["ColorGradient", "Color", "Colors"];
 
@@ -342,9 +348,7 @@ pub(super) fn effects_on_marks(core: &AppCore, s: &mut SequenceSession, a: &Valu
     }
 
     let level = if a["levelFromStrength"] == true {
-        let param = LEVEL_PARAMS
-            .iter()
-            .find_map(|n| descriptor.params.iter().find(|p| p.name == *n))
+        let param = level_param(descriptor)
             .filter(|p| matches!(p.kind, ParamKind::Curve | ParamKind::Double | ParamKind::Percentage))
             .ok_or_else(|| format!("levelFromStrength: {} has no level parameter ({})", descriptor.name, LEVEL_PARAMS.join(", ")))?;
         let (lo, hi) = match a.get("levelRange") {

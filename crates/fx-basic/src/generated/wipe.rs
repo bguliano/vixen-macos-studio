@@ -21,7 +21,7 @@ pub static ENUM_TargetPositioningType: EnumDesc = EnumDesc { name: "TargetPositi
 pub static ENUM_WipeDirection: EnumDesc = EnumDesc { name: "WipeDirection", members: &[EnumMember { name: "Vertical", label: "Wipe Vertical" }, EnumMember { name: "Horizontal", label: "Wipe Horizontal" }, EnumMember { name: "DiagonalUp", label: "Wipe Diagonal Up" }, EnumMember { name: "DiagonalDown", label: "Wipe Diagonal Down" }, EnumMember { name: "Burst", label: "Burst" }, EnumMember { name: "Circle", label: "Circle Burst" }, EnumMember { name: "Dimaond", label: "Diamond Burst" }] };
 pub static ENUM_WipeMovement: EnumDesc = EnumDesc { name: "WipeMovement", members: &[EnumMember { name: "Count", label: "Count" }, EnumMember { name: "PulseLength", label: "Pulse Length" }, EnumMember { name: "Movement", label: "Movement" }] };
 
-pub static PARAMS: [ParamDesc; 19] = [
+pub static PARAMS: [ParamDesc; 20] = [ // STUDIO: LevelCurve (#74)
     ParamDesc {
         name: "TargetPositioning",
         xml: "TargetPositioning",
@@ -383,6 +383,27 @@ pub static PARAMS: [ParamDesc; 19] = [
         bool_labels: None,
         default: || ParamValue::Double(0.0),
     },
+    // STUDIO-BEGIN wipe-level-curve: brightness over the whole effect, as the other effects have (#74)
+    ParamDesc {
+        name: "LevelCurve",
+        xml: "LevelCurve",
+        xml_ns: "VixenModules.Effect.Wipe",
+        xml_level: 1,
+        kind: ParamKind::Curve,
+        category: "Brightness",
+        category_order: 4,
+        label: "Brightness",
+        description: "Controls the brightness of the whole effect over time. Intensity shapes each pulse.",
+        order: 1,
+        browsable: true,
+        is_value: true,
+        exclude_from_default: false,
+        editor: Editor::Default,
+        display: Display::Stored,
+        bool_labels: None,
+        default: || ParamValue::Curve(Curve::flat100()),
+    },
+    // STUDIO-END wipe-level-curve
 ];
 
 /// All the table data. Effect modules override `render` and friends with struct update syntax.

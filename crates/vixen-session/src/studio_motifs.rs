@@ -502,7 +502,7 @@ pub(super) fn place(core: &AppCore, s: &mut SequenceSession, a: &Value, agent: b
     let mut short = 0usize;
     for (k, step) in recipe.steps.iter().enumerate() {
         let level_param = match step.look {
-            Look::Effect(d) => mark_effects::LEVEL_PARAMS.iter().find_map(|n| d.params.iter().find(|p| p.name == *n)).map(|p| p.name),
+            Look::Effect(d) => mark_effects::level_param(d).map(|p| p.name),
             Look::Band(..) => None,
         };
         let color_param = match step.look {

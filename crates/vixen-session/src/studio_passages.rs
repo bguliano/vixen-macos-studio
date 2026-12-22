@@ -416,11 +416,18 @@ pub(super) fn edit(core: &AppCore, s: &mut SequenceSession, a: &Value, agent: bo
         }
         if let Some(factor) = level {
             // Level curves and the level sliders (Twinkle's Max and Min, Chase's Default Level...) all scale.
+            // A Wipe has two that multiply, so only one does: LevelCurve once it's shaped, else the pulse Curve.
+            let shaped = descriptor.name == "Wipe" && {
+                let now = values.iter().find(|(n, _)| *n == "LevelCurve").map_or_else(|| e.node.params.get("LevelCurve"), |(_, v)| v);
+                *now != ParamValue::Curve(Curve::flat100())
+            };
+            let other = if shaped { "Curve" } else { "LevelCurve" };
             let levels: Vec<&'static str> = descriptor
                 .params
                 .iter()
                 .filter(|p| mark_effects::LEVEL_PARAMS.contains(&p.name) || matches!(p.editor, Editor::Level))
                 .map(|p| p.name)
+                .filter(|n| descriptor.name != "Wipe" || *n != other)
                 .collect();
             if levels.is_empty() {
                 *skipped.entry(format!("{}: no level parameter", descriptor.name)).or_default() += 1;
@@ -951,6 +958,17 @@ mod tests {
         // levelScale scales the envelope; the default range is 0..100.
         run("effects_edit", json!({"sequenceId": id, "types": ["Pulse"], "levelFromEnergy": true, "levelScale": 0.5}));
         assert!((level_at(&curve(), 90.0) - 50.0).abs() < 2.0, "{:?}", curve());
+
+        // A Wipe follows the song with LevelCurve and keeps its pulse shape; levelScale dims it once, not twice (#74).
+        let wipe = run("effect_add", json!({"sequenceId": id, "typeId": type_of("Wipe"), "targetId": tree, "startMs": 2000, "durationMs": 4000}))["effectId"].as_u64().unwrap();
+        let of_wipe = |name: &str| shared.lock().effect(EffectId(wipe)).unwrap().node.params.curve(name).points;
+        let pulse_shape = of_wipe("Curve");
+        run("effects_edit", json!({"sequenceId": id, "types": ["Wipe"], "levelScale": 0.5}));
+        assert_eq!((of_wipe("LevelCurve"), of_wipe("Curve")[1].1), (vec![(0.0, 100.0), (100.0, 100.0)], pulse_shape[1].1 / 2.0));
+        run("sequence_undo", json!({"sequenceId": id}));
+        run("effects_edit", json!({"sequenceId": id, "types": ["Wipe"], "levelFromEnergy": {"range": [20, 80], "smoothMs": 200}, "levelScale": 0.5}));
+        assert_eq!(of_wipe("Curve"), pulse_shape);
+        assert!((level_at(&of_wipe("LevelCurve"), 10.0) - 10.0).abs() < 2.0 && (level_at(&of_wipe("LevelCurve"), 90.0) - 40.0).abs() < 2.0);
 
         let quiet = run("sequence_create", json!({"lengthMs": 8000}))["sequenceId"].clone();
         run("effect_add", json!({"sequenceId": quiet, "typeId": type_of("Pulse"), "targetId": tree, "startMs": 0, "durationMs": 1000}));
