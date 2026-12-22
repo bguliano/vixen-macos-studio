@@ -1,6 +1,6 @@
-//! music_rhythm and sequence_section_marks: a song's bars, 16th-slot onset table, energy, estimated sections and
+//! music_rhythm and sequence_section_marks: a song's bars, onset table by slot, energy, estimated sections and
 //! repeated bars, and named section marks an agent can write and read back.
-use super::{analyse_to_edit, analysis_audio, beat_grid, filename, mark_effects::sequence_audio, onsets, record, string, track, Gate};
+use super::{analyse_to_edit, analysis_audio, beat_grid, filename, mark_effects::sequence_audio, onsets, record, string, subdivision, track, Gate};
 use crate::{app::AppCore, sequence::SequenceSession, studio_display::cancel::stopped, undo::UndoAction};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -1168,9 +1168,14 @@ pub(super) const ALIGNMENT_FORMAT: &str = "onsetMode aligned: low-band onsets ti
 /// A band's 16 slots as text, a beat per group: a digit 1-9 for the strongest onset's strength in tenths (rounded up),
 /// "." for none. "9... 3... 9.3. 3..." is a kick on every beat with offbeat fills.
 pub(super) fn slot_text(slots: &[f64; onsets::SLOTS_PER_BAR]) -> String {
+    grouped_text(slots, 4)
+}
+
+/// slot_text for any number of slots, a space after every `group`.
+fn grouped_text(slots: &[f64], group: usize) -> String {
     let mut out = String::with_capacity(19);
     for (i, v) in slots.iter().enumerate() {
-        if i > 0 && i % 4 == 0 {
+        if i > 0 && i % group == 0 {
             out.push(' ');
         }
         out.push(if *v <= 0.0 { '.' } else { char::from(b'0' + (v * 9.0).ceil().clamp(1.0, 9.0) as u8) });
@@ -1322,21 +1327,21 @@ fn beat_lag(bars: &[Bar], detected: &[onsets::Onset]) -> f64 {
     if offsets.len() < 16 { 0.0 } else { percentile(offsets, 0.5) }
 }
 
-/// Beat checks for one bar, with its beats, half-beats and 16 equal sixteenths moved `lag` ms later: the onsets from
+/// Beat checks for one bar, with its beats, half-beats and `slots` equal steps moved `lag` ms later: the onsets from
 /// BEAT_WINDOW_MS before its (moved) downbeat to BEAT_WINDOW_MS before the next one (`detected` sorted by time).
-fn beat_check(bar: &Bar, detected: &[onsets::Onset], lag: f64) -> BeatCheck {
+fn beat_check(bar: &Bar, detected: &[onsets::Onset], lag: f64, slots: usize) -> BeatCheck {
     let bar = &Bar { start: bar.start + lag, length: bar.length, beats: bar.beats.iter().map(|b| b + lag).collect(), tempo: bar.tempo, db: bar.db };
     let end = bar.start + bar.length;
     let beats: Vec<f64> = if bar.beats.is_empty() { vec![bar.start] } else { bar.beats.clone() };
     let halves: Vec<f64> = beats.iter().enumerate().map(|(i, b)| (b + beats.get(i + 1).copied().unwrap_or(end)) / 2.0).collect();
     let near = |points: &[f64], t: f64| points.iter().position(|p| (t - p).abs() <= BEAT_WINDOW_MS);
-    let step = bar.length / onsets::SLOTS_PER_BAR as f64;
+    let step = bar.length / slots as f64;
     let mut c = BeatCheck { beats: beats.len(), length: bar.length, ..BeatCheck::default() };
     let (from, to) = (bar.start - BEAT_WINDOW_MS, end - BEAT_WINDOW_MS);
     let first = detected.partition_point(|o| o.time_ms < from);
     for o in detected[first..].iter().take_while(|o| o.time_ms < to) {
         let b = o.band;
-        let k = ((o.time_ms - bar.start) / step).round().clamp(0.0, onsets::SLOTS_PER_BAR as f64);
+        let k = ((o.time_ms - bar.start) / step).round().clamp(0.0, slots as f64);
         let offset = o.time_ms - (bar.start + k * step);
         c.onsets[b] += 1;
         if offset.abs() <= NEAR_GRID_MS {
@@ -1360,9 +1365,9 @@ fn beat_check(bar: &Bar, detected: &[onsets::Onset], lag: f64) -> BeatCheck {
     c
 }
 
-pub(super) const BEAT_CHECKS_FORMAT: &str = "beatChecks (B126), per bar row (checks) and per section (sectionChecks); measured on the onsets this call returns (onsetMode applies), from 20 ms before the downbeat to 20 ms before the next, around the beats moved beatLagMs later (the median offset of the song's onsets from its nearest beat or half-beat, within 40 ms: the tracker's beats run 15-25 ms early, aligned mode's already moved ones about 0). Per band low/mid/high: onBeat and offBeat = summed strength of onsets within 20 ms of a beat (beatsMs) and of a half-beat (the \"and\" between two beats); balance = (onBeat - offBeat) / (onBeat + offBeat), -1..1, null with neither; onsets in the bar; onGrid = share of them within 8 ms of the bar's 16 equal sixteenths (also moved by beatLagMs) (null with none; chance is about 25-30% at these tempos; produced music typically scores 60-100% in the high band). hitsPerBeat / hitsBetweenBeats = low+mid onsets of strength 0.3+ on a beat / on a half-beat, per beat. octaveHint = how many times faster the music's beat likely is than the tracked one: 2 when the tracked tempo is 100 BPM or less and half-beats get about as many and as strong low/mid hits as beats; 0.5 when it is 100 BPM or more, hardly anything falls between beats (hitsBetweenBeats at most a fifth of hitsPerBeat) and beats 2 and 4 are clearly weaker than 1 and 3; 1 otherwise; null with too few hits. A hint, steadier per section than per bar; a ballad's beat can be read either way. phase = on / off / unclear from the low band's balance (the mid band's when the low band has under a quarter of the mid band's strength) beyond +-0.2, unknown with no onsets. sectionChecks sum a section's bars (those in rangeMs) and add gridOffsetMs per band (median signed offset from the nearest 16th of onsets within 30 ms, positive = late).";
+pub(super) const BEAT_CHECKS_FORMAT: &str = "beatChecks (B126), per bar row (checks) and per section (sectionChecks); measured on the onsets this call returns (onsetMode applies), from 20 ms before the downbeat to 20 ms before the next, around the beats moved beatLagMs later (the median offset of the song's onsets from its nearest beat or half-beat, within 40 ms: the tracker's beats run 15-25 ms early, aligned mode's already moved ones about 0). Per band low/mid/high: onBeat and offBeat = summed strength of onsets within 20 ms of a beat (beatsMs) and of a half-beat (the \"and\" between two beats); balance = (onBeat - offBeat) / (onBeat + offBeat), -1..1, null with neither; onsets in the bar; onGrid = share of them within 8 ms of the bar's equal steps, 16 or 12 as its slotsPerBar (also moved by beatLagMs) (null with none; chance is about 25-30% at these tempos; produced music typically scores 60-100% in the high band). hitsPerBeat / hitsBetweenBeats = low+mid onsets of strength 0.3+ on a beat / on a half-beat, per beat. octaveHint = how many times faster the music's beat likely is than the tracked one: 2 when the tracked tempo is 100 BPM or less and half-beats get about as many and as strong low/mid hits as beats; 0.5 when it is 100 BPM or more, hardly anything falls between beats (hitsBetweenBeats at most a fifth of hitsPerBeat) and beats 2 and 4 are clearly weaker than 1 and 3; 1 otherwise; null with too few hits. A hint, steadier per section than per bar; a ballad's beat can be read either way. phase = on / off / unclear from the low band's balance (the mid band's when the low band has under a quarter of the mid band's strength) beyond +-0.2, unknown with no onsets. sectionChecks sum a section's bars (those in rangeMs) and add gridOffsetMs per band (median signed offset from the nearest step of onsets within 30 ms, positive = late).";
 
-fn round(v: f64, places: i32) -> f64 {
+pub(super) fn round(v: f64, places: i32) -> f64 {
     (v * 10f64.powi(places)).round() / 10f64.powi(places)
 }
 
@@ -1452,6 +1457,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
     let media = source(a, shared)?;
     let mode = onsets::Mode::from_args(a)?;
     let beat = BeatMode::from_args(a)?;
+    let asked = subdivision::from_args(a)?;
     let grid = shared.filter(|_| a["trackedBeats"] != true).and_then(|s| beat_grid::for_media(&s.lock(), &media));
     let Run { audio, duration, detected, analysis, aligned, .. } = run_on(core, &media, mode, beat, grid.as_ref())?;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
@@ -1489,21 +1495,35 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
         "beatSource": if grid.is_some() { beat_grid::BEAT_GRID } else { "tracker" },
     });
     let lag = beat_lag(bars, &detected);
-    let checks: Option<Vec<BeatCheck>> = a.get("beatChecks").and_then(Value::as_bool).unwrap_or(false).then(|| bars.iter().map(|b| beat_check(b, &detected, lag)).collect());
+    let starts: Vec<f64> = sections.iter().map(|s| s["startMs"].as_f64().unwrap_or(0.0)).collect();
+    let split = subdivision::pick(bars, &starts, &detected, asked);
+    let shown = |b: &Bar| in_range(b.start) || in_range(b.start + b.length - 1.0);
+    if include("bars") || include("sections") {
+        let names: Vec<Value> = sections.iter().map(|s| s["name"].clone()).collect();
+        out["subdivision"] = split.json(&names, |i| shown(&bars[i]));
+        out["subdivisionFormat"] = json!(subdivision::FORMAT);
+    }
+    let checks: Option<Vec<BeatCheck>> = a.get("beatChecks").and_then(Value::as_bool).unwrap_or(false).then(|| bars.iter().zip(&split.bars).map(|(b, slots)| beat_check(b, &detected, lag, *slots)).collect());
     if include("bars") {
+        let twelve = split.bars.contains(&12).then(|| subdivision::slot_grid(bars, &detected, 12));
         out["bars"] = json!(bars
             .iter()
             .enumerate()
-            .filter(|(_, b)| in_range(b.start) || in_range(b.start + b.length - 1.0))
+            .filter(|(_, b)| shown(b))
             .map(|(i, b)| {
-                let g = &analysis.grid[i];
+                let slots = split.bars[i];
+                let text = |band: usize| match &twelve {
+                    Some(grid) if slots == 12 => grouped_text(&grid[i][band], subdivision::group(12, b.beats.len())),
+                    _ => slot_text(&analysis.grid[i][band]),
+                };
                 let mut row = json!({
                     "bar": i + 1,
                     "downbeatMs": round(b.start, 1),
                     "lengthMs": round(b.length, 1),
                     "tempoBpm": round(b.tempo, 1),
                     "beatsMs": b.beats.iter().map(|t| round(*t, 1)).collect::<Vec<_>>(),
-                    "low": slot_text(&g[0]), "mid": slot_text(&g[1]), "high": slot_text(&g[2]),
+                    "slotsPerBar": slots,
+                    "low": text(0), "mid": text(1), "high": text(2),
                     "levelDb": round(b.db, 1),
                     "loudness": loudness(b.db),
                     "section": section_of(i),
@@ -1518,7 +1538,7 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
                 row
             })
             .collect::<Vec<_>>());
-        out["slotFormat"] = json!("low/mid/high: the bar's 16 sixteenth slots in 4 beat groups; digit 1-9 = strongest onset in that slot (strength 0..1, in ninths rounded up), . = none. loudness 0..1 spans the song's quietest 5% to loudest 5% of bars.");
+        out["slotFormat"] = json!("low/mid/high: the bar's equal slots in beat groups, 16 (4 per beat) or 12 (3 per beat; 4 in a bar of three beats) as the row's slotsPerBar; digit 1-9 = strongest onset in that slot (strength 0..1, in ninths rounded up), . = none. loudness 0..1 spans the song's quietest 5% to loudest 5% of bars.");
     }
     if include("onsets") {
         let min = a.get("minStrength").and_then(Value::as_f64).unwrap_or(0.0);
@@ -1767,7 +1787,7 @@ pub(super) fn section_marks<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSe
     }))
 }
 
-pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, the 16th-slot onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\": a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250), plus with energyBands:true (opt-in) energy.bands {low, mid, high}: the same curve per onset band, parallel to db; sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's 16ths; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. beatMode \"checked\" (the default) moves passages the tracker followed on the off-beat onto the kick, restarts the bar count at tempo changes, takes drum fills as a sign of the next bar's 1 and moves beats onto the onsets around them (the tracker's run ~20 ms early), refills stretches where the tracker drifted off a steady tempo and came back a beat on, and reports beatRepair (halfBeatMs, driftMs, tempoCutsMs, fillDownbeats, beatShiftMs); beatMode \"classic\" (opt-in) gives the tracker's beats without those repairs. With sequenceId, a \"Beat Grid\" mark collection written with sequence_beat_grid is used as given (beats, downbeats, slot tables, sections, checks; beatMode does not apply; beatSource says which); trackedBeats:true re-tracks anyway, to compare. Reads only; no playback.";
+pub(super) const RHYTHM_DESCRIPTION: &str = "Rhythm analysis of profile media (media) or a sequence's audio (sequenceId), for planning a show by bar. Returns: tempoMap (tempo segments; a change is a move of more than 4% that lasts), firstDownbeatMs, and bars: one row per bar (bar numbers from 1 at the first downbeat; 4/4 assumed) with downbeatMs, lengthMs, tempoBpm, beatsMs, slotsPerBar and the onset table as text per band (low/mid/high, e.g. \"9... 3... 9.3. 3...\" on 16 slots or \"9.3 33. 9.3 33.\" on 12: a digit 1-9 for the strongest hit in that slot, . for none), levelDb and loudness 0..1, its section, and repeatOf (the earlier bar it best repeats, with repeatSimilarity) when it repeats one; onsets: per band [timeMs, strength] at 1 ms precision (typically within 10 ms); energy: an RMS level curve in dB every energyStepMs (default 250), plus with energyBands:true (opt-in) energy.bands {low, mid, high}: the same curve per onset band, parallel to db; sections: named sections with start/end ms and bars, and a group letter shared by alike ones (estimated, or read from the sequence's \"Sections\" mark collection when it has one, so corrections written with sequence_section_marks come back); repeats: runs of 4+ bars that repeat earlier bars. subdivision: 16 slots (straight) or 12 (triplets, 6/8, swing) for the song and per section with the fit of each, and onsetOffsetMs / offsetSpreadMs: how far the onsets sit from the beats (negative = earlier). The subdivision argument forces 16 or 12 (default auto, by section). include picks parts (default all); rangeMs [startMs,endMs] limits bars, onsets, energy and repeats to a time range (the analysis still covers the whole song); minStrength drops weaker onsets. Downbeats, sections and repeats are estimates: check them before relying on them. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of a 16th onto the grid; it adds onsetShiftMs (per onset, parallel to onsets: ms moved by the snap) and gridAlignment (per band: onsets, within8ms, snapped, medianOffsetMs, confidence 0..1). beatChecks:true (opt-in) adds checks to each bar row (per band onBeat/offBeat onset strength within 20 ms of beats vs half-beats with their balance, onGrid = share of onsets within 8 ms of the bar's slots; hitsPerBeat, hitsBetweenBeats and octaveHint 2/1/0.5) and sectionChecks (the same per section with gridOffsetMs and a phase verdict on/off/unclear), so a beat review needs no arithmetic on the onset lists. beatMode \"checked\" (the default) moves passages the tracker followed on the off-beat onto the kick, restarts the bar count at tempo changes, takes drum fills as a sign of the next bar's 1 and moves beats onto the onsets around them (the tracker's run ~20 ms early), refills stretches where the tracker drifted off a steady tempo and came back a beat on, and reports beatRepair (halfBeatMs, driftMs, tempoCutsMs, fillDownbeats, beatShiftMs); beatMode \"classic\" (opt-in) gives the tracker's beats without those repairs. With sequenceId, a \"Beat Grid\" mark collection written with sequence_beat_grid is used as given (beats, downbeats, slot tables, sections, checks; beatMode does not apply; beatSource says which); trackedBeats:true re-tracks anyway, to compare. Reads only; no playback.";
 
 pub(super) const SECTION_MARKS_DESCRIPTION: &str = "Write named section marks (intro, verse, chorus, bridge, drop, outro or any name) to a sequence as one mark collection, in one undo step: each mark starts a section, lasts until the next, and its text is the section's name. sections [{name, startMs|bar}] gives them (bar is a 1-based bar number from music_rhythm, placed on that bar's downbeat); without sections the estimate from music_rhythm is written. The collection is \"Sections\" unless collection names another; an existing collection of that name is replaced (replace:false refuses instead). music_rhythm reads the collection back, so hand-moved or retyped marks are what later analysis reports. Returns the collection id and each section's start, end and bar.";
 
@@ -1782,6 +1802,7 @@ pub(super) fn rhythm_schema() -> Value {
         "energyBands": {"type":"boolean","description":"true adds energy.bands: low (<200 Hz), mid (200-2000 Hz) and high (>2000 Hz) level curves in dB, same step and length as energy.db, to see a band drop out before trusting its onsets. Default false."},
         "minStrength": {"type":"number","minimum":0,"maximum":1,"examples":[0.3]},
         "sectionsCollection": {"type":"string","minLength":1,"maxLength":256,"examples":["Sections"]},
+        "subdivision": {"type":"string","enum":["auto","16","12"],"description":"Slots per bar in the low/mid/high tables. auto (default): 16, or 12 in sections whose onsets fit triplets (6/8, swing) clearly better. 16 or 12 forces it for every bar; the fits are reported either way."},
         "onsetMode": onset_mode_schema(),
         "trackedBeats": {"type":"boolean","description":"true ignores the sequence's Beat Grid (sequence_beat_grid) and re-tracks the beats. Default false."},
         "beatChecks": {"type":"boolean","description":"true adds per-bar beat checks (checks on each bar row: on/off-beat onset strength and 16th-grid share per band, hits on and between beats, a tempo-octave hint) and sectionChecks (the same per section, with a phase verdict). Default false."},
@@ -1896,7 +1917,7 @@ mod tests {
         let mut on: Vec<onsets::Onset> = (0..4).map(|b| onset(1003.0 + b as f64 * 500.0, 0, 0.9)).collect();
         on.extend((0..16).map(|s| onset(1000.0 + s as f64 * 125.0 + 2.0, 2, 0.5)));
         on.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
-        let c = beat_check(&bar, &on, 0.0);
+        let c = beat_check(&bar, &on, 0.0, 16);
         assert_eq!((c.onsets[0], c.near[0], c.onsets[2], c.near[2]), (4, 4, 16, 16));
         assert_eq!(c.balance(0), Some(1.0));
         assert_eq!((c.phase(), c.octave()), ("on", Some(1.0)));
@@ -1906,41 +1927,41 @@ mod tests {
         assert_eq!(row["mid"]["balance"], Value::Null);
         // The same kicks while the tracked beats sit on the "and": off phase. Onsets before the bar stay out of it.
         let shifted = bar_of(750.0, 2000.0, 4);
-        let c = beat_check(&shifted, &on, 0.0);
+        let c = beat_check(&shifted, &on, 0.0, 16);
         assert!(c.on[0] == 0.0 && (c.off[0] - 3.6).abs() < 1e-9, "{:?}", c);
         assert_eq!(c.phase(), "off");
         // Kicks every half-beat at the same strength: the tracker found every other beat (real tempo x2).
         let slow = bar_of(0.0, 4000.0, 4);
         let half: Vec<onsets::Onset> = (0..8).map(|i| onset(i as f64 * 500.0, 0, 0.8)).collect();
-        assert_eq!(beat_check(&slow, &half, 0.0).octave(), Some(2.0));
+        assert_eq!(beat_check(&slow, &half, 0.0, 16).octave(), Some(2.0));
         // Hits only on tracked beats 1 and 3, nothing between: the tracker counts eighths (real tempo x0.5).
         let fast = bar_of(0.0, 1000.0, 4);
         let eighths = [onset(0.0, 0, 0.9), onset(500.0, 1, 0.7)];
-        assert_eq!(beat_check(&fast, &eighths, 0.0).octave(), Some(0.5));
+        assert_eq!(beat_check(&fast, &eighths, 0.0, 16).octave(), Some(0.5));
         // Every beat hit alike at 120 BPM with nothing between: no reason to halve it.
         let even: Vec<onsets::Onset> = (0..4).map(|b| onset(500.0 * b as f64, 0, 0.8)).collect();
-        assert_eq!(beat_check(&bar_of(0.0, 2000.0, 4), &even, 0.0).octave(), Some(1.0));
+        assert_eq!(beat_check(&bar_of(0.0, 2000.0, 4), &even, 0.0, 16).octave(), Some(1.0));
         // Half-beats hit like beats at 136 BPM: too fast to double (an off-beat grid looks the same).
         let busy: Vec<onsets::Onset> = (0..8).map(|i| onset(i as f64 * 220.6, 0, 0.8)).collect();
-        assert_eq!(beat_check(&bar_of(0.0, 1765.0, 4), &busy, 0.0).octave(), Some(1.0));
+        assert_eq!(beat_check(&bar_of(0.0, 1765.0, 4), &busy, 0.0, 16).octave(), Some(1.0));
         // A backbeat (kick 1 and 3, snare 2 and 4) is the tracked tempo.
         let backbeat = [onset(0.0, 0, 0.9), onset(250.0, 1, 0.8), onset(500.0, 0, 0.9), onset(750.0, 1, 0.8)];
-        assert_eq!(beat_check(&fast, &backbeat, 0.0).octave(), Some(1.0));
+        assert_eq!(beat_check(&fast, &backbeat, 0.0, 16).octave(), Some(1.0));
         // A bar with nothing in it: no hint, unknown phase.
-        let empty = beat_check(&fast, &[], 0.0);
+        let empty = beat_check(&fast, &[], 0.0, 16);
         assert_eq!((empty.octave(), empty.phase()), (None, "unknown"));
         // Off-grid onsets: 40 ms past each 16th.
         let late: Vec<onsets::Onset> = (0..8).map(|s| onset(s as f64 * 125.0 + 40.0, 2, 0.5)).collect();
-        let c = beat_check(&bar_of(0.0, 2000.0, 4), &late, 0.0);
+        let c = beat_check(&bar_of(0.0, 2000.0, 4), &late, 0.0, 16);
         assert_eq!((c.onsets[2], c.near[2]), (8, 0));
         assert!(c.offset[2].is_empty());
         // Beats tracked 20 ms early: the kicks sit at the window's edge until the song's lag moves the beats onto them.
         let early: Vec<Bar> = (0..4).map(|i| bar_of(980.0 + 2000.0 * i as f64, 2000.0, 4)).collect();
         let kicks: Vec<onsets::Onset> = (0..16).map(|b| onset(1000.0 + 500.0 * b as f64 + if b % 2 == 0 { 1.0 } else { -1.0 }, 0, 0.9)).collect();
-        assert_eq!(beat_check(&early[1], &kicks, 0.0).hits_on, 2);
+        assert_eq!(beat_check(&early[1], &kicks, 0.0, 16).hits_on, 2);
         let lag = beat_lag(&early, &kicks);
         assert!((lag - 20.0).abs() <= 1.0, "{lag}");
-        let c = beat_check(&early[1], &kicks, lag);
+        let c = beat_check(&early[1], &kicks, lag, 16);
         assert_eq!((c.hits_on, c.near[0], c.phase()), (4, 4, "on"));
     }
 

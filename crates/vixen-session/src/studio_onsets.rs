@@ -349,35 +349,40 @@ pub fn dedupe(mut times: Vec<f64>, tolerance_ms: f64) -> Vec<f64> {
 /// Bar index, 16th slot and offset from that slot (ms) for a time, given sorted bar starts. The last bar is assumed as
 /// long as the median bar. A time nearer the next bar's first slot belongs to that bar. None before the first bar.
 pub fn slot(bars: &[f64], time_ms: f64) -> Option<(usize, usize, f64)> {
+    slot_of(bars, time_ms, SLOTS_PER_BAR)
+}
+
+/// slot, with the bars split into `slots` equal slots.
+pub fn slot_of(bars: &[f64], time_ms: f64, slots: usize) -> Option<(usize, usize, f64)> {
     let mut lengths: Vec<f64> = bars.windows(2).map(|w| w[1] - w[0]).filter(|d| *d > 0.0).collect();
     lengths.sort_by(f64::total_cmp);
     let typical = *lengths.get(lengths.len() / 2)?;
-    slot_with(bars, time_ms, typical)
+    slot_with(bars, time_ms, typical, slots)
 }
 
-fn slot_with(bars: &[f64], time_ms: f64, typical: f64) -> Option<(usize, usize, f64)> {
+fn slot_with(bars: &[f64], time_ms: f64, typical: f64, slots: usize) -> Option<(usize, usize, f64)> {
     let first = *bars.first()?;
-    let step0 = bars.get(1).map_or(typical, |b| b - first) / SLOTS_PER_BAR as f64;
+    let step0 = bars.get(1).map_or(typical, |b| b - first) / slots as f64;
     if time_ms < first - step0 / 2.0 {
         return None;
     }
     let bar = bars.partition_point(|b| *b <= time_ms).saturating_sub(1);
     let start = bars[bar];
     let length = bars.get(bar + 1).map_or(typical, |b| b - start);
-    let step = length / SLOTS_PER_BAR as f64;
+    let step = length / slots as f64;
     let index = ((time_ms - start) / step).round();
     if index < 0.0 {
         return Some((0, 0, time_ms - first));
     }
     let index = index as usize;
-    if index >= SLOTS_PER_BAR {
+    if index >= slots {
         if bar + 1 < bars.len() {
             return Some((bar + 1, 0, time_ms - bars[bar + 1]));
         }
         if time_ms > start + length + step / 2.0 {
             return None;
         }
-        return Some((bar, SLOTS_PER_BAR - 1, time_ms - (start + step * (SLOTS_PER_BAR - 1) as f64)));
+        return Some((bar, slots - 1, time_ms - (start + step * (slots - 1) as f64)));
     }
     Some((bar, index, time_ms - (start + step * index as f64)))
 }

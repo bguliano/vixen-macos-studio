@@ -27,6 +27,7 @@ impl Drop for ProfileDir {
 
 const SANDSTORM: &str = "Darude_Sandstorm.mp3";
 const RUDOLPH: &str = "10 Run Rudolph Run.mp3";
+const CAROL: &str = "Carol Of The Bells (lindsey stirling).mp3";
 
 /// B77 on two real songs of different tempo, against downbeats checked by hand on the level envelope (where a section
 /// enters after a break): Darude's Sandstorm (136 BPM; a drumless intro the tracker reads at ~207 BPM, kick and bass
@@ -164,6 +165,25 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
     let default = call(json!({"media":SANDSTORM,"include":["sections"],"beatChecks":true}));
     assert!(!default["beatRepair"]["halfBeatMs"].as_array().unwrap().is_empty(), "{}", default["beatRepair"]);
     assert!(sections(&default).iter().all(|(name, phase, _)| !(name.contains("Chorus") && phase == "off")), "{:?}", sections(&default));
+
+    // #77: Carol of the Bells in triplets (steps 0, 2, 3 and 4 of 6 per half bar) reads on 12 slots in every section, the
+    // straight songs on 16, and the caller can force either.
+    assert_eq!(default["subdivision"]["slotsPerBar"], 16, "{}", default["subdivision"]);
+    if media.join(CAROL).exists() {
+        let carol = call(json!({"media":CAROL,"include":["bars","sections"]}));
+        let split = &carol["subdivision"];
+        assert!(split["slotsPerBar"] == 12 && split["fit12"].as_f64().unwrap() + 0.08 < split["fit16"].as_f64().unwrap(), "{split}");
+        assert!(split["onsetOffsetMs"].is_number() && split["sections"].as_array().unwrap().iter().all(|s| s["slotsPerBar"] == 12), "{split}");
+        let rows = carol["bars"].as_array().unwrap();
+        assert!(rows.iter().all(|b| b["slotsPerBar"] == 12 && b["mid"].as_str().unwrap().len() == 15), "{}", rows[0]);
+        let figure = rows.iter().filter(|b| {
+            let hits: String = ["mid", "high"].map(|band| b[band].as_str().unwrap().replace(' ', "")).join("");
+            [0, 2, 3, 4, 6, 8, 9, 10].iter().all(|s| [*s, s + 12].iter().any(|i| hits.as_bytes()[*i] != b'.'))
+        });
+        assert!(figure.count() >= 8, "{rows:?}");
+        let forced = call(json!({"media":CAROL,"include":["bars"],"subdivision":"16"}));
+        assert!(forced["subdivision"]["chosenBy"] == "caller" && forced["bars"][0]["mid"].as_str().unwrap().len() == 19, "{}", forced["bars"][0]);
+    }
     drop(input);
     child.wait().unwrap();
 }

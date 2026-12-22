@@ -17,8 +17,8 @@ and none of them restricts what you can still do by hand.
    `order` (left to right, inside out, bottom to top) and `mirrorPairs`. For one prop's lights, strings and angles use
    `display_geometry` (megatrees, matrices, arches) or the `display://summary` resource.
 2. **Make the sequence: `library_new_from_audio`** with the song's path, then `sequence_open` its file.
-3. **Plan by bar: `music_rhythm`** with the `sequenceId`: tempo, one row per bar (downbeat, the 16th-slot onset table per
-   band, loudness, which earlier bar it repeats) and estimated sections. **`sequence_section_marks`** with no sections
+3. **Plan by bar: `music_rhythm`** with the `sequenceId`: tempo, one row per bar (downbeat, the onset table per band on
+   `slotsPerBar` slots: 16, or 12 in triplet, 6/8 and swung sections, so place by that row's slot length; loudness, which earlier bar it repeats) and estimated sections. **`sequence_section_marks`** with no sections
    writes the estimate as the "Sections" marks; correct names and starts by ear and write them again (`sections` by
    `bar` or `startMs`). From here on, tools take a section name.
 4. **Beat and hit marks:** `sequence_music_marks` (beats as "Music - All", bars as "Music 1/4 Beat #1 (Bar)") and, for
@@ -189,9 +189,11 @@ yet: corrections are written with `sequence_beat_grid` (step 7).
    alike shows (Sandstorm's first chorus: the detector sits on the off-beat there, the check can't tell; its second
    chorus comes out `off`). Mid hits on 2 and 4 stronger than on 1 and 3 (the slot table's `mid` row) confirm a
    backbeat, and so the phase.
-4. **Grid fit: `onGrid` per band.** The share of the band's onsets within 8 ms of the bar's 16ths: in produced music
+4. **Grid fit: `onGrid` per band.** The share of the band's onsets within 8 ms of the bar's slots (16 or 12, its `slotsPerBar`): in produced music
    60-100% in the high band is normal; a share near chance (about 25%) for a section whose neighbours score well
-   means the beats drifted there. `gridOffsetMs` (per section) says which way.
+   means the beats drifted there. `gridOffsetMs` (per section) says which way, up to
+   30 ms; `subdivision`'s `onsetOffsetMs` measures further (sung or played ahead of the beat), and is a steady shift only
+   when `offsetSpreadMs` is small.
 5. **Downbeats.** Section entrances land on beat 1: compare each section's start and the bars where `levelDb` jumps
    3 dB or more with the downbeats. A jump that keeps landing on beat 2 or 4 means the bar phase is off from there on
    (count how many beats, it can change across a breakdown).
@@ -203,7 +205,7 @@ yet: corrections are written with `sequence_beat_grid` (step 7).
    (so `effects_on_marks` snaps to the corrected beats) and the porting grid use it as given instead of re-tracking.
    - `action:"write"` first: the grid as `music_rhythm` tracks it now (its default `beatMode:"checked"` already moves
      the beats onto the onsets; `beatMode:"classic"` for the tracker's own), or `beatsMs`/`downbeatsMs` when you have the times.
-   - Early or late beats (`gridOffsetMs`, `beatLagMs`): `shift` with `shiftMs` (positive = later), e.g. `20`.
+   - Early or late beats (`gridOffsetMs`, `beatLagMs`, `onsetOffsetMs`): `shift` with `shiftMs` (positive = later), e.g. `20`.
    - `phase: "off"`: `flipPhase` (half a beat later; `toward:"earlier"` for earlier) over that section's `rangeMs`.
    - `octaveHint` 2 or 0.5: `double` or `halve` over the section's `rangeMs`.
    - Entrances landing on beat 2, 3 or 4: `barPhase` with that `bar` and `beat` (bars as `music_rhythm` numbers them

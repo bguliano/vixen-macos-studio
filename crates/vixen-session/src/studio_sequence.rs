@@ -20,6 +20,8 @@ use vixen_effects::framework::{EffectDescriptor, ParamDesc, ParamValue};
 mod onsets;
 #[path = "studio_mark_effects.rs"]
 mod mark_effects;
+#[path = "studio_subdivision.rs"]
+mod subdivision;
 #[path = "studio_rhythm.rs"]
 mod rhythm;
 #[path = "studio_beat_grid.rs"]
