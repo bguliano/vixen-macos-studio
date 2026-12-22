@@ -631,6 +631,10 @@
   "file": "crates/vixen-session/src/undo.rs",
   "hash": "0bfc0cbe95cae17d"
  },
+ "block:sequence-states": {
+  "file": "crates/vixen-session/src/playback.rs",
+  "hash": "971908c01669d72a"
+ },
  "block:sequencer-plugins-menu": {
   "file": "app/Sources/VixenSequencer/SequencerCommands.swift",
   "hash": "fdb952e8053f6fee"
@@ -2490,6 +2494,10 @@
  "line:crates/vixen-session/src/lib.rs:8d1d07c80410de8e": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "8d1d07c80410de8e"
+ },
+ "line:crates/vixen-session/src/lib.rs:919c723c56f69456": {
+  "file": "crates/vixen-session/src/lib.rs",
+  "hash": "919c723c56f69456"
  },
  "line:crates/vixen-session/src/lib.rs:966b5fd003a8cd54": {
   "file": "crates/vixen-session/src/lib.rs",

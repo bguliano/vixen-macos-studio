@@ -490,6 +490,24 @@ impl ShowPlayback {
         result
     }
 
+    // STUDIO-BEGIN sequence-states: studio_status reports only sequences, not live effects or the Effect Preview (B157)
+    /// The sequences playing or paused: the editor's first, then scheduled and web-started ones. Those always have a file name,
+    /// which live contexts never do.
+    pub fn sequence_states(&self) -> Vec<ContextStatus> {
+        let transport = self.transport();
+        let mut result = Vec::new();
+        if transport != Transport::Stopped {
+            let (name, file_name) = self.primary_name.lock().clone();
+            result.push(ContextStatus { name, file_name, transport, position: self.engine.position() });
+        }
+        let contexts: Vec<_> = self.contexts.lock().iter().filter(|c| !c.file_name.is_empty())
+            .filter_map(|c| c.playback.upgrade().map(|p| (c.name.clone(), c.file_name.clone(), p))).collect();
+        result.extend(contexts.into_iter().map(|(name, file_name, p)| ContextStatus { name, file_name, transport: p.transport(), position: p.position() })
+            .filter(|c| c.transport != Transport::Stopped));
+        result
+    }
+    // STUDIO-END sequence-states
+
     /// A web command matches every context of that name, including scheduled copies.
     pub fn control_contexts(&self, name: &str, command: Transport) -> usize {
         let contexts: Vec<_> = self.contexts.lock().iter().filter(|c| c.name == name).filter_map(|c| c.playback.upgrade()).collect();

@@ -155,6 +155,9 @@ walkthrough in [MCP-AGENT-GAPS.md](MCP-AGENT-GAPS.md); before these tools it too
 
 ## Checking
 
+- Edits to a sequence playing in the app with output are refused. Once it is stopped, poll `studio_status` until
+  `transport` is `stopped` (`activeSequences` names whatever still plays). `execution` is Live Output, which stopping
+  playback leaves `open`; it reads `closing` until the controllers have really stopped, then `closed`.
 - `sequence_summary` (structure and problems, seconds) before `render_analyze` (taste, from the rendered schedule).
 - Before showing anyone a build, run `render_analyze` on the sequence (`scope` your main prop, `marks` your beat
   collection, `palette` your colours). It flags what viewers reject: dark stretches (a dark intro), spazzing (more than 6
