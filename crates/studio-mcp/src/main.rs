@@ -156,7 +156,7 @@ fn stdio(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return proxy(attach_within(root, Duration::from_secs(3))?.ok_or(error)?),
     };
     let mut server = studio_mcp::Server::attach(host.core.clone(), false).with_hang_up(Arc::new(client_gone));
-    studio_mcp::serve(&mut server, std::io::stdin().lock(), std::io::stdout().lock())?;
+    studio_mcp::serve(&mut server, BufReader::new(std::io::stdin()), std::io::stdout().lock())?;
     drop(server);
     // Scripts that attached to this session keep it until they disconnect.
     while host.endpoint.clients() > 0 {

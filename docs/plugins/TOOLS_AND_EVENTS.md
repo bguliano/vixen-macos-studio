@@ -14,7 +14,8 @@ but `a-z0-9` turned into `_` (`io.github.someone.govee-output` → `govee_output
 name is cut to fit MCP's 64 characters.
 
 **When they're listed.** For every enabled plugin with a valid manifest that hasn't crashed, whether it's running or
-not. Calling a tool of a stopped plugin starts it (waiting for `initialize`); the call then has 30 s.
+not. Calling a tool of a stopped plugin starts it (waiting for `initialize`); the call then has 30 s. When the agent
+or the user cancels the call, Studio stops waiting: the plugin isn't told, and its late answer is dropped.
 
 **Annotations.** `"readOnly": true` marks the tool read-only, so an agent's client may run it without asking. Every
 other tool is marked destructive: be honest, since that is the user's protection.

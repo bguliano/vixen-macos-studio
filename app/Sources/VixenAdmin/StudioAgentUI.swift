@@ -66,9 +66,7 @@ private struct StudioAgentActionsList: View {
                             }
                             .controlSize(.small)
                             .disabled(request.cancelling)
-                            .help(request.tool == "sequence_render"
-                                ? "Stop the agent waiting for this render. Effects already queued still render."
-                                : "Stop this and tell the agent you cancelled it. No file is written.")
+                            .help(StudioAgentText.cancelHelp(request.tool))
                             .accessibilityLabel("Cancel \(StudioAgentText.toolName(request.tool))")
                         }
                     }
@@ -106,6 +104,14 @@ private struct StudioAgentActionsList: View {
 }
 
 enum StudioAgentText {
+    /// What Cancel does to a running request.
+    static func cancelHelp(_ tool: String) -> String {
+        if tool == "sequence_render" { return "Stop the agent waiting for this render. Effects already queued still render." }
+        if tool == "controller_action" || tool.hasPrefix("plugin__") {
+            return "Stop the agent waiting for this plugin. The plugin may still finish what it started."
+        }
+        return "Stop this and tell the agent you cancelled it. No file is written and nothing is edited."
+    }
     /// `effect_add` → "Effect Add".
     static func toolName(_ raw: String) -> String {
         raw.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")

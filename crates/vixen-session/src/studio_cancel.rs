@@ -9,7 +9,7 @@ use std::{
     marker::PhantomData,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
 };
 
@@ -21,12 +21,24 @@ pub type HangUp = Arc<dyn Fn() -> bool + Send + Sync>;
 pub enum By {
     User,
     Agent,
+    /// The client that made it: MCP's `notifications/cancelled` (B160).
+    Client,
 }
+/// Stops one request. The first cancel is the one that counts.
 #[derive(Default)]
-struct Token {
+pub struct Token {
     /// Shared with exports, which take a plain flag.
     stop: Arc<AtomicBool>,
-    by_agent: AtomicBool,
+    by: OnceLock<By>,
+}
+impl Token {
+    pub fn cancel(&self, by: By) {
+        let _ = self.by.set(by);
+        self.stop.store(true, Ordering::Release);
+    }
+    pub fn cancelled_by(&self) -> Option<By> {
+        self.by.get().copied()
+    }
 }
 /// A request being served, as Agent Activity lists it.
 pub(super) struct Running {
@@ -51,21 +63,30 @@ thread_local! {
     static CURRENT: RefCell<Option<Current>> = const { RefCell::new(None) };
 }
 
-/// The tools that look for a cancel while they work. The rest are over at once, or are edits that must finish whole.
+/// The tools that look for a cancel while they work. The rest are over at once, or are edits that must finish whole. The ones that analyse
+/// music and then edit can be cancelled until the edit starts; for a plugin's tools only the wait ends.
 pub fn can_cancel(tool: &str) -> bool {
-    matches!(tool, "sequence_render" | "library_export_fseq" | "effect_gallery") || crate::studio_sequence::is_long_output(tool)
+    matches!(tool, "sequence_render" | "library_export_fseq" | "effect_gallery" | "controller_action")
+        || tool.starts_with("plugin__")
+        || crate::studio_sequence::is_long_output(tool)
+        || crate::studio_sequence::analyses_music(tool)
 }
 
 /// An error once this thread's request has been cancelled.
 pub fn check() -> Result<(), String> {
     CURRENT.with_borrow(|current| match current {
-        Some(c) if c.token.stop.load(Ordering::Acquire) => Err(if c.token.by_agent.load(Ordering::Acquire) {
-            "Cancelled by an agent (agent_request_cancel)".into()
-        } else {
-            "Cancelled by the user in Agent Activity; ask before running it again".into()
-        }),
+        Some(c) if c.token.stop.load(Ordering::Acquire) => Err(match c.token.cancelled_by() {
+            Some(By::Agent) => "Cancelled by an agent (agent_request_cancel)",
+            Some(By::Client) => "Cancelled by the client (notifications/cancelled)",
+            Some(By::User) | None => "Cancelled by the user in Agent Activity; ask before running it again",
+        }
+        .into()),
         _ => Ok(()),
     })
+}
+/// `check` for an inner loop that can't return its error: it leaves early, and whoever called it checks.
+pub(crate) fn stopped() -> bool {
+    CURRENT.with_borrow(|current| current.as_ref().is_some_and(|c| c.token.stop.load(Ordering::Acquire)))
 }
 /// The flag `check` reads, for an export; never set on a thread serving no request.
 pub fn flag() -> Arc<AtomicBool> {
@@ -88,9 +109,13 @@ pub struct Request {
 }
 impl Request {
     pub fn begin(core: &Arc<AppCore>, client: &str, tool: &str, hang_up: Option<HangUp>) -> Self {
+        Self::begin_with(core, client, tool, hang_up, Arc::default())
+    }
+    /// `begin` with a token its client may hold, and may have cancelled already. A tool that can't be cancelled never hears of it.
+    pub fn begin_with(core: &Arc<AppCore>, client: &str, tool: &str, hang_up: Option<HangUp>, token: Arc<Token>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let token = Arc::new(Token::default());
+        let token = if can_cancel(tool) { token } else { Arc::default() };
         CURRENT.set(Some(Current { token: token.clone(), hang_up }));
         core.studio_display.activity_state.lock().running.push(Running { id, tool: tool.into(), client: client.into(), token });
         core.studio_display.activity("commandStarted", tool);
@@ -123,11 +148,7 @@ impl StudioDisplay {
             if !can_cancel(&running.tool) {
                 return Err(format!("{} can't be cancelled; it will finish shortly", running.tool));
             }
-            // The first cancel is the one the client hears about.
-            if !running.token.stop.load(Ordering::Acquire) {
-                running.token.by_agent.store(by == By::Agent, Ordering::Release);
-                running.token.stop.store(true, Ordering::Release);
-            }
+            running.token.cancel(by);
             running.json()
         };
         self.activity("commandCancelling", request["tool"].as_str().unwrap_or_default());

@@ -61,7 +61,7 @@ STUDIO.md documents the engine rationale; studio/markers.lock records intended h
 
 ## Open issues / limits
 
-Read MCP.md's Known limits before calling this exhaustive parity. Important remaining boundaries: no automatic lyrics alignment, heuristic onset/section estimates and fixed 4/4 bars, selected unsupported parameter codecs/specialist controller dialogs, inspection-only PNG rasterization, disabled schedule drafts requiring local review, no MCP cancellation/tasks/HTTP, memory-heavy full display snapshots, and coordinator-owned final UI/reload wiring. Real hardware operations remain untested by design. These are explicit limits, not placeholder tools or silent fallback paths.
+Read MCP.md's Known limits before calling this exhaustive parity. Important remaining boundaries: no automatic lyrics alignment, heuristic onset/section estimates and fixed 4/4 bars, selected unsupported parameter codecs/specialist controller dialogs, inspection-only PNG rasterization, disabled schedule drafts requiring local review, no MCP tasks/HTTP, memory-heavy full display snapshots, and coordinator-owned final UI/reload wiring. Real hardware operations remain untested by design. These are explicit limits, not placeholder tools or silent fallback paths.
 
 ## Final packaged-app verification
 

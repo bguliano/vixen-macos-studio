@@ -49,6 +49,8 @@ type Writer = Arc<Outbox>;
 /// Frames wait while the plugin has more than this many bytes of its stdin still to read.
 const FRAME_BACKLOG: usize = 1024;
 /// How often waiting frames check whether the plugin has caught up.
+/// How often a request that may be given up asks whether it's still wanted.
+const WANTED_POLL: Duration = Duration::from_millis(50);
 const FRAME_POLL: Duration = Duration::from_millis(4);
 
 /// What waits for the plugin to read its stdin: messages in order, then one frame per controller instance.
@@ -363,6 +365,11 @@ impl PluginProcess {
 
     /// Sends a request and waits up to `timeout` for the answer.
     pub fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
+        self.request_while(method, params, timeout, None)
+    }
+
+    /// `request`, giving up early once `wanted` says no.
+    pub fn request_while(&self, method: &str, params: Value, timeout: Duration, wanted: Option<fn() -> bool>) -> Result<Value, RpcError> {
         if self.is_dead() {
             return Err(self.exited_error());
         }
@@ -378,7 +385,17 @@ impl PluginProcess {
             self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
             return Err(error);
         }
-        let answer = rx.recv_timeout(timeout);
+        let answer = loop {
+            let left = timeout.saturating_sub(started.elapsed());
+            let answer = rx.recv_timeout(if wanted.is_some() { left.min(WANTED_POLL) } else { left });
+            if !matches!(answer, Err(mpsc::RecvTimeoutError::Timeout)) || started.elapsed() >= timeout {
+                break answer;
+            }
+            if wanted.is_some_and(|wanted| !wanted()) {
+                self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+                return Err(RpcError::new(rpc::TIMED_OUT, format!("stopped waiting for {method}")));
+            }
+        };
         self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         match answer {
             Ok(result) => {

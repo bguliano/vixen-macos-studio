@@ -273,3 +273,65 @@ fn another_connection_lists_and_cancels_a_running_request() {
     drop(server);
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn withdraw(stream: &mut impl Write, id: u32) {
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":"Esc"}})).unwrap();
+}
+
+/// B160: what Claude Code sends when its user presses Esc.
+#[test]
+fn a_client_cancels_its_own_running_and_waiting_requests_through_a_bridge() {
+    use std::process::{Command, Stdio};
+    let (root, core, server, id) = stuck_render("withdraw");
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_vixen-studio-mcp"))
+        .arg("--profile")
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = bridge.stdin.take().unwrap();
+    let mut replies = BufReader::new(bridge.stdout.take().unwrap());
+    initialize(&mut client, &mut replies);
+    send(&mut client, 2, "tools/call", json!({"name":"sequence_render","arguments":{"sequenceId":id}}));
+    wait_until("the wait starts", || rendering(&core));
+    send(&mut client, 3, "tools/call", json!({"name":"element_create","arguments":{"name":"Withdrawn"}}));
+    send(&mut client, 4, "tools/call", json!({"name":"element_create","arguments":{"name":"Wanted"}}));
+    withdraw(&mut client, 3);
+    withdraw(&mut client, 99);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(rendering(&core), "only the request named is cancelled");
+    withdraw(&mut client, 2);
+    // Neither cancelled request is answered, so the next line is the third one's reply.
+    let next = reply(&mut replies);
+    assert_eq!((&next["id"], &next["result"]["isError"]), (&json!(4), &json!(false)), "{next}");
+    let made = |name: &str| core.system.read().tree.all_nodes().any(|(_, n)| n.name == name);
+    assert!(made("Wanted") && !made("Withdrawn"));
+    let actions = core.studio_display.activity_snapshot()["actions"].clone();
+    assert!(actions.as_array().unwrap().iter().any(|a| a["command"] == "sequence_render" && a["cancelled"] == true), "{actions}");
+    drop(client);
+    bridge.wait().unwrap();
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn the_idle_limit_waits_for_a_running_call() {
+    let (root, core, _server, id) = stuck_render("busy");
+    // The endpoint of stuck_render has a 30 s limit; this one is on its own connection with 1 s.
+    drop(_server);
+    let server = studio_mcp::socket::start_headless_idle(&core, std::time::Duration::from_secs(1)).unwrap();
+    let mut stream = studio_mcp::socket::connect(&root).unwrap().unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    initialize(&mut stream, &mut reader);
+    send(&mut stream, 2, "tools/call", json!({"name":"sequence_render","arguments":{"sequenceId":id}}));
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(rendering(&core) && server.clients() == 1);
+    withdraw(&mut stream, 2);
+    send(&mut stream, 3, "ping", json!({}));
+    assert_eq!(reply(&mut reader)["id"], 3);
+    wait_until("then the limit frees the slot", || server.clients() == 0);
+    drop(server);
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -94,6 +94,52 @@ fn an_agent_scaffolds_validates_links_and_calls_a_plugin_through_mcp() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// B160: MCP's notifications/cancelled ends the wait for a plugin's tool, and the connection carries on.
+#[test]
+fn a_client_cancels_a_plugin_tool() {
+    use std::io::{BufRead, Write};
+    use std::os::unix::net::UnixStream;
+    let base = std::env::temp_dir().join(format!("studio-mcp-plugins-cancel-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("show")).unwrap();
+    let base = base.canonicalize().unwrap();
+    let host: &'static studio_plugins::PluginHost = Box::leak(Box::new(studio_plugins::PluginHost::new(&base.join("Plugins"), Default::default()).unwrap()));
+    let core = std::sync::Arc::new(vixen_session::app::AppCore::open(base.join("show"), true).unwrap());
+    let mut server = studio_mcp::Server::attach(core.clone(), false).with_plugin_host(host);
+    server.dispatch(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}})).unwrap();
+    let (error, made) = call(&mut server, 2, "plugin_scaffold", json!({"id": "com.example.sleeper", "name": "Sleeper", "language": "python", "kind": "tools"}));
+    assert!(!error, "{made}");
+    let folder = Path::new(made["folder"].as_str().unwrap());
+    let main = std::fs::read_to_string(folder.join("main.py")).unwrap();
+    let slow = main.replacen("def hello(arguments):\n", "def hello(arguments):\n    import time; time.sleep(20)\n", 1);
+    assert_ne!(main, slow);
+    std::fs::write(folder.join("main.py"), slow).unwrap();
+    host.link_dev(folder).unwrap();
+
+    let (mut client, input) = UnixStream::pair().unwrap();
+    client.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let output = input.try_clone().unwrap();
+    let serving = std::thread::spawn(move || studio_mcp::serve(&mut server, std::io::BufReader::new(input), output));
+    writeln!(client, "{}", json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"plugin__sleeper__hello","arguments":{}}})).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while core.studio_display.running_requests()[0]["cancellable"] != true {
+        assert!(std::time::Instant::now() < deadline, "the call never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    writeln!(client, "{}", json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}})).unwrap();
+    writeln!(client, "{}", json!({"jsonrpc":"2.0","id":4,"method":"ping"})).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(client.try_clone().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["id"], 4, "{line}");
+    let last = core.studio_display.activity_snapshot()["actions"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&last["command"], &last["cancelled"]), (&json!("plugin__sleeper__hello"), &json!(true)));
+    client.shutdown(std::net::Shutdown::Both).unwrap();
+    serving.join().unwrap().unwrap();
+    host.shutdown_all();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn plugin_required_reports_what_the_show_needs() {
     let base = std::env::temp_dir().join(format!("studio-mcp-plugins-required-{}", std::process::id()));

@@ -196,7 +196,12 @@ fn handle(mut stream: UnixStream, core: Arc<AppCore>, shared: bool, idle: Durati
     writeln!(stream, "{{\"ready\":true}}")?;
     let peer = stream.try_clone()?;
     let mut server = Server::attach(core, shared).with_hang_up(Arc::new(move || hung_up(&peer)));
-    crate::serve(&mut server, input, stream)
+    // The reader looks at the idle limit each time a read times out.
+    stream.set_read_timeout(Some((idle / 4).min(Duration::from_secs(1))))?;
+    let served = crate::serve_idle(&mut server, input, &stream, Some(idle));
+    // Lets the reader go when it was a failed write that ended this.
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    served
 }
 /// None only when no endpoint exists. Any existing-but-broken endpoint fails closed.
 /// Whether this process holds the profile's exclusive Vixen lock: the lock file is a regular file naming this pid on this machine.

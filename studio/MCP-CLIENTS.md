@@ -60,4 +60,4 @@ It runs `vixen-studio-mcp --profile PATH --persist`, which speaks MCP on stdio l
 
 No hardware is needed to author, render or export. Output permission defaults OFF and can only be enabled locally through Studio. Headless and VIXEN_MUTE=1 cannot send output even if permission is set. Real hardware tools are separate and require confirmation. Schedule drafts stay disabled for local review.
 
-The server uses legacy MCP initialize negotiation (2024-11-05). It does not advertise modern tasks/cancellation/HTTP. Long analysis/render calls need a generous client request timeout. See MCP.md for explicit capability limits.
+The server uses legacy MCP initialize negotiation (2024-11-05). It handles `notifications/cancelled` (MCP.md, Running requests) and does not advertise modern tasks/HTTP. Long analysis/render calls need a generous client request timeout. See MCP.md for explicit capability limits.

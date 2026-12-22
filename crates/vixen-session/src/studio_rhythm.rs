@@ -1,7 +1,7 @@
 //! music_rhythm and sequence_section_marks: a song's bars, 16th-slot onset table, energy, estimated sections and
 //! repeated bars, and named section marks an agent can write and read back.
 use super::{analyse_to_edit, analysis_audio, beat_grid, filename, mark_effects::sequence_audio, onsets, record, string, track, Gate};
-use crate::{app::AppCore, sequence::SequenceSession, undo::UndoAction};
+use crate::{app::AppCore, sequence::SequenceSession, studio_display::cancel::stopped, undo::UndoAction};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -149,6 +149,9 @@ fn bar_spectra(samples: &[f32], sr: f64, bars: &[Bar]) -> (Vec<[f64; 12]>, Vec<[
         let time = (frame * hop + n / 2) as f64 * 1000.0 / sr;
         if time < starts[0] || time >= end {
             continue;
+        }
+        if stopped() {
+            break;
         }
         let bar = starts.partition_point(|s| *s <= time) - 1;
         for (i, x) in input.iter_mut().enumerate() {

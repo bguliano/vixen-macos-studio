@@ -3,6 +3,7 @@
 //! plugins share a last part. A call is proxied to the plugin as `tool.call`.
 use crate::manifest::Tool;
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::time::Duration;
 
 pub const PREFIX: &str = "plugin__";
@@ -10,6 +11,25 @@ pub const PREFIX: &str = "plugin__";
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longer names are cut to fit what MCP clients accept.
 const MAX_NAME: usize = 64;
+
+thread_local! {
+    static WANTED: Cell<Option<fn() -> bool>> = const { Cell::new(None) };
+}
+/// Runs `work`; a plugin tool it calls on this thread is only waited for while `wanted`. The plugin isn't told: it may still finish, and
+/// its late answer is dropped.
+pub fn while_wanted<T>(wanted: fn() -> bool, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<fn() -> bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WANTED.set(self.0);
+        }
+    }
+    let _restore = Restore(WANTED.replace(Some(wanted)));
+    work()
+}
+pub(crate) fn wanted() -> Option<fn() -> bool> {
+    WANTED.get()
+}
 
 /// One plugin tool as MCP clients see it.
 #[derive(Clone, Debug, PartialEq)]

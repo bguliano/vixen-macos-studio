@@ -151,6 +151,11 @@ fn main() {
                         send(json!({"jsonrpc": "2.0", "method": "tools.changed", "params": {"tools": tools}}));
                         json!({"content": [{"type": "text", "text": "found 1 lamp"}]})
                     }
+                    "slow" => {
+                        eprintln!("slow started");
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        json!({"content": [{"type": "text", "text": "done at last"}]})
+                    }
                     "malformed" => json!({"text": "no content array"}),
                     other => json!({"content": [{"type": "text", "text": format!("no tool {other}")}], "isError": true}),
                 };

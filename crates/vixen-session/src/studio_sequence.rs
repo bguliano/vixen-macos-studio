@@ -9,7 +9,7 @@ use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 use std::{
     path::{Component, Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Weak},
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -230,7 +230,7 @@ fn analysis_audio(core: &AppCore, name: &str) -> Result<vixen_audio::AudioClip, 
     if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 100 * 1024 * 1024 {
         return Err("Audio analysis input limit is 100 MiB".into());
     }
-    let audio = vixen_audio::AudioClip::load(&path).map_err(|e| e.to_string())?;
+    let audio = vixen_audio::AudioClip::load_cancellable(&path, &cancel::flag()).map_err(|e| e.to_string())?;
     if audio.duration().total_ms() > 900_000.0 {
         return Err("Analysis is limited to 15 minutes".into());
     }
@@ -254,7 +254,7 @@ fn track(audio: &vixen_audio::AudioClip) -> Result<(Vec<MarkCollection>, Vec<f64
             &mut collections,
             &settings,
             &mut |_| {},
-            &AtomicBool::new(false),
+            &cancel::flag(),
         )
         .map_err(|e| format!("{e:?}"))?;
     // Vixen's "All" collection repeats the first beat; drop that mark from the collection and the beat list.
@@ -392,11 +392,21 @@ pub(crate) fn is_long_output(name: &str) -> bool {
         "preview_frame" | "preview_video" | "preview_sheet" | "preview_section_sheet" | "sequence_activity" | "sequence_summary" | "render_analyze" | "sequence_export_fseq"
     )
 }
-/// The output gate, once whatever holds it is done; a cancelled request stops queueing for it.
+/// The tools that analyse music, for a few seconds and without the sequence gate (`analyse`); all but the first two then edit.
+pub(crate) fn analyses_music(name: &str) -> bool {
+    matches!(
+        name,
+        "music_analyze" | "music_rhythm" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence"
+    )
+}
 fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
+    turn(&core.studio_display.output_gate)
+}
+/// The output or analysis gate, once whatever holds it is done; a cancelled request stops queueing for it.
+fn turn(gate: &Mutex<()>) -> Result<MutexGuard<'_, ()>, String> {
     loop {
         cancel::check()?;
-        if let Some(turn) = core.studio_display.output_gate.try_lock_for(Duration::from_millis(50)) {
+        if let Some(turn) = gate.try_lock_for(Duration::from_millis(50)) {
             return Ok(turn);
         }
     }
@@ -405,22 +415,21 @@ fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
 type Gate<'a> = Option<MutexGuard<'a, ()>>;
 /// Runs `work`, a music analysis of a few seconds, without the sequence gate: the window's own edits wait for that on the main thread
 /// (B158). The gate is held again on return, also after an error, so the caller can go on to its edit. Meanwhile `shared` can't be closed
-/// or reloaded, but it can be edited: read what the edit builds on afterwards. A window's read holds no gate and just runs.
+/// or reloaded, but it can be edited: read what the edit builds on afterwards. A window's read holds no gate and just runs. A cancelled
+/// request ends here with the cancel's error, whatever `work` made of being cut short.
 fn analyse<'a, T>(core: &'a AppCore, shared: Option<&Arc<Mutex<SequenceSession>>>, gate: &mut Gate<'a>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     if gate.is_none() {
         return work();
     }
     let in_use = shared.map(|s| core.studio_display.begin_output(s.lock().playback_id()));
     *gate = None;
-    let result = {
-        let _turn = core.studio_display.analysis_gate.lock();
-        work()
-    };
+    let result = turn(&core.studio_display.analysis_gate).and_then(|_turn| work());
     *gate = Some(core.studio_display.sequence_gate.lock());
     drop(in_use);
     if core.studio_display.is_stopped() {
         return Err("Profile is closing".into());
     }
+    cancel::check()?;
     result
 }
 /// `analyse` for a command that then edits `shared`, which the app may have closed or started playing meanwhile.
@@ -1960,7 +1969,7 @@ pub fn tools() -> Vec<Value> {
         ("effect_gallery",effect_gallery::DESCRIPTION,effect_gallery::schema(),vec!["targetId","variants","file","confirm"],false),
         ("sequence_undo","Undo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_redo","Redo one shared sequence edit.",json!({"sequenceId":string}),vec!["sequenceId"],false),
-        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output. Waits at most 5 minutes, then returns an error while the render carries on: call it again to keep waiting. Also returns an error if the sequence closes meanwhile, or when the user or agent_request_cancel cancels the wait.",json!({"sequenceId":string}),vec!["sequenceId"],false),
+        ("sequence_render","Render dirty effects and wait for the real sequence schedule; no playback/output. Waits at most 5 minutes, then returns an error while the render carries on: call it again to keep waiting. Also returns an error if the sequence closes meanwhile, or when the user, agent_request_cancel or notifications/cancelled cancels the wait.",json!({"sequenceId":string}),vec!["sequenceId"],false),
         ("sequence_save","Save/overwrite a .tim filename under profile Sequence. scratch:true saves under Sequence/.scratch instead, hidden from the app's sequence list, for throwaway builds and previews (sequence_open with scratch:true reads it back). backup:false overwrites without copying the old file into auto_backup. label (e.g. \"WiW v6\") also keeps a copy of this save under that name, unique per sequence file, which sequence_versions lists and sequence_version_restore puts back. The build tags (section_rebuild, build_edits) are saved beside the file. Requires confirmation.",json!({"sequenceId":string,"file":string,"scratch":boolean,"backup":boolean,"label":builds::label_schema(),"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
         ("sequence_export_fseq","Render and export uncompressed FSEQ v2 at 50 ms under profile Export. Requires confirmation; no network transfer.",json!({"sequenceId":string,"file":string,"confirm":boolean}),vec!["sequenceId","file","confirm"],false),
     ];
@@ -2237,6 +2246,77 @@ mod tests {
         assert!(panicked.join().is_err());
         assert_eq!(core.studio_display.running_requests(), json!([]));
         core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_cancelled_music_analysis_stops_at_any_step_and_edits_nothing() {
+        let root = std::env::temp_dir().join(format!("studio-cancel-analysis-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        std::fs::create_dir_all(core.paths.media_dir()).unwrap();
+        let beats: Vec<f64> = (1..32).map(|i| i as f64 * 500.0).collect();
+        click_track(&core.paths.media_dir().join("clicks.wav"), 16.0, &beats, &[]);
+        let id = execute(&core, "sequence_create", &json!({"lengthMs":16000,"media":"clicks.wav"}), true).unwrap()["sequenceId"].clone();
+        let shared = find(&core, id.as_str().unwrap().parse().unwrap()).unwrap();
+        for (name, extra) in [
+            ("music_analyze", json!({"media":"clicks.wav"})),
+            ("music_rhythm", json!({})),
+            ("sequence_music_marks", json!({"media":"clicks.wav"})),
+            ("sequence_onset_marks", json!({})),
+            ("sequence_section_marks", json!({})),
+            ("sequence_beat_grid", json!({"action":"write"})),
+        ] {
+            // Another analysis holds the turn, so the cancel always comes before this one is through.
+            let turn = core.studio_display.analysis_gate.lock();
+            let mut args = extra;
+            args["sequenceId"] = id.clone();
+            let caller = core.clone();
+            let call = std::thread::spawn(move || {
+                let request = cancel::Request::begin(&caller, "client-1", name, None);
+                let result = execute(&caller, name, &args, true);
+                request.finish(result.is_ok());
+                result
+            });
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !core.studio_display.has_output(shared.lock().playback_id()) {
+                assert!(Instant::now() < deadline, "{name} never analysed");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let request = core.studio_display.running_requests()[0].clone();
+            assert_eq!(request["cancellable"], true, "{name}");
+            core.studio_display.cancel_request(request["id"].as_u64().unwrap(), cancel::By::User).unwrap();
+            let error = within_ten_seconds(move || call.join().unwrap()).unwrap_err();
+            assert!(error.contains("Cancelled by the user"), "{name}: {error}");
+            drop(turn);
+        }
+        assert!(shared.lock().marks().iter().all(|c| c.marks.is_empty()), "nothing was edited");
+
+        // Each step of an analysis by itself, cancelled as it starts.
+        let audio = analysis_audio(&core, "clicks.wav").unwrap();
+        assert!(!onsets::detect(audio.mono(), audio.sample_rate()).is_empty());
+        let token = Arc::new(cancel::Token::default());
+        let request = cancel::Request::begin_with(&core, "client-1", "music_analyze", None, token.clone());
+        assert!(track(&audio).is_ok());
+        token.cancel(cancel::By::Client);
+        token.cancel(cancel::By::User);
+        assert!(cancel::check().unwrap_err().contains("by the client"), "the first cancel counts");
+        assert!(analysis_audio(&core, "clicks.wav").is_err());
+        assert!(track(&audio).is_err());
+        assert!(onsets::detect(audio.mono(), audio.sample_rate()).is_empty());
+        // Work that was cut short never passes for a result.
+        let mut gate = Some(core.studio_display.sequence_gate.lock());
+        assert!(analyse(&core, None, &mut gate, || Ok(())).unwrap_err().contains("by the client"));
+        assert!(gate.is_some());
+        drop(gate);
+        request.finish(false);
+
+        // An edit that can't be cancelled doesn't hear of its client's cancel.
+        let request = cancel::Request::begin_with(&core, "client-1", "effect_add", None, token);
+        assert!(cancel::check().is_ok());
+        request.finish(true);
+        core.studio_display.stop();
+        drop(shared);
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }

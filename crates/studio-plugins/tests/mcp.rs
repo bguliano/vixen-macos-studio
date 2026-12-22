@@ -127,6 +127,23 @@ fn contributed_tools_are_proxied_and_follow_tools_changed() {
 }
 
 #[test]
+fn a_tool_call_nobody_wants_any_more_stops_waiting() {
+    let sandbox = Sandbox::new("unwanted");
+    let tools = json!({"tools": [{"name": "slow", "description": "Takes 3 s."}, {"name": "echo", "description": "Echo."}]});
+    let dir = sandbox.plugin("lamp-slow", &[], tools);
+    let host = sandbox.host();
+    host.link_dev(&dir).unwrap();
+    let started = std::time::Instant::now();
+    let error = studio_plugins::tools::while_wanted(|| false, || host.call_tool("plugin__lamp_slow__slow", json!({}))).unwrap_err();
+    assert!(error.contains("stopped waiting"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    // Later calls wait again, and the late answer isn't taken for theirs.
+    let answer = host.call_tool("plugin__lamp_slow__echo", json!({"x": 1})).unwrap();
+    assert_eq!(answer["content"][0]["text"], json!("{\"x\":1}"));
+    assert_eq!(host.state("com.example.lamp-slow"), Some(State::Running));
+}
+
+#[test]
 fn the_harness_passes_a_good_plugin_and_runs_frames_only_with_live_output() {
     let sandbox = Sandbox::new("harness");
     let dir = sandbox.plugin("lamp", &[], lamp_controller());

@@ -738,7 +738,7 @@ pub(crate) fn ensure_running(inner: &Arc<Inner>, id: &str) -> Result<Arc<PluginP
 pub(crate) fn call_tool_raw(inner: &Arc<Inner>, plugin_id: &str, tool: &str, arguments: Value) -> Result<Value, String> {
     let process = ensure_running(inner, plugin_id)?;
     process
-        .request("tool.call", json!({"name": tool, "arguments": arguments}), crate::tools::CALL_TIMEOUT)
+        .request_while("tool.call", json!({"name": tool, "arguments": arguments}), crate::tools::CALL_TIMEOUT, crate::tools::wanted())
         .map_err(|e| format!("{plugin_id}: {}", e.message))
 }
 

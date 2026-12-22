@@ -1,4 +1,5 @@
 //! Studio local MCP adapter. Mutations dispatch through shared vixen-session commands.
+mod inbox;
 pub mod lock;
 pub mod socket;
 use serde_json::{json, Value};
@@ -47,6 +48,8 @@ pub struct Server {
     bridge: Option<Value>,
     /// Whether this client has disconnected, asked while a render wait runs.
     hang_up: Option<cancel::HangUp>,
+    /// The request being served, which the client can withdraw.
+    token: Option<Arc<cancel::Token>>,
 }
 impl Server {
     /// The live display when serving a core, otherwise the snapshot loaded at startup, with its revision.
@@ -80,6 +83,7 @@ impl Server {
             listed_plugin_tools: None,
             bridge: None,
             hang_up: None,
+            token: None,
         })
     }
     pub fn from_core(core: Arc<AppCore>) -> Self {
@@ -107,6 +111,7 @@ impl Server {
             listed_plugin_tools: None,
             bridge: None,
             hang_up: None,
+            token: None,
         }
     }
     /// Uses `host` instead of the shared plugin host (tests).
@@ -122,7 +127,7 @@ impl Server {
     /// Lists the call in Agent Activity, and lets it be cancelled, until the returned request ends.
     fn begin_request(&self, tool: &str) -> Option<cancel::Request> {
         let core = self.core.as_ref()?;
-        Some(cancel::Request::begin(core, self.client_id.as_deref().unwrap_or(""), tool, self.hang_up.clone()))
+        Some(cancel::Request::begin_with(core, self.client_id.as_deref().unwrap_or(""), tool, self.hang_up.clone(), self.token.clone().unwrap_or_default()))
     }
     fn plugin_host(&self) -> Result<&'static studio_plugins::PluginHost, String> {
         match self.plugins {
@@ -294,7 +299,8 @@ impl Server {
         }
         let args = p.get("arguments").cloned().unwrap_or(json!({}));
         let request = self.begin_request(name);
-        let outcome = match self.plugin_host() {
+        let wanted = || cancel::check().is_ok() && !cancel::client_gone();
+        let outcome = studio_plugins::tools::while_wanted(wanted, || match self.plugin_host() {
             Err(why) => Err(format!("The plugin folder can't be opened: {why}")),
             Ok(host) if name.starts_with(studio_plugins::tools::PREFIX) => host.call_tool(name, args),
             Ok(host) if name == "plugin_required" => host.requirements(&self.root).map(|v| json!({"content":[{"type":"text","text":v.to_string()}],"isError":false})),
@@ -304,7 +310,11 @@ impl Server {
                 let context = studio_plugins::mcp::Context { live_output_allowed: self.core.as_ref().is_some_and(|c| vixen_session::studio_live::allowed(c)) };
                 studio_plugins::mcp::execute(host, name, &args, &context).map(|v| json!({"content":[{"type":"text","text":v.to_string()}],"isError":false}))
             }
-        };
+        });
+        let outcome = outcome.map_err(|message| match cancel::check() {
+            Err(cancelled) => format!("{cancelled}. Only the wait ended: the plugin may still finish what it started"),
+            Ok(()) => message,
+        });
         let answer = outcome.unwrap_or_else(|message| json!({"content":[{"type":"text","text":message}],"isError":true}));
         if let Some(request) = request {
             request.finish(answer["isError"] != json!(true));
@@ -535,7 +545,7 @@ fn agent_requests_tool() -> Value {
 }
 
 fn agent_request_cancel_tool() -> Value {
-    json!({"name":"agent_request_cancel","description":"Cancel a running request by its id from agent_requests, from another connection, as Agent Activity's Cancel button does. Only the ones listed as cancellable: sequence_render (the wait ends; effects already queued still render), previews, analyses and exports (no file is written, and an earlier one of that name stays). The cancelled call returns an error at its next step. Cancel only requests you started.","inputSchema":{"type":"object","properties":{"requestId":{"type":"integer","minimum":1,"description":"id from agent_requests."}},"required":["requestId"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}})
+    json!({"name":"agent_request_cancel","description":"Cancel a running request by its id from agent_requests, from another connection, as Agent Activity's Cancel button does. Only the ones listed as cancellable: sequence_render (the wait ends; effects already queued still render), previews, analyses and exports (no file is written, and an earlier one of that name stays), music analysis (a tool that then edits the sequence changes nothing), and plugin tools and controller_action (the wait ends; the plugin may still finish). The cancelled call returns an error at its next step. To cancel your own connection's call, send MCP's notifications/cancelled instead. Cancel only requests you started.","inputSchema":{"type":"object","properties":{"requestId":{"type":"integer","minimum":1,"description":"id from agent_requests."}},"required":["requestId"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}})
 }
 
 fn controller_action_tool() -> Value {
@@ -583,25 +593,30 @@ fn error(id: Value, code: i32, message: &str) -> Value {
 /// every MCP client sharing it) mid-session. Only I/O failures, the idle limit and the end of input end it.
 pub fn serve(
     server: &mut Server,
-    mut input: impl BufRead,
-    mut output: impl Write,
+    input: impl BufRead + Send + 'static,
+    output: impl Write,
 ) -> std::io::Result<()> {
-    loop {
-        let mut bytes = Vec::new();
-        let read = std::io::Read::take(&mut input, (MAX_MESSAGE + 1) as u64)
-            .read_until(b'\n', &mut bytes)?;
-        if read == 0 {
-            return Ok(());
-        }
-        let response = if bytes.len() > MAX_MESSAGE {
-            if bytes.last() != Some(&b'\n') {
-                skip_line(&mut input)?;
-            }
-            Some(error(Value::Null, -32600, "MCP message exceeds 1 MiB; split it, or pass a large batch as opsFile"))
-        } else {
-            match serde_json::from_slice::<Value>(&bytes) {
-                Ok(v) => dispatch_guarded(server, v),
-                Err(_) => Some(error(Value::Null, -32700, "Parse error")),
+    serve_idle(server, input, output, None)
+}
+/// `serve`, ending a connection that has been `idle` that long; `input` must time out its reads more often than that. The input is read on
+/// a thread of its own, which outlives a failed write until its next line or the input's end.
+pub(crate) fn serve_idle(
+    server: &mut Server,
+    input: impl BufRead + Send + 'static,
+    mut output: impl Write,
+    idle: Option<std::time::Duration>,
+) -> std::io::Result<()> {
+    let (inbox, messages) = inbox::Inbox::open(input, idle)?;
+    for message in messages {
+        let (response, token) = match message? {
+            inbox::Message::Refused(reply) => (Some(reply), None),
+            // Withdrawn while it waited its turn: never started, and MCP wants no reply.
+            inbox::Message::Request { token, .. } if inbox::withdrawn(token.as_ref()) => (None, token),
+            inbox::Message::Request { value, token } => {
+                server.token = token.clone();
+                let response = dispatch_guarded(server, value);
+                server.token = None;
+                (inbox::reply(response, token.as_ref()), token)
             }
         };
         for note in server.notifications() {
@@ -615,27 +630,9 @@ pub fn serve(
             writeln!(output, "{encoded}")?;
             output.flush()?;
         }
+        inbox.done(token.as_ref());
     }
-}
-
-/// Discards the rest of an oversized line, without buffering it, up to and including its newline.
-fn skip_line(input: &mut impl BufRead) -> std::io::Result<()> {
-    loop {
-        let buffer = input.fill_buf()?;
-        if buffer.is_empty() {
-            return Ok(());
-        }
-        match buffer.iter().position(|&b| b == b'\n') {
-            Some(end) => {
-                input.consume(end + 1);
-                return Ok(());
-            }
-            None => {
-                let all = buffer.len();
-                input.consume(all);
-            }
-        }
-    }
+    Ok(())
 }
 
 /// `Server::dispatch`, answering a panic with an internal error instead of ending the connection's thread. The panic is logged
@@ -684,14 +681,5 @@ mod guard_tests {
         assert!(message.contains("tools/call x") && message.contains("boom"), "{message}");
         assert!(guarded(None, "notifications/x", || panic!("boom")).is_none(), "a notification gets no reply");
         assert_eq!(guarded(Some(json!(1)), "ping", || Some(json!({"ok":true}))).unwrap(), json!({"ok":true}));
-    }
-
-    #[test]
-    fn skip_line_drops_only_the_rest_of_the_line() {
-        let mut input = std::io::Cursor::new(b"aaaa\nnext\n".to_vec());
-        skip_line(&mut input).unwrap();
-        let mut rest = String::new();
-        input.read_line(&mut rest).unwrap();
-        assert_eq!(rest, "next\n");
     }
 }

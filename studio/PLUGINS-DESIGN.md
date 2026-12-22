@@ -136,7 +136,8 @@ What P3 settled:
 - **Contributed tools.** `plugin__<short-id>__<tool>`: the short id is the id's last part with anything but `a-z0-9`
   as `_` (`io.github.someone.govee-output` → `govee_output`), the whole id the same way when two listed plugins share
   a last part, cut so the name fits 64 characters. Listed for every enabled, valid plugin that hasn't crashed, whether
-  running or not; a call starts it (waiting for `initialize`) and allows 30 s for `tool.call`. A `readOnly` tool is
+  running or not; a call starts it (waiting for `initialize`) and allows 30 s for `tool.call`, or until the call is
+  cancelled (B160): the plugin isn't told, and its late answer is dropped. A `readOnly` tool is
   annotated read-only, every other one destructive. The answer must be `{content: [{type, …}], isError?}`.
 - **`tools.changed {tools?}`.** `tools` (same rules as `contributes.tools`) replaces the manifest's list until the
   plugin restarts; no `tools` goes back to it. Accepted as a notification or a request.

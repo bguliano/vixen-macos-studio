@@ -1,4 +1,5 @@
 //! Per-band spectral-flux onset detection for music_analyze, and placement of onsets on the bar/16th grid.
+use crate::studio_display::cancel::stopped;
 use vixen_analysis::fft::FftReal;
 
 pub const BANDS: [&str; 3] = ["low", "mid", "high"];
@@ -105,6 +106,9 @@ pub fn detect_with(samples: &[f32], sample_rate: u32, options: Options) -> Vec<O
     let mut magnitude = vec![0.0; n / 2 + 1];
     let (mut sums, mut counts) = ([0.0; 3], [0usize; 3]);
     for frame in 0..frames {
+        if stopped() {
+            return Vec::new();
+        }
         spectrum(frame, &mut magnitude);
         for (k, m) in magnitude.iter().enumerate().skip(1) {
             sums[band_of(k)] += m;
@@ -122,6 +126,9 @@ pub fn detect_with(samples: &[f32], sample_rate: u32, options: Options) -> Vec<O
     let mut current = vec![0.0; n / 2 + 1];
     let mut flux = vec![vec![0.0; frames]; BANDS.len()];
     for frame in 0..frames {
+        if stopped() {
+            return Vec::new();
+        }
         spectrum(frame, &mut magnitude);
         for k in 1..=n / 2 {
             let band = band_of(k);
