@@ -76,7 +76,12 @@ pub struct StudioDisplay {
     pub(crate) agent_started: Mutex<std::collections::HashSet<Uuid>>,
     /// The commissioning test running now (`studio_commission`).
     pub(crate) commission: Mutex<Option<crate::studio_commission::Running>>,
+    /// Held for a whole agent edit, and by the window's own edits on the main thread: nothing may hold it through a render or an encode (#76).
     pub(crate) sequence_gate: Mutex<()>,
+    /// One preview, analysis or export at a time (`studio_sequence::long_output`). Never taken while holding `sequence_gate`.
+    pub(crate) output_gate: Mutex<()>,
+    /// How many of those are using each sequence, by playback id. Closing or reloading one of these is refused.
+    outputs: Mutex<std::collections::HashMap<Uuid, usize>>,
     pub(crate) owned_sequences:
         Mutex<std::collections::HashMap<Uuid, Arc<Mutex<crate::sequence::SequenceSession>>>>,
 
@@ -88,7 +93,31 @@ pub struct StudioDisplay {
     events: Mutex<VecDeque<StudioEvent>>,
     listeners: Mutex<Option<Arc<dyn Fn(StudioEvent) + Send + Sync>>>,
 }
+/// Marks a sequence as in use by a preview, analysis or export until it's dropped.
+pub(crate) struct OutputUse<'a> {
+    display: &'a StudioDisplay,
+    session: Uuid,
+}
+impl Drop for OutputUse<'_> {
+    fn drop(&mut self) {
+        let mut outputs = self.display.outputs.lock();
+        if let Some(count) = outputs.get_mut(&self.session) {
+            *count -= 1;
+            if *count == 0 {
+                outputs.remove(&self.session);
+            }
+        }
+    }
+}
 impl StudioDisplay {
+    /// Call it under `sequence_gate`, so a close or reload sees it.
+    pub(crate) fn begin_output(&self, session: Uuid) -> OutputUse<'_> {
+        *self.outputs.lock().entry(session).or_default() += 1;
+        OutputUse { display: self, session }
+    }
+    pub(crate) fn has_output(&self, session: Uuid) -> bool {
+        self.outputs.lock().contains_key(&session)
+    }
     /// The running scheduler made for this profile, so schedule edits reach it at once.
     pub fn attach_scheduler(&self, scheduler: &Arc<crate::scheduler::run::Scheduler>) {
         *self.scheduler.lock() = Some(Arc::downgrade(scheduler));

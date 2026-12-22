@@ -545,7 +545,7 @@
  },
  "block:render-queue-dedupe": {
   "file": "crates/vixen-session/src/sequence.rs",
-  "hash": "4822b4ed097677cc"
+  "hash": "fb6669cae7e47276"
  },
  "block:render-queue-skip": {
   "file": "crates/vixen-session/src/sequence.rs",

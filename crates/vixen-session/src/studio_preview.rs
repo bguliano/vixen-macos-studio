@@ -1,8 +1,11 @@
 //! Preview frames from the real preview geometry, links and rendered schedule: deterministic CPU inspection frames, or
 //! the app's own GPU preview renderer drawing offscreen (background artwork, antialiased lights at any scale).
 //! Fixture beams are reported as omitted, not silently synthesized.
-use crate::{app::AppCore, sequence::SequenceSession};
-use parking_lot::Mutex;
+use crate::{
+    app::AppCore,
+    sequence::{RenderWait, SequenceSession},
+};
+use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -66,12 +69,32 @@ pub struct Renderer {
     states: Vec<CombinedState>,
 }
 
+/// Renders every pending effect and returns the sequence locked, with nothing left to render. The wait takes the lock only to look, since
+/// the sequencer window needs it on the main thread for every frame it draws (#76).
+pub(crate) fn rendered<'a>(core: &AppCore, shared: &'a Mutex<SequenceSession>) -> Result<MutexGuard<'a, SequenceSession>, String> {
+    shared.lock().render_all_dirty();
+    loop {
+        if core.studio_display.is_stopped() {
+            return Err("Profile is closing".into());
+        }
+        let mut session = shared.lock();
+        match session.poll_renders() {
+            RenderWait::Finished => return Ok(session),
+            RenderWait::Closed => {
+                return Err("The sequence closed before its effects finished rendering; sequence_open it again".into());
+            }
+            RenderWait::Waiting => drop(session),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 impl Renderer {
     /// Renders every pending effect first, then keeps the resulting schedule. `scale` shrinks geometry, keeping each
     /// light at least a pixel wide so a thumbnail never loses a light.
     pub fn new(
         core: &AppCore,
-        session: &mut SequenceSession,
+        shared: &Mutex<SequenceSession>,
         preview_id: Uuid,
         scale: f32,
         glow: bool,
@@ -102,11 +125,7 @@ impl Renderer {
             .max(data.setup_height)
             .max(bottom)
             .clamp(64, 2048) as u32;
-        session.render_all_dirty();
-        if !session.wait_for_renders() {
-            return Err("The sequence closed before its effects finished rendering; sequence_open it again".into());
-        }
-        let schedule = session.schedule();
+        let schedule = rendered(core, shared)?.schedule();
         let resolved = scene.resolve_nodes(&system.tree);
         let mut lights = Vec::new();
         for (light, link) in scene.lights.iter().zip(&scene.links) {
@@ -431,12 +450,12 @@ pub fn previews_linking(core: &AppCore, elements: &HashSet<Uuid>) -> Vec<(Uuid, 
 
 pub fn frame(
     core: &AppCore,
-    session: &mut SequenceSession,
+    shared: &Mutex<SequenceSession>,
     preview_id: Uuid,
     time_ms: f64,
     path: &Path,
 ) -> Result<Value, String> {
-    let mut renderer = Renderer::new(core, session, preview_id, 1.0, false)?;
+    let mut renderer = Renderer::new(core, shared, preview_id, 1.0, false)?;
     let (width, height) = renderer.size();
     let mut image = image::RgbaImage::new(width, height);
     let illuminated = renderer.paint(time_ms, &mut image);
@@ -536,7 +555,7 @@ pub fn video(
 ) -> Result<Value, String> {
     let mut renderer = Renderer::new(
         core,
-        &mut shared.lock(),
+        shared,
         range.preview_id,
         1.0,
         range.glow,
@@ -673,7 +692,7 @@ pub fn activity(
     elements: &[(Uuid, String, HashSet<Uuid>)],
     series: bool,
 ) -> Result<Value, String> {
-    let mut renderer = Renderer::new(core, &mut shared.lock(), range.preview_id, 1.0, false)?;
+    let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
     let mut groups = vec![activity::Group::whole(&renderer)];
     groups.extend(elements.iter().map(|(id, name, under)| activity::Group::of(&renderer, *id, name.clone(), under)));
     let times: Vec<f64> = range.times().collect();
@@ -702,7 +721,7 @@ pub fn analyze(
     elements: &[(Uuid, String, HashSet<Uuid>)],
     input: &taste::Input,
 ) -> Result<Value, String> {
-    let mut renderer = Renderer::new(core, &mut shared.lock(), range.preview_id, 1.0, false)?;
+    let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
     let main = match &scope {
         Some((id, name, under)) => activity::Group::of(&renderer, *id, name.clone(), under),
         None => activity::Group::whole(&renderer),
@@ -739,14 +758,11 @@ pub fn sheet(
             times.len()
         ));
     }
-    let full = {
-        let mut s = shared.lock();
-        Renderer::new(core, &mut s, range.preview_id, 1.0, false)?.size()
-    };
+    let full = Renderer::new(core, shared, range.preview_id, 1.0, false)?.size();
     let scale = (tile_width as f32 / full.0 as f32).min(1.0);
     let mut renderer = Renderer::new(
         core,
-        &mut shared.lock(),
+        shared,
         range.preview_id,
         scale,
         range.glow,
@@ -811,12 +827,9 @@ pub fn section_sheet(
     tile_width: u32,
     path: &Path,
 ) -> Result<Value, String> {
-    let full = {
-        let mut s = shared.lock();
-        Renderer::new(core, &mut s, preview_id, 1.0, false)?.size()
-    };
+    let full = Renderer::new(core, shared, preview_id, 1.0, false)?.size();
     let scale = (tile_width as f32 / full.0 as f32).min(1.0);
-    let mut renderer = Renderer::new(core, &mut shared.lock(), preview_id, scale, glow)?;
+    let mut renderer = Renderer::new(core, shared, preview_id, scale, glow)?;
     let (tile_w, tile_h) = renderer.size();
     const HEADER: u32 = 13;
     const CAPTION: u32 = 11;

@@ -4,7 +4,7 @@ use crate::{
     sequence::{EffectId, RenderWait, SequenceSession},
     undo::{AddRemoveKind, MoveKind, UndoAction},
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 use std::{
     path::{Component, Path, PathBuf},
@@ -150,6 +150,9 @@ fn sequence_source(core: &AppCore, a: &Value) -> Result<PathBuf, String> {
 /// unsaved changes without confirm:true.
 fn release_for_reload(core: &AppCore, shared: Arc<Mutex<SequenceSession>>, a: &Value) -> Result<(), String> {
     let session_id = shared.lock().playback_id();
+    if core.studio_display.has_output(session_id) {
+        return Err("A preview, analysis or export of this sequence is still running; try again when it finishes".into());
+    }
     let mut owned = core.studio_display.owned_sequences.lock();
     let held = owned.get(&session_id).is_some_and(|o| Arc::ptr_eq(o, &shared));
     if Arc::strong_count(&shared) - 1 - usize::from(held) > 0 {
@@ -380,7 +383,63 @@ fn analyze(core: &AppCore, a: &Value, grid: Option<&beat_grid::Grid>) -> Result<
     Ok((out, collections))
 }
 
-fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<Value, String> {
+/// Previews, analyses and exports: they change nothing in the sequence and can take minutes, so they let go of the sequence gate once they
+/// have found it. Holding it froze every window, since the inspector rereads the sequence on the main thread after each edit (#76).
+fn is_long_output(name: &str) -> bool {
+    matches!(
+        name,
+        "preview_frame" | "preview_video" | "preview_sheet" | "preview_section_sheet" | "sequence_activity" | "sequence_summary" | "render_analyze" | "sequence_export_fseq"
+    )
+}
+fn long_output(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, name: &str, a: &Value) -> Result<Value, String> {
+    match name {
+        "preview_frame" => {
+            confirm(a)?;
+            let file = filename(a, "file")?;
+            if !file.to_lowercase().ends_with(".png") {
+                return Err("Use .png extension".into());
+            }
+            let path = output(core, "Export", &file)?;
+            let time = ms(a, "timeMs")?;
+            if time > shared.lock().length().total_ms() {
+                return Err("Time outside sequence".into());
+            }
+            crate::studio_preview::frame(core, shared, uuid(a, "previewId")?, time, &path)
+        }
+        "preview_section_sheet" => section_sheet(core, shared, a),
+        "sequence_activity" => activity(core, shared, a),
+        "sequence_summary" => passages::summary(core, shared, a),
+        "render_analyze" => render_analyze(core, shared, a),
+        "sequence_export_fseq" => export_fseq(core, shared, a),
+        _ => preview_range(core, shared, name, a),
+    }
+}
+fn export_fseq(core: &AppCore, shared: &Mutex<SequenceSession>, a: &Value) -> Result<Value, String> {
+    confirm(a)?;
+    let file = filename(a, "file")?;
+    if !file.to_lowercase().ends_with(".fseq") {
+        return Err("Use .fseq extension".into());
+    }
+    let path = output(core, "Export", &file)?;
+    let system = core.system.read().clone();
+    let mut s = crate::studio_preview::rendered(core, shared)?;
+    let request = crate::export::ExportRequest {
+        format: vixen_export::ExportFormat::FseqV2,
+        compress: false,
+        out_file_name: path.clone(),
+        update_interval_ms: 50,
+        audio_filename: crate::export::audio_file_name(s.document(), &core.paths),
+        match_audio_name: false,
+        controllers: Vec::new(),
+    };
+    let export = crate::export::PreparedExport::prepare(&mut s, &system, &request).map_err(|e| e.to_string())?;
+    drop(s);
+    export.run(&AtomicBool::new(false), &mut |_, _| {}).map_err(|e| e.to_string())?;
+    Ok(json!({"path":path}))
+}
+
+/// `gate` is the sequence gate, when this call holds it.
+fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool, gate: Option<MutexGuard<'_, ()>>) -> Result<Value, String> {
     let tool = tools()
         .into_iter()
         .find(|t| t["name"] == name)
@@ -401,6 +460,9 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
     if name == "music_rhythm" {
         return rhythm::music_rhythm(core, a);
     }
+    if name == "library_export_fseq" {
+        return library::export_fseq(core, a, gate);
+    }
     if name.starts_with("library_") {
         return library::execute(core, name, a);
     }
@@ -408,6 +470,9 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
         return crate::studio_effects_library::execute(a);
     }
     if name == "effect_gallery" {
+        // It renders a sequence of its own.
+        drop(gate);
+        let _output = core.studio_display.output_gate.lock();
         return effect_gallery::execute(core, a);
     }
     match name {
@@ -490,20 +555,16 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
     if name == "sequence_close" {
         return close(core, shared, a);
     }
-    if name == "preview_video" || name == "preview_sheet" {
-        return preview_range(core, &shared, name, a);
-    }
-    if name == "preview_section_sheet" {
-        return section_sheet(core, &shared, a);
-    }
-    if name == "sequence_activity" {
-        return activity(core, &shared, a);
-    }
-    if name == "sequence_summary" {
-        return passages::summary(core, &shared, a);
-    }
-    if name == "render_analyze" {
-        return render_analyze(core, &shared, a);
+    if is_long_output(name) {
+        let in_use = core.studio_display.begin_output(session_id);
+        drop(gate);
+        let output = core.studio_display.output_gate.lock();
+        let result = long_output(core, &shared, name, a);
+        drop(output);
+        // The sequence goes before its mark, so a close never counts this as a window.
+        drop(shared);
+        drop(in_use);
+        return result;
     }
     if name == "sequence_onset_marks" {
         return mark_effects::onset_marks(core, &shared, a, agent);
@@ -679,19 +740,6 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
             );
             seq_palette::warn(&s, json!({}), &[effect.0])
         }
-        "preview_frame" => {
-            confirm(a)?;
-            let file = filename(a, "file")?;
-            if !file.to_lowercase().ends_with(".png") {
-                return Err("Use .png extension".into());
-            }
-            let path = output(core, "Export", &file)?;
-            let time = ms(a, "timeMs")?;
-            if time > s.length().total_ms() {
-                return Err("Time outside sequence".into());
-            }
-            return crate::studio_preview::frame(core, &mut s, uuid(a, "previewId")?, time, &path);
-        }
         "sequence_length" => {
             let length=if a.get("length").is_some() {inspector::parse_length(string(a,"length")?).ok_or("length must be a time such as 2:46.500, 2:46 or 166.5 (seconds)")?} else {ms(a,"lengthMs")?};
             if length<25.0||s.effects().any(|e|e.end().total_ms()>length){return Err("Length must contain all effects and be at least 25ms".into())}
@@ -817,32 +865,6 @@ fn execute_inner(core: &AppCore, name: &str, a: &Value, agent: bool) -> Result<V
                 saved["version"] = builds::keep_version(&path, label.as_str().unwrap_or_default(), s.effect_count(), s.length().total_ms())?;
             }
             saved
-        }
-        "sequence_export_fseq" => {
-            confirm(a)?;
-            let file = filename(a, "file")?;
-            if !file.to_lowercase().ends_with(".fseq") {
-                return Err("Use .fseq extension".into());
-            }
-            let path = output(core, "Export", &file)?;
-            let system = core.system.read().clone();
-            let request = crate::export::ExportRequest {
-                format: vixen_export::ExportFormat::FseqV2,
-                compress: false,
-                out_file_name: path.clone(),
-                update_interval_ms: 50,
-                audio_filename: crate::export::audio_file_name(s.document(), &core.paths),
-                match_audio_name: false,
-                controllers: Vec::new(),
-            };
-            s.render_all_dirty();
-            let export = crate::export::PreparedExport::prepare(&mut s, &system, &request)
-                .map_err(|e| e.to_string())?;
-            drop(s);
-            export
-                .run(&AtomicBool::new(false), &mut |_, _| {})
-                .map_err(|e| e.to_string())?;
-            return Ok(json!({"path":path}));
         }
         _ => return Err("Unknown sequence command".into()),
     };
@@ -1478,6 +1500,9 @@ fn effects_batch(core: &AppCore, s: &mut SequenceSession, a: &Value, agent: bool
 /// one the app still has open in a window stays open there.
 fn close(core: &AppCore, shared: Arc<Mutex<SequenceSession>>, a: &Value) -> Result<Value, String> {
     let session_id = shared.lock().playback_id();
+    if core.studio_display.has_output(session_id) {
+        return Err("A preview, analysis or export of this sequence is still running; try again when it finishes".into());
+    }
     let mut owned = core.studio_display.owned_sequences.lock();
     let held = owned.get(&session_id).is_some_and(|o| Arc::ptr_eq(o, &shared));
     // Holders besides this call and the owned map: app windows.
@@ -1949,14 +1974,16 @@ pub fn execute(core: &AppCore, name: &str, args: &Value, agent: bool) -> Result<
     // The user's favorites and recents touch no document, so they neither wait for the sequence gate (the window reads
     // them while an agent's long batch holds it) nor report a document change.
     if name == "effects_library" {
-        return execute_inner(core, name, args, agent);
+        return execute_inner(core, name, args, agent, None);
     }
-    let guard = core.studio_display.sequence_gate.lock();
+    // Nor do the window's other reads: the inspector makes one on the main thread after every edit, and the sequence's own lock is
+    // enough for it (#76).
+    let window_read = !agent && !is_long_output(name) && tools().iter().any(|t| t["name"] == name && t["annotations"]["readOnlyHint"] == true);
+    let gate = (!window_read).then(|| core.studio_display.sequence_gate.lock());
     if core.studio_display.is_stopped() {
         return Err("Profile is closing".into());
     }
-    let mut result = execute_inner(core, name, args, agent);
-    drop(guard);
+    let mut result = execute_inner(core, name, args, agent, gate);
     if name == "sequence_render" && result.is_ok() {
         result = finish_render(core, args, RENDER_WAIT);
     }
@@ -2079,6 +2106,75 @@ mod tests {
         core.studio_display.stop();
         drop(shared);
         drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #76: an agent edits, then previews. The edit makes the inspector reread the sequence on the main thread, which must not wait for
+    /// the preview, and nor must the window's own edits or anything it draws.
+    #[test]
+    fn the_window_never_waits_for_an_agents_preview_or_export() {
+        let root = std::env::temp_dir().join(format!("studio-preview-wait-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let preview = core.studio_display.execute(&core, "preview_create", &json!({"name":"Yard"}), false).unwrap()["result"]["previewId"].clone();
+        for (name, extra) in [
+            ("preview_sheet", json!({"previewId":preview,"startMs":0,"endMs":1000,"file":"sheet.png","confirm":true})),
+            ("preview_frame", json!({"previewId":preview,"timeMs":0,"file":"frame.png","confirm":true})),
+            ("sequence_export_fseq", json!({"file":"out.fseq","confirm":true})),
+        ] {
+            let (id, shared) = agent_sequence(&core);
+            execute(&core, "sequence_render", &json!({"sequenceId":id}), true).unwrap();
+            // A render that never comes back.
+            {
+                let mut s = shared.lock();
+                s.counters.queued.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let effect = s.effects().next().unwrap().id;
+                let params = s.effect(effect).unwrap().node.params.clone();
+                s.set_params(effect, params);
+                let generation = s.effect(effect).unwrap().generation;
+                s.queued_generations.insert(effect, generation);
+            }
+            let mut args = extra;
+            args["sequenceId"] = id.clone();
+            let caller = core.clone();
+            let output = std::thread::spawn(move || execute(&caller, name, &args, true));
+            std::thread::sleep(Duration::from_millis(100));
+            if output.is_finished() {
+                panic!("{name} waits for the render, but returned {:?}", output.join().unwrap());
+            }
+
+            assert!(shared.try_lock_for(Duration::from_secs(5)).is_some(), "{name} leaves the sequence free");
+            for (command, args) in [("sequence_overview", json!({"sequenceId":id})), ("sequence_length", json!({"sequenceId":id,"lengthMs":9000}))] {
+                let caller = core.clone();
+                within_ten_seconds(move || execute(&caller, command, &args, false)).unwrap();
+            }
+            // Closing it under the preview would leave a sequence that is neither open nor gone.
+            let (caller, close) = (core.clone(), json!({"sequenceId":id,"confirm":true}));
+            let error = within_ten_seconds(move || execute(&caller, "sequence_close", &close, true)).unwrap_err();
+            assert!(error.contains("still running"), "{error}");
+
+            shared.lock().close_video_cache();
+            let error = within_ten_seconds(move || output.join().unwrap()).unwrap_err();
+            assert!(error.contains("closed"), "{name}: {error}");
+            drop(shared);
+            let closed = execute(&core, "sequence_close", &json!({"sequenceId":id,"confirm":true}), true).unwrap();
+            assert_eq!(closed["closed"], true, "{name}");
+        }
+        core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_window_reads_a_sequence_while_an_agent_call_holds_the_gate() {
+        let root = std::env::temp_dir().join(format!("studio-window-read-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let (id, _shared) = agent_sequence(&core);
+        let gate = core.studio_display.sequence_gate.lock();
+        let caller = core.clone();
+        let read = within_ten_seconds(move || execute(&caller, "sequence_overview", &json!({"sequenceId":id}), false)).unwrap();
+        assert_eq!(read["lengthMs"], 10000.0);
+        drop(gate);
+        core.studio_display.stop();
         let _ = std::fs::remove_dir_all(root);
     }
 

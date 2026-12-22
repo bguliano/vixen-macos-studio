@@ -4,7 +4,7 @@
 //! sequence from a song, duplicate one, remove a file one of them made (the show window's Undo) and export FSEQ.
 use super::{confirm, filename, output};
 use crate::{app::AppCore, sequence::SequenceSession};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use serde_json::{json, Value};
 use std::{
     fs::File,
@@ -424,7 +424,8 @@ fn discard(core: &AppCore, a: &Value) -> Result<Value, String> {
 
 /// Renders a library sequence and writes it as uncompressed FSEQ v2 at 50 ms under the profile's Export folder. An
 /// open sequence is exported as it stands, unsaved changes included; a closed one is read, exported and let go.
-fn export_fseq(core: &AppCore, a: &Value) -> Result<Value, String> {
+/// The gate is held only to find the sequence, not while it renders and exports.
+pub(super) fn export_fseq(core: &AppCore, a: &Value, gate: Option<MutexGuard<'_, ()>>) -> Result<Value, String> {
     confirm(a)?;
     let source = library_file(core, a)?;
     let file = match a.get("file") {
@@ -435,12 +436,19 @@ fn export_fseq(core: &AppCore, a: &Value) -> Result<Value, String> {
         return Err("Use .fseq extension".into());
     }
     let path = output(core, "Export", &file)?;
-    let shared = match open_session(core, &source) {
+    let open = open_session(core, &source);
+    let in_use = open.as_ref().map(|shared| {
+        let id = shared.lock().playback_id();
+        core.studio_display.begin_output(id)
+    });
+    drop(gate);
+    let output = core.studio_display.output_gate.lock();
+    let shared = match open {
         Some(shared) => shared,
         None => Arc::new(Mutex::new(SequenceSession::open(&source, &core.session_environment()).map_err(|e| e.to_string())?)),
     };
     let system = core.system.read().clone();
-    let mut s = shared.lock();
+    let mut s = crate::studio_preview::rendered(core, &shared)?;
     let request = crate::export::ExportRequest {
         format: vixen_export::ExportFormat::FseqV2,
         compress: false,
@@ -450,11 +458,14 @@ fn export_fseq(core: &AppCore, a: &Value) -> Result<Value, String> {
         match_audio_name: false,
         controllers: Vec::new(),
     };
-    s.render_all_dirty();
     let export = crate::export::PreparedExport::prepare(&mut s, &system, &request).map_err(|e| e.to_string())?;
     let unsaved = s.is_modified();
     drop(s);
+    // The sequence goes before its mark, so a close never counts this as a window.
+    drop(shared);
+    drop(in_use);
     export.run(&AtomicBool::new(false), &mut |_, _| {}).map_err(|e| e.to_string())?;
+    drop(output);
     Ok(json!({"path": path, "includesUnsavedChanges": unsaved}))
 }
 
@@ -464,7 +475,6 @@ pub fn execute(core: &AppCore, name: &str, a: &Value) -> Result<Value, String> {
         "library_new_from_audio" => new_from_audio(core, a),
         "library_duplicate" => duplicate(core, a),
         "library_discard" => discard(core, a),
-        "library_export_fseq" => export_fseq(core, a),
         _ => Err("Unknown library command".into()),
     }
 }

@@ -7,6 +7,7 @@ use crate::{
     sequence::SequenceSession,
     studio_preview::{self, Renderer},
 };
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -114,7 +115,7 @@ pub fn prepare(core: &AppCore, a: &Value, tile_width: u32, glow: bool) -> Result
             apply_add(&mut session, new);
         }
     }
-    let mut renderer = Renderer::new(core, &mut session, preview.0, 1.0, glow)?;
+    let mut renderer = Renderer::new(core, &Mutex::new(session), preview.0, 1.0, glow)?;
     if renderer.focus(&elements, tile_width, tile_width * 2) == 0 {
         return Err(format!("{} doesn't show {target_name}'s lights", preview.1));
     }

@@ -149,7 +149,7 @@ pub struct SequenceSession {
     results: Arc<Mutex<Vec<RenderResult>>>,
     // STUDIO-BEGIN render-queue-dedupe: never queue a render twice for one generation; rapid edits re-queued every pending effect each time
     /// The generation each effect was last queued at, until its result is applied. `render_all_dirty` skips one already on its way.
-    queued_generations: std::collections::HashMap<EffectId, u64>,
+    pub(crate) queued_generations: std::collections::HashMap<EffectId, u64>,
     // STUDIO-END render-queue-dedupe
     pub counters: Arc<RenderCounters>,
     effect_defaults: Option<Arc<Mutex<vixen_io::effect_defaults::EffectDefaultsStore>>>,
