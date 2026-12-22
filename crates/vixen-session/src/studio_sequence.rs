@@ -782,7 +782,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
             );
             json!({})
         }
-        "effect_parameters"=>{let effect=effect_id(&s,a)?;let entry=s.effect(effect).unwrap();let desc=entry.descriptor.ok_or("Unknown effect type")?;json!({"parameters":desc.params.iter().map(|p|{let mut o=json!({"name":p.name,"value":crate::studio_params::encode(entry.node.params.get(p.name)),"schema":crate::studio_params::param_schema(p)});if let Some(n)=crate::studio_params::note(desc.name,p.name){o["note"]=json!(n);}o}).collect::<Vec<_>>()})},
+        "effect_parameters"=>{let effect=effect_id(&s,a)?;let entry=s.effect(effect).unwrap();let desc=entry.descriptor.ok_or("Unknown effect type")?;json!({"parameters":desc.params.iter().map(|p|{let mut o=json!({"name":p.name,"value":crate::studio_params::encode_param(p,entry.node.params.get(p.name)),"schema":crate::studio_params::param_schema(p)});if let Some(n)=crate::studio_params::note(desc.name,p.name){o["note"]=json!(n);}o}).collect::<Vec<_>>()})},
         "effect_set_parameter" => {
             let effect = effect_id(&s, a)?;
             let entry = s.effect(effect).unwrap();
@@ -962,7 +962,7 @@ fn parameter_value(
     if matches!(param.editor, vixen_effects::framework::Editor::Path(_)) {
         return Err("File-path parameters require a future profile-media selector".into());
     }
-    let decoded = crate::studio_params::decode(param.kind, value)
+    let decoded = crate::studio_params::decode_param(param, value)
         .map_err(|e| format!("{parameter}: {e}"))?;
     if let (Some(number), Some((min, max))) = (value.as_f64(), crate::studio_params::range(param)) {
         if number < min || number > max {

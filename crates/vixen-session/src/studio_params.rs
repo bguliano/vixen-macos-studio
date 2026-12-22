@@ -1,7 +1,16 @@
 //! JSON parameter codec using native effect descriptors; unsupported raw XML is never accepted.
 use serde_json::{json, Value};
 use vixen_core::{Color, ColorGradient, ColorPoint, Curve, GradientLevelPair, TimeSpan};
-use vixen_effects::framework::{Display, Editor, ParamDesc, ParamKind, ParamValue, Params};
+use vixen_effects::framework::{Display, Editor, FontDesc, ParamDesc, ParamKind, ParamValue, Params};
+
+/// Text's `TextLines`, the only `List<string>`: stored as raw XML, written here as a list of strings.
+fn is_string_list(kind: ParamKind) -> bool {
+    matches!(kind, ParamKind::Other("List<string>"))
+}
+const MAX_LINES: usize = 64;
+const MAX_LINE_BYTES: usize = 1024;
+/// Point sizes a font write accepts; a larger one would draw bitmaps of hundreds of megabytes.
+const FONT_SIZE: (f64, f64) = (1.0, 500.0);
 
 /// Largest magnitude accepted for a number whose native editor gives no range.
 pub const NUMERIC_SAFETY_LIMIT: f64 = 100000.0;
@@ -64,7 +73,9 @@ pub fn param_schema(p: &ParamDesc) -> Value {
     if let Some(text) = shown {
         s["description"] = json!(text);
     }
-    if let Some(default) = writable(&(p.default)()) {
+    let default = (p.default)();
+    let default = if is_string_list(p.kind) { Some(encode_param(p, &default)) } else { writable(&default) };
+    if let Some(default) = default {
         s["default"] = default;
     }
     s
@@ -178,6 +189,20 @@ pub fn schema(kind: ParamKind) -> Value {
         ParamKind::Curve => {
             json!({"type":"array","items":{"type":"array","items":{"type":"number","minimum":0,"maximum":100},"minItems":2,"maxItems":2},"minItems":2,"maxItems":128,"description":"[x,y] curve control points, both 0..100"})
         }
+        ParamKind::Font => {
+            json!({"title":"font","anyOf":[
+                {"type":"string","minLength":1,"maxLength":128},
+                {"type":"object","properties":{
+                    "name":{"type":"string","minLength":1,"maxLength":128},
+                    "size":{"type":"number","minimum":FONT_SIZE.0,"maximum":FONT_SIZE.1,"unit":"points"},
+                    "bold":{"type":"boolean"},
+                    "italic":{"type":"boolean"}
+                },"required":["name"],"additionalProperties":false}
+            ],"description":"A font family name, e.g. \"Arial\", or {name,size?,bold?,italic?}, e.g. {\"name\":\"Arial\",\"size\":20,\"bold\":true}. Each write replaces the whole font: a size left out is the default's, bold and italic are off. A family this Mac doesn't have draws in a substitute font"})
+        }
+        ParamKind::Other("List<string>") => {
+            json!({"title":"stringList","type":"array","items":{"type":"string","maxLength":MAX_LINE_BYTES},"minItems":1,"maxItems":MAX_LINES,"description":"Lines of text, one string per line, e.g. [\"Happy\",\"New Year\"]"})
+        }
         ParamKind::Record(desc) => record_schema(desc.params),
         ParamKind::RecordList(desc) => {
             json!({"type":"array","items":record_schema(desc.params),"maxItems":128})
@@ -201,6 +226,72 @@ fn array(value: &Value, max: usize) -> Result<&Vec<Value>, String> {
         .filter(|a| a.len() <= max)
         .ok_or(format!("Expected array with at most {max} entries"))
 }
+
+/// A font from its family name or {name, size?, bold?, italic?}. Commas and semicolons separate the parts of the
+/// string Vixen saves a font as, so a name can't hold them.
+fn font(v: &Value, default_size: f32) -> Result<FontDesc, String> {
+    let shape = "a font is a family name or {name, size?, bold?, italic?}";
+    let empty = serde_json::Map::new();
+    let (name, o) = match v {
+        Value::String(name) => (name.as_str(), &empty),
+        Value::Object(o) => (o.get("name").and_then(Value::as_str).ok_or(format!("name is required: {shape}"))?, o),
+        _ => return Err(format!("Expected a font: {shape}")),
+    };
+    if let Some(key) = o.keys().find(|k| !["name", "size", "bold", "italic"].contains(&k.as_str())) {
+        return Err(format!("Unknown font field {key}: {shape}"));
+    }
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 || name.contains([',', ';']) || name.contains(char::is_control) {
+        return Err("The font name must be a family name of 1..128 bytes without commas or semicolons".into());
+    }
+    let size = match o.get("size") {
+        None => default_size,
+        Some(n) => n
+            .as_f64()
+            .filter(|n| (FONT_SIZE.0..=FONT_SIZE.1).contains(n))
+            .ok_or(format!("size must be {}..{} points", FONT_SIZE.0, FONT_SIZE.1))? as f32,
+    };
+    let style = |key: &str| match o.get(key) {
+        None => Ok(false),
+        Some(b) => b.as_bool().ok_or(format!("{key} must be true or false")),
+    };
+    Ok(FontDesc { name: name.into(), size, bold: style("bold")?, italic: style("italic")? })
+}
+
+/// The stored form of a list of lines.
+fn string_list(v: &Value) -> Result<ParamValue, String> {
+    let shape = "one string per line, e.g. [\"Happy\",\"New Year\"]";
+    let items = array(v, MAX_LINES).map_err(|e| format!("{e}: {shape}"))?;
+    if items.is_empty() {
+        return Err("At least one line required; [\"\"] is blank".into());
+    }
+    let mut lines = Vec::new();
+    for item in items {
+        let line = item.as_str().ok_or(format!("Expected strings: {shape}"))?;
+        if line.len() > MAX_LINE_BYTES {
+            return Err(format!("Each line is at most {MAX_LINE_BYTES} bytes"));
+        }
+        if line.contains(char::is_control) {
+            return Err(format!("A line can't hold line breaks, tabs or control characters: {shape}"));
+        }
+        lines.push(line);
+    }
+    let value = fx_pixel_graphics::text::text_lines_value(&lines);
+    // It is stored as XML, so what XML can't carry (such as "]]>") must not reach the sequence.
+    if fx_pixel_graphics::text::text_lines_of(&value) != lines {
+        return Err("The text has characters a sequence file can't store".into());
+    }
+    Ok(value)
+}
+
+/// Decodes a write to one parameter; a font without a size takes the parameter's default size.
+pub fn decode_param(p: &ParamDesc, v: &Value) -> Result<ParamValue, String> {
+    match (p.kind, (p.default)()) {
+        (ParamKind::Font, ParamValue::Font(default)) => Ok(ParamValue::Font(font(v, default.size)?)),
+        _ => decode(p.kind, v),
+    }
+}
+
 pub fn decode(kind: ParamKind, v: &Value) -> Result<ParamValue, String> {
     Ok(match kind {
         ParamKind::Bool => ParamValue::Bool(v.as_bool().ok_or("Expected boolean")?),
@@ -362,8 +453,18 @@ pub fn decode(kind: ParamKind, v: &Value) -> Result<ParamValue, String> {
                 })
                 .collect::<Result<Vec<_>, String>>()?,
         ),
+        ParamKind::Font => ParamValue::Font(font(v, 8.0)?),
+        ParamKind::Other("List<string>") => string_list(v)?,
         _ => return Err("This parameter type is not supported by Studio JSON yet".into()),
     })
+}
+
+/// One parameter's value as JSON. A string list is stored as raw XML that only its kind tells apart.
+pub fn encode_param(p: &ParamDesc, value: &ParamValue) -> Value {
+    if is_string_list(p.kind) {
+        return json!(fx_pixel_graphics::text::text_lines_of(value));
+    }
+    encode(value)
 }
 
 pub fn encode(value: &ParamValue) -> Value {
@@ -404,6 +505,11 @@ pub fn encode(value: &ParamValue) -> Value {
             .iter()
             .map(|p| (p.name.to_string(), encode(v.get(p.name))))
             .collect::<serde_json::Map<_, _>>()),
+        ParamValue::Font(f) => {
+            // Through text, so an f32 such as 8.1 doesn't read as 8.100000381.
+            let size = f.size.to_string().parse::<f64>().unwrap_or(f.size.into());
+            json!({"name":f.name,"size":size,"bold":f.bold,"italic":f.italic})
+        }
         ParamValue::RecordList(v) => json!(v
             .iter()
             .map(|p| encode(&ParamValue::Record(Box::new(p.clone()))))
@@ -597,11 +703,11 @@ mod tests {
     fn every_read_value_writes_back() {
         for descriptor in vixen_effect_registry::all() {
             for p in descriptor.params {
-                let read = encode(&(p.default)());
+                let read = encode_param(p, &(p.default)());
                 if read.is_null() || schema(p.kind).get("not").is_some() {
                     continue;
                 }
-                let written = decode(p.kind, &read)
+                let written = decode_param(p, &read)
                     .unwrap_or_else(|e| panic!("{}.{} read {read} does not write back: {e}", descriptor.name, p.name));
                 if let (ParamValue::Curve(native), ParamValue::Curve(back)) = (&(p.default)(), &written) {
                     // Writes sort curve points by x, as the native editor does; the curve itself is the same.
@@ -610,8 +716,39 @@ mod tests {
                     }
                     continue;
                 }
-                assert_eq!(encode(&written), read, "{}.{}", descriptor.name, p.name);
+                assert_eq!(encode_param(p, &written), read, "{}.{}", descriptor.name, p.name);
             }
+        }
+    }
+
+    #[test]
+    fn fonts_and_text_lines_are_writable() {
+        for (name, size) in [("Text", 8.0), ("Count Down", 20.0)] {
+            let p = param(name, "Font");
+            let s = param_schema(p);
+            assert!(s.get("not").is_none(), "{name}");
+            assert_eq!(s["default"], json!({"name":"Arial","size":size,"bold":false,"italic":false}));
+            assert_eq!(decode_param(p, &json!("Georgia")).unwrap(), ParamValue::Font(FontDesc::new("Georgia", size as f32)));
+            let full = json!({"name":"Georgia","size":8.1,"bold":true,"italic":true});
+            let ParamValue::Font(f) = decode_param(p, &full).unwrap() else { panic!() };
+            assert_eq!(f, FontDesc { name: "Georgia".into(), size: 8.1, bold: true, italic: true });
+            assert_eq!(encode_param(p, &ParamValue::Font(f)), full);
+            for bad in [
+                json!(12), json!(""), json!("Arial, 8pt"), json!("A;B"), json!({"size":12}), json!({"name":"Arial","size":0}),
+                json!({"name":"Arial","size":501}), json!({"name":"Arial","size":"12"}), json!({"name":"Arial","bold":1}),
+                json!({"name":"Arial","weight":700}),
+            ] {
+                assert!(decode_param(p, &bad).is_err(), "{bad}");
+            }
+        }
+        let p = param("Text", "TextLines");
+        assert_eq!(param_schema(p)["default"], json!([""]));
+        let lines = json!(["Happy <New> & \"Year\"", "", " 2027 ü 🎄"]);
+        let value = decode_param(p, &lines).unwrap();
+        assert!(matches!(value, ParamValue::Raw(_)), "stored as the native editor stores it");
+        assert_eq!(encode_param(p, &value), lines);
+        for bad in [json!("2027"), json!([]), json!([2027]), json!(["a\nb"]), json!(["]]>"]), json!(["\u{ffff}"]), json!(vec!["x"; 65]), json!(["x".repeat(1025)])] {
+            assert!(decode_param(p, &bad).is_err(), "{bad}");
         }
     }
 

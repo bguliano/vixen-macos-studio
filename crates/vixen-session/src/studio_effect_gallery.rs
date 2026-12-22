@@ -346,6 +346,37 @@ mod tests {
         (core, root, preview, tree)
     }
 
+    /// #79: Text and Count Down take their text and font from JSON, draw them, and keep them through a save.
+    #[test]
+    fn text_effects_take_lines_and_fonts() {
+        let (core, root, _, tree) = tree_in_preview();
+        let run = |name: &str, args: Value| super::super::execute(&core, name, &args, true).unwrap();
+        let font = json!({"name":"Arial","size":9.0,"bold":true,"italic":false});
+        let sheet = run("effect_gallery", json!({"targetId":tree,"file":"text.png","confirm":true,"frames":4,"variants":[
+            {"effect":"Text","params":{"TextLines":["2027"],"Font":font}},
+            {"effect":"Text","params":{"TextLines":[""],"Font":"Arial"}},
+            {"effect":"Count Down","params":{"Font":"Arial"}},
+        ]}));
+        assert!(sheet["variants"][0]["maxIlluminated"].as_u64().unwrap() > 0, "{sheet}");
+        assert_eq!(sheet["variants"][1]["maxIlluminated"], 0, "blank text is dark: {sheet}");
+
+        let id = run("sequence_create", json!({"lengthMs":5000}))["sequenceId"].clone();
+        let text = vixen_effect_registry::all().iter().find(|d| d.name == "Text").unwrap().type_id.to_string();
+        let effect = run("effect_add", json!({"sequenceId":id,"typeId":text,"targetId":tree,"startMs":0,"durationMs":1000,
+            "params":{"TextLines":["Happy","New Year & <2027>"],"Font":font}}))["effectId"].clone();
+        let read = |id: &Value, effect: &Value, name: &str| run("effect_parameters", json!({"sequenceId":id,"effectId":effect}))["parameters"]
+            .as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["value"].clone();
+        assert_eq!(read(&id, &effect, "TextLines"), json!(["Happy", "New Year & <2027>"]));
+        assert_eq!(read(&id, &effect, "Font"), font);
+        run("sequence_save", json!({"sequenceId":id,"file":"text.tim","confirm":true}));
+        let saved = std::fs::read_to_string(root.join("Sequence/text.tim")).unwrap();
+        assert!(saved.contains("Arial, 9pt, style=Bold"), "saved in Vixen's own font form");
+        assert!(saved.contains("New Year &amp; &lt;2027"), "saved as a line of text");
+        core.studio_display.stop();
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn gallery_renders_each_variant_on_the_prop_without_touching_sequences() {
         let (core, root, preview, tree) = tree_in_preview();
