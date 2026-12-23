@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 20</title>
+      <pubDate>Wed, 23 Dec 2026 04:47:09 GMT</pubDate>
+      <sparkle:version>9023</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 20</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.20</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B167: 3D Preview, stage S4: furniture, soft shadows and spotlights (6f31177a6)&lt;/li&gt;&lt;li&gt;Backlog B166: 3D Preview, stage S3: 2D props as panels in 3D (ec0d66d08)&lt;/li&gt;&lt;li&gt;Backlog B165: 3D Preview, stage S2: build a scene by hand, indoors or out (028ae9942)&lt;/li&gt;&lt;li&gt;effect_curve_from_hits: Bars and Spiral travel a set distance on each hit (7a7b9b660)&lt;/li&gt;&lt;li&gt;render_analyze: moved or only brighter per note, flashes per second, and repeated bars (b67298b55)&lt;/li&gt;&lt;li&gt;room_move: lamps around a main prop, with a room report and timeline to check them (ef97cd52a)&lt;/li&gt;&lt;li&gt;music_melody: continuous pitch track, and curves that follow it (432d7fc4c)&lt;/li&gt;&lt;li&gt;preview_prop_set: point values, and several edits in one undo step (91ffceaee)&lt;/li&gt;&lt;li&gt;preview_video: keep glow out of an odd-sized frame&amp;#x27;s padding (68cc6b476)&lt;/li&gt;&lt;li&gt;Backlog B164: 3D Preview, stage S1: a scene lit live by the show&amp;#x27;s lights (1684cef5d)&lt;/li&gt;&lt;li&gt;Backlog B163: effect_curve_from_melody writes a tune&amp;#x27;s note heights into an effect&amp;#x27;s curve (47ffb8691)&lt;/li&gt;&lt;li&gt;music_melody: the lead note per 16th, a chord guess, band levels and stereo width, bar by bar (5fde0eea2)&lt;/li&gt;&lt;li&gt;Backlog B162: Custom Value&amp;#x27;s 64-bit value and Morph&amp;#x27;s shapes from the tools (d3f109bcc)&lt;/li&gt;&lt;li&gt;Text and Count Down take their text and font from the tools (d691b08a6)&lt;/li&gt;&lt;li&gt;render_analyze: per-bar show report, and preview_sheet by bar (3f23b3a15)&lt;/li&gt;&lt;li&gt;music_rhythm: 12-slot bars for triplet, 6/8 and swung sections, and the onsets&amp;#x27; offset from the beats (245443d8e)&lt;/li&gt;&lt;li&gt;Backlog B160: a client can cancel its own MCP call (ffe7345a8)&lt;/li&gt;&lt;li&gt;Backlog B161: the web server&amp;#x27;s idle live context no longer holds back updates (81722ef2a)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.20/Vixen-Studio-3.13.4-studio-alpha.20.zip" sparkle:edSignature="fUYv5VomqXsvf0BSFUPOT1upBKCgd3MKlod5Sg80KJyrgZrYAbCoOkf+QKAHT/nj79i4ygMcBrA2/Ngotm+kDw==" length="51836383" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 19</title>
       <pubDate>Tue, 22 Dec 2026 03:11:56 GMT</pubDate>
       <sparkle:version>9005</sparkle:version>
