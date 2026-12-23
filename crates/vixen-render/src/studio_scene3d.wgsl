@@ -1,0 +1,205 @@
+// The 3D preview (studio_scene3d.rs). Surfaces are lit per pixel by the lights that reach their patch, each checked against
+// the solids listed as possibly in its way, so light passes through an opening and stops at a wall. Light adds up in linear
+// space; the result is tone mapped and written as sRGB values, since the target is plain Unorm like the 2D preview's.
+// An approximation for looking right, not photometry.
+
+struct Scene {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,      // w: world size of one pixel at distance 1
+    right: vec4<f32>,    // w: tan of half the horizontal field of view
+    up: vec4<f32>,       // w: tan of half the vertical field of view
+    forward: vec4<f32>,  // w: 1 for a night sky
+    ambient: f32,
+    exposure: f32,
+    pad: vec2<f32>,
+};
+struct Light {
+    position: vec3<f32>,
+    radius: f32,
+    brightness: f32,
+    reach: f32,
+    pad: vec2<f32>,
+};
+struct LightColor {
+    linear: vec4<f32>,
+    encoded: vec4<f32>,  // exactly what the 2D preview shows, over black
+};
+struct Surface { first: u32, count: u32 };
+struct Link { light: u32, first: u32, count: u32 };
+struct Occluder { x: vec4<f32>, y: vec4<f32>, z: vec4<f32>, shape: vec4<u32> };
+
+@group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var<storage, read> colors: array<LightColor>;
+@group(0) @binding(3) var<storage, read> surfaces: array<Surface>;
+@group(0) @binding(4) var<storage, read> links: array<Link>;
+@group(0) @binding(5) var<storage, read> blockers: array<u32>;
+@group(0) @binding(6) var<storage, read> occluders: array<Occluder>;
+
+fn encode(c: vec3<f32>) -> vec3<f32> {
+    let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3<f32>(0.0031308));
+}
+
+// Half a step of noise, so a wall fading into the dark doesn't show bands.
+fn dither(at: vec2<f32>) -> f32 {
+    return (fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+}
+
+struct SurfaceOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec3<f32>,
+    @location(3) @interpolate(flat) surface: u32,
+};
+
+@vertex
+fn surface_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) surface: u32) -> SurfaceOut {
+    var out: SurfaceOut;
+    out.clip = scene.view_proj * vec4<f32>(position, 1.0);
+    out.world = position;
+    out.normal = normal;
+    out.color = color;
+    out.surface = surface;
+    return out;
+}
+
+// Whether the segment from `a` to `b` goes through the solid.
+fn blocked(index: u32, a: vec3<f32>, b: vec3<f32>) -> bool {
+    let o = occluders[index];
+    let a4 = vec4<f32>(a, 1.0);
+    let b4 = vec4<f32>(b, 1.0);
+    let p = vec3<f32>(dot(o.x, a4), dot(o.y, a4), dot(o.z, a4));
+    let d = vec3<f32>(dot(o.x, b4), dot(o.y, b4), dot(o.z, b4)) - p;
+    var near = 0.0;
+    var far = 1.0;
+    if (o.shape.x == 2u) {
+        let qa = dot(d, d);
+        let qb = dot(p, d);
+        let disc = qb * qb - qa * (dot(p, p) - 1.0);
+        if (disc <= 0.0 || qa < 1e-12) { return false; }
+        let root = sqrt(disc);
+        near = max(near, (-qb - root) / qa);
+        far = min(far, (-qb + root) / qa);
+        return far - near > 1e-4;
+    }
+    let safe = select(d, vec3<f32>(1e-9), abs(d) < vec3<f32>(1e-9));
+    let t0 = (-1.0 - p) / safe;
+    let t1 = (1.0 - p) / safe;
+    let lo = min(t0, t1);
+    let hi = max(t0, t1);
+    if (o.shape.x == 1u) {
+        near = max(near, lo.y);
+        far = min(far, hi.y);
+        let qa = dot(d.xz, d.xz);
+        let qb = dot(p.xz, d.xz);
+        let qc = dot(p.xz, p.xz) - 1.0;
+        if (qa < 1e-12) { return qc < 0.0 && far - near > 1e-4; }
+        let disc = qb * qb - qa * qc;
+        if (disc <= 0.0) { return false; }
+        let root = sqrt(disc);
+        near = max(near, (-qb - root) / qa);
+        far = min(far, (-qb + root) / qa);
+        return far - near > 1e-4;
+    }
+    near = max(near, max(lo.x, max(lo.y, lo.z)));
+    far = min(far, min(hi.x, min(hi.y, hi.z)));
+    // Pieces of one wall meet edge to edge, so grazing the seam counts as a hit.
+    return far - near > -1e-6 && far > 1e-5 && near < 0.99999;
+}
+
+@fragment
+fn surface_fs(in: SurfaceOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    // Off the surface, so it doesn't stand in its own light.
+    let p = in.world + n * 0.003;
+    var light = vec3<f32>(scene.ambient) * (0.85 + 0.15 * n.y);
+    let run = surfaces[in.surface];
+    for (var i = run.first; i < run.first + run.count; i++) {
+        let link = links[i];
+        let color = colors[link.light].linear.rgb;
+        if (max(color.r, max(color.g, color.b)) <= 0.0) { continue; }
+        let source = lights[link.light];
+        let to = source.position - p;
+        let d2 = dot(to, to);
+        if (d2 >= source.reach * source.reach) { continue; }
+        // A little wrap stands in for light bouncing round a room.
+        let facing = (dot(n, to) / sqrt(max(d2, 1e-8)) + 0.12) / 1.12;
+        if (facing <= 0.0) { continue; }
+        var open = true;
+        for (var j = link.first; j < link.first + link.count; j++) {
+            if (blocked(blockers[j], p, source.position)) { open = false; break; }
+        }
+        if (!open) { continue; }
+        let edge = d2 / (source.reach * source.reach);
+        let fade = (1.0 - edge * edge) * (1.0 - edge * edge);
+        light += color * (source.brightness * facing * fade / (d2 + 0.04));
+    }
+    let shown = 1.0 - exp(-in.color * light * scene.exposure);
+    return vec4<f32>(encode(shown) + dither(in.clip.xy), 1.0);
+}
+
+struct BulbOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec2<f32>,
+    @location(1) @interpolate(flat) light: u32,
+};
+
+// The glow round a bulb, in bulb radii.
+const GLOW: f32 = 6.0;
+
+@vertex
+fn bulb_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> BulbOut {
+    let source = lights[index];
+    let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u)) * 2.0 - 1.0;
+    let toward = scene.eye.xyz - source.position;
+    let distance = max(length(toward), 1e-4);
+    // Never under a pixel or so, or a far-off bulb flickers out as the camera moves.
+    let radius = max(source.radius, distance * scene.eye.w * 1.25);
+    // In front of whatever holds it, and shrunk to look the same size there.
+    let pull = min(radius * 1.5, distance * 0.5);
+    let center = source.position + toward / distance * pull;
+    let size = radius * GLOW * (distance - pull) / distance;
+    var out: BulbOut;
+    out.clip = scene.view_proj * vec4<f32>(center + (scene.right.xyz * corner.x + scene.up.xyz * corner.y) * size, 1.0);
+    out.at = corner * GLOW;
+    out.light = index;
+    return out;
+}
+
+@fragment
+fn bulb_fs(in: BulbOut) -> @location(0) vec4<f32> {
+    let r = length(in.at);
+    let width = max(fwidth(r), 1e-4);
+    let disc = clamp((1.0 - r) / width + 0.5, 0.0, 1.0);
+    let color = colors[in.light].encoded;
+    // An unlit bulb is dim glass; a lit one is exactly its colour in the 2D preview.
+    let glass = encode(vec3<f32>(0.004 + 0.3 * scene.ambient));
+    let bulb = color.rgb + glass * (1.0 - color.a);
+    let glow = pow(clamp(1.0 - r / GLOW, 0.0, 1.0), 3.0) * 0.45;
+    return vec4<f32>(bulb * disc + color.rgb * glow * (1.0 - disc), disc);
+}
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+};
+
+@vertex
+fn sky_vs(@builtin(vertex_index) vertex: u32) -> SkyOut {
+    let corner = vec2<f32>(f32((vertex << 1u) & 2u), f32(vertex & 2u)) * 2.0 - 1.0;
+    var out: SkyOut;
+    out.clip = vec4<f32>(corner, 1.0, 1.0);
+    out.ndc = corner;
+    return out;
+}
+
+@fragment
+fn sky_fs(in: SkyOut) -> @location(0) vec4<f32> {
+    if (scene.forward.w < 0.5) { return vec4<f32>(0.035, 0.037, 0.042, 1.0); }
+    let ray = normalize(scene.forward.xyz + scene.right.xyz * in.ndc.x * scene.right.w + scene.up.xyz * in.ndc.y * scene.up.w);
+    let height = clamp(ray.y, 0.0, 1.0);
+    let sky = mix(vec3<f32>(0.012, 0.017, 0.036), vec3<f32>(0.0025, 0.0035, 0.010), sqrt(height));
+    return vec4<f32>(encode(sky * (0.6 + 4.0 * scene.ambient)) + dither(in.clip.xy), 1.0);
+}

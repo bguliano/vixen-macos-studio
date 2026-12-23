@@ -1,0 +1,140 @@
+//! The 3D renderer, drawn offscreen and read back.
+use vixen_render::scene3d::{face, linear_rgb, Camera, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
+use vixen_render::{rgba, RenderError};
+
+const W: u32 = 320;
+const H: u32 = 240;
+
+fn renderer() -> Option<Renderer3d> {
+    match Renderer3d::headless(W, H) {
+        Ok(r) => Some(r),
+        Err(RenderError::NoAdapter) if std::env::var_os("VIXEN_RENDER_REQUIRE_GPU").is_none() => None,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn block(shape: Shape, center: [f32; 3], half: [f32; 3]) -> Solid {
+    Solid { shape, center, axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], half, color: [0.8; 3], faces: face::ALL }
+}
+
+fn floor() -> Solid {
+    Solid { faces: face::TOP, ..block(Shape::Box, [0.0, -0.1, 0.0], [6.0, 0.1, 6.0]) }
+}
+
+fn bulb(position: [f32; 3]) -> Light {
+    Light { position, radius: 0.1, brightness: 1.0 }
+}
+
+/// High over the floor, looking down and a little forward.
+const ABOVE: Camera = Camera { eye: [0.0, 9.0, 4.0], target: [0.0, 0.0, 0.0], field_of_view: 60.0 };
+
+struct Shot(Vec<u8>);
+impl Shot {
+    fn at(&self, camera: &Camera, p: [f32; 3]) -> [i32; 3] {
+        let [x, y] = camera.project(p, W as f32, H as f32).unwrap();
+        let i = ((y as u32 * W + x as u32) * 4) as usize;
+        [self.0[i], self.0[i + 1], self.0[i + 2]].map(i32::from)
+    }
+}
+
+fn shoot(r: &mut Renderer3d, layout: &Layout, colors: &[u32]) -> Shot {
+    r.set_model(&Model::build(layout));
+    r.set_camera(ABOVE);
+    r.set_light_colors(colors);
+    r.render().unwrap();
+    Shot(r.read_pixels())
+}
+
+const WHITE: u32 = rgba(255, 255, 255, 255);
+
+#[test]
+fn light_falls_off_with_distance_and_colours_add() {
+    let Some(mut r) = renderer() else { return };
+    let layout = Layout { solids: vec![floor()], lights: vec![bulb([-2.0, 1.0, 0.0]), bulb([2.0, 1.0, 0.0])], ..Layout::default() };
+    let shot = shoot(&mut r, &layout, &[rgba(255, 0, 0, 255), 0]);
+    let (near, middle, far) = (shot.at(&ABOVE, [-2.0, 0.0, 0.6]), shot.at(&ABOVE, [0.0, 0.0, 0.0]), shot.at(&ABOVE, [3.0, 0.0, 0.0]));
+    assert!(near[0] > middle[0] + 20 && middle[0] > far[0] + 10, "{near:?} {middle:?} {far:?}");
+    assert!(near[1] <= 1 && near[2] <= 1);
+
+    let one = middle[0];
+    let mixed = shoot(&mut r, &layout, &[rgba(255, 0, 0, 255), rgba(0, 0, 255, 255)]).at(&ABOVE, [0.0, 0.0, 0.0]);
+    assert!((mixed[0] - one).abs() <= 2 && (mixed[2] - one).abs() <= 2 && mixed[1] <= 1, "{mixed:?} against {one}");
+    let half = shoot(&mut r, &layout, &[rgba(255, 0, 0, 128), 0]).at(&ABOVE, [0.0, 0.0, 0.0]);
+    assert!(half[0] < one - 10 && half[0] > 0, "{half:?}");
+}
+
+#[test]
+fn each_shape_casts_a_shadow_of_its_own_outline() {
+    let Some(mut r) = renderer() else { return };
+    for shape in [Shape::Box, Shape::Cylinder, Shape::Sphere] {
+        let layout = Layout { solids: vec![floor(), block(shape, [0.0, 1.0, 0.0], [0.5, 0.1, 0.5])], lights: vec![bulb([0.0, 2.0, 0.0])], ..Layout::default() };
+        let shot = shoot(&mut r, &layout, &[WHITE]);
+        // The shape at 1 m under a bulb at 2 m doubles in size on the floor. (0.85, 0.85) is inside a square's shadow
+        // and outside a round one's.
+        assert!(shot.at(&ABOVE, [0.75, 0.0, 0.0])[0] < 3, "{shape:?}");
+        assert!(shot.at(&ABOVE, [1.4, 0.0, 0.0])[0] > 40, "{shape:?}");
+        assert_eq!(shot.at(&ABOVE, [0.85, 0.0, 0.85])[0] < 3, shape == Shape::Box, "{shape:?}");
+    }
+}
+
+#[test]
+fn a_dark_room_is_dark_and_ambient_lifts_it() {
+    let Some(mut r) = renderer() else { return };
+    let mut layout = Layout { solids: vec![floor()], lights: vec![bulb([0.0, 1.0, 0.0])], ..Layout::default() };
+    let mut last = -1;
+    for ambient in [0.0, 0.3, 1.0] {
+        layout.ambient = ambient;
+        let level = shoot(&mut r, &layout, &[0]).at(&ABOVE, [2.0, 0.0, 0.0])[0];
+        assert!(level > last && (ambient > 0.0 || level == 0), "{ambient}: {level}");
+        last = level;
+    }
+    assert!(last > 120, "a bright room is bright: {last}");
+}
+
+/// A bulb is the colour the 2D preview draws for the same light: straight alpha over black, in encoded values.
+#[test]
+fn a_bulb_is_exactly_its_2d_colour() {
+    let Some(mut r) = renderer() else { return };
+    let layout = Layout { lights: vec![Light { radius: 0.5, ..bulb([0.0, 0.0, 0.0]) }], ..Layout::default() };
+    for (color, wanted) in [(rgba(255, 128, 0, 255), [255, 128, 0]), (rgba(40, 90, 200, 255), [40, 90, 200])] {
+        let got = shoot(&mut r, &layout, &[color]).at(&ABOVE, [0.0, 0.0, 0.0]);
+        assert!(got.iter().zip(wanted).all(|(g, w): (&i32, i32)| (g - w).abs() <= 1), "{got:?} {wanted:?}");
+    }
+    let half = shoot(&mut r, &layout, &[rgba(255, 0, 0, 128)]).at(&ABOVE, [0.0, 0.0, 0.0]);
+    assert!((half[0] - 128).abs() <= 14, "half level over dim glass: {half:?}");
+}
+
+#[test]
+fn an_empty_scene_and_a_zero_size_are_fine() {
+    let Some(mut r) = renderer() else { return };
+    shoot(&mut r, &Layout::default(), &[WHITE, WHITE]);
+    r.resize(0, 0);
+    assert!(r.render().unwrap().skipped.is_some());
+    assert!(r.read_pixels().is_empty());
+    r.resize(64, 64);
+    r.render().unwrap();
+    assert_eq!(r.read_pixels().len(), 64 * 64 * 4);
+}
+
+#[test]
+fn a_live_renderer_draws_only_when_something_changed() {
+    let Some(r) = renderer() else { return };
+    let live = Live3d::new(r).unwrap();
+    let layout = Layout { solids: vec![Solid { color: linear_rgb([200, 200, 200]), ..floor() }], lights: vec![bulb([0.0, 1.0, 0.0])], ..Layout::default() };
+    live.set_camera(ABOVE);
+    // Colours that arrive before the scene still count.
+    live.publish_colors(&[WHITE]);
+    live.set_model(Model::build(&layout).into());
+    let lit = Shot(live.read_pixels()).at(&ABOVE, [1.0, 0.0, 0.0]);
+    assert!(lit[0] > 40, "{lit:?}");
+    let frames = live.stats().frames_rendered;
+    for _ in 0..20 {
+        live.publish_colors(&[WHITE]);
+        live.set_camera(ABOVE);
+    }
+    live.read_pixels();
+    assert_eq!(live.stats().frames_rendered, frames);
+    live.publish_colors(&[0]);
+    assert!(Shot(live.read_pixels()).at(&ABOVE, [1.0, 0.0, 0.0])[0] < 3);
+    assert_eq!(live.stats().last_error, None);
+}

@@ -162,6 +162,10 @@ struct StudioPreviewsPane: View {
         }
         .help(selected.map { model.isDesigning($0.id) ? "Close its layout designer first" : "Delete the selected preview. Undo brings it back." } ?? "Select a preview to delete")
         .disabled(selected == nil || model.working || selected.map { model.isDesigning($0.id) } == true)
+        Button { openWindow(id: WindowID.studioPreview3D) } label: {
+            Label("3D Preview", systemImage: "cube.transparent")
+        }
+        .help("Watch your lights shine on the walls and floor of a 3D scene, in its own window")
         Button { perform { await model.add(core: $0) } } label: {
             Label("Add Preview", systemImage: "plus")
         }

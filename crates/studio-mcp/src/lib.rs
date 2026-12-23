@@ -192,6 +192,7 @@ impl Server {
                 tools.extend(vixen_session::studio_display::command_tools());
                 tools.extend(vixen_session::studio_sequence::tools());
                 tools.extend(vixen_session::studio_live::tools());
+                tools.extend(vixen_session::studio_scene3d::query_tools());
                 tools.push(geometry::tool());
                 tools.push(geometry::layout_tool());
                 tools.push(vixen_session::studio_controller_network::tool());
@@ -223,6 +224,7 @@ impl Server {
                         .iter()
                         .any(|t| t["name"] == name)
                     && !TOOLS.iter().any(|(n, _)| *n == name)
+                    && !vixen_session::studio_scene3d::is_query(name)
                     && name != "display_geometry"
                     && name != "display_layout"
                     && name != "controller_network"
@@ -450,6 +452,14 @@ impl Server {
             }
             let core = self.core.as_ref().unwrap();
             return core.studio_display.execute(core, name, args, true);
+        }
+        if vixen_session::studio_scene3d::is_query(name) {
+            if self.core.is_none() {
+                self.core = Some(Arc::new(
+                    AppCore::open(self.root.clone(), true).map_err(|e| e.to_string())?,
+                ));
+            }
+            return vixen_session::studio_scene3d::query(self.core.as_ref().unwrap(), name, args);
         }
         if name == "agent_requests" || name == "agent_request_cancel" {
             return self.requests(name, args);

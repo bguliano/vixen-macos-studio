@@ -118,6 +118,7 @@ pub mod studio_paths; // STUDIO: protect profile output and backup boundaries
 pub mod studio_props; // STUDIO: shared native preview prop commands
 pub mod studio_single_bulbs; // STUDIO: several single bulbs in one step, coloured, patched and shown (B60)
 pub mod studio_previews; // STUDIO: the Previews pane's live preview list edits, list and thumbnails
+pub mod studio_scene3d; // STUDIO: the 3D preview's scenes, commands and live colours (studio/PREVIEW-3D-DESIGN.md)
 pub mod studio_lipsync; // STUDIO: the Image Maps sheet's live LipSync library edits, with their pictures on the shared undo
 pub mod studio_phoneme_mappings; // STUDIO: the Text Conversion Failure sheet's word mappings, with the user dictionary on the shared undo
 pub mod studio_face_mapping; // STUDIO: Edit Element Face Mapping's Face Setup and face_mapping_set, one step each on the shared undo

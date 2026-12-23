@@ -1,0 +1,515 @@
+//! The 3D preview's scenes: what they hold, their file, and the `preview3d_*` commands the 3D window and agents share. The
+//! design is in `studio/PREVIEW-3D-DESIGN.md`.
+//!
+//! Scenes live in `Studio 3D Scenes.json` in the profile folder and nowhere else, so nothing Vixen reads or writes changes. The
+//! file is read when something first asks for a scene, never while a show opens. Items are kept as JSON: one this version
+//! can't use is left out of the picture and reported, and everything it doesn't know is written back as it was.
+//!
+//! Metres and degrees, y up. An object's position is the middle of its base (the walking surface, for a floor or the
+//! ground), so 0 stands on the ground.
+use crate::app::AppCore;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Weak};
+use uuid::Uuid;
+
+#[path = "studio_scene3d_frame.rs"]
+pub mod frame;
+#[path = "studio_scene3d_geometry.rs"]
+pub mod geometry;
+#[path = "studio_scene3d_live.rs"]
+pub mod live;
+#[path = "studio_scene3d_starters.rs"]
+pub mod starters;
+
+pub const FILE_NAME: &str = "Studio 3D Scenes.json";
+const FORMAT: &str = "vixen-studio-3d";
+const VERSION: u64 = 1;
+const MAX_SCENES: usize = 50;
+const MAX_ITEMS: usize = 5000;
+
+pub const OBJECT_KINDS: [&str; 9] = ["room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere"];
+pub const ROOM_PARTS: [&str; 6] = ["left", "right", "back", "front", "floor", "ceiling"];
+/// The three lists of a scene, with what one of each is called.
+const LISTS: [(&str, &str); 3] = [("objects", "object"), ("lights", "light"), ("cameras", "camera")];
+
+pub const COMMANDS: [&str; 4] = ["preview3d_create", "preview3d_settings", "preview3d_edit", "preview3d_delete"];
+
+pub fn is_command(command: &str) -> bool {
+    COMMANDS.contains(&command)
+}
+
+/// The undo history's label.
+pub fn label(command: &str, args: &Value) -> &'static str {
+    let given = |key: &str| args[key].as_array().is_some_and(|a| !a.is_empty());
+    match command {
+        "preview3d_create" => "Add 3D Scene",
+        "preview3d_delete" => "Delete 3D Scene",
+        "preview3d_settings" => "Change 3D Scene",
+        _ if given("cameras") && !given("objects") && !given("lights") => "Save 3D View",
+        _ if given("lights")
+            && !given("objects")
+            && args["lights"].as_array().unwrap().iter().all(|l| l.as_object().is_some_and(|o| o.len() == 2 && o.contains_key("id") && o.contains_key("elementId"))) =>
+        {
+            "Link 3D Light"
+        }
+        _ => "Edit 3D Scene",
+    }
+}
+
+/// Everything in the file.
+#[derive(Clone, Debug)]
+pub struct Library {
+    document: Value,
+    /// Why the file on disk couldn't be used, when it couldn't.
+    pub problem: Option<String>,
+    /// A newer Studio's file: shown as well as this one can, and never written.
+    read_only: bool,
+}
+
+impl Default for Library {
+    fn default() -> Library {
+        Library { document: json!({"format": FORMAT, "version": VERSION, "scenes": []}), problem: None, read_only: false }
+    }
+}
+
+impl Library {
+    /// Never fails: a file that can't be read is an empty library that says why.
+    fn parse(text: &str) -> Library {
+        let damaged = |why: String| Library { problem: Some(why), ..Library::default() };
+        let document: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(e) => return damaged(format!("The 3D scenes file is damaged ({e}). The show isn't affected. It's kept under another name when you next change a 3D scene.")),
+        };
+        if document["format"] != FORMAT || !document["scenes"].is_array() {
+            return damaged("The 3D scenes file isn't one Studio wrote. The show isn't affected. It's kept under another name when you next change a 3D scene.".into());
+        }
+        let newer = document["version"].as_u64().is_none_or(|v| v > VERSION);
+        Library {
+            document,
+            problem: newer.then(|| "These 3D scenes were made by a newer Vixen Studio, so they can be viewed here but not changed.".into()),
+            read_only: newer,
+        }
+    }
+
+    pub fn scenes(&self) -> &[Value] {
+        self.document["scenes"].as_array().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn scene(&self, id: &str) -> Option<&Value> {
+        self.scenes().iter().find(|s| s["id"] == id)
+    }
+
+    fn scenes_mut(&mut self) -> &mut Vec<Value> {
+        self.document["scenes"].as_array_mut().expect("checked when parsed")
+    }
+}
+
+/// The profile's 3D scenes, part of `StudioDisplay`. Empty and untouched until something asks.
+#[derive(Default)]
+pub struct Store {
+    library: Mutex<Option<Arc<Library>>>,
+    views: Mutex<Vec<Weak<live::View>>>,
+    listeners: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
+}
+
+fn path(core: &AppCore) -> PathBuf {
+    core.paths.root().join(FILE_NAME)
+}
+
+impl Store {
+    pub fn library(&self, core: &AppCore) -> Arc<Library> {
+        self.library
+            .lock()
+            .get_or_insert_with(|| {
+                Arc::new(match std::fs::read(path(core)) {
+                    Ok(bytes) => Library::parse(&String::from_utf8_lossy(&bytes)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Library::default(),
+                    // Not knowing what's there, writing over it isn't safe.
+                    Err(e) => Library { problem: Some(format!("The 3D scenes file can't be read: {e}")), read_only: true, ..Library::default() },
+                })
+            })
+            .clone()
+    }
+
+    /// Writes `next` and then shows it. A damaged file it replaces is kept beside it.
+    pub(crate) fn publish(&self, core: &AppCore, next: Arc<Library>) -> Result<(), String> {
+        let path = path(core);
+        if self.library(core).problem.is_some() && path.exists() {
+            let kept = (1..).map(|n| path.with_file_name(format!("Studio 3D Scenes (damaged {n}).json"))).find(|p| !p.exists()).unwrap();
+            std::fs::rename(&path, &kept).map_err(|e| format!("Couldn't set the damaged 3D scenes file aside: {e}"))?;
+        }
+        let text = serde_json::to_string_pretty(&next.document).map_err(|e| e.to_string())?;
+        vixen_io::file::write_atomic(&path, text.as_bytes()).map_err(|e| format!("Couldn't save the 3D scenes: {e}"))?;
+        // Undoing the edit that replaced a damaged file goes back to no scenes, not to a damaged file.
+        let next = if next.problem.is_some() { Arc::new(Library { problem: None, ..(*next).clone() }) } else { next };
+        *self.library.lock() = Some(next);
+        self.refresh(core);
+        Ok(())
+    }
+
+    /// Open views follow the scenes, the display and the frame order. Costs a look at an empty list when none are open.
+    pub fn refresh(&self, core: &AppCore) {
+        let views: Vec<Arc<live::View>> = {
+            let mut views = self.views.lock();
+            views.retain(|v| v.strong_count() > 0);
+            views.iter().filter_map(Weak::upgrade).collect()
+        };
+        for view in views {
+            view.refresh(core);
+        }
+        let listeners: Vec<_> = {
+            let mut listeners = self.listeners.lock();
+            listeners.retain(|l| l.strong_count() > 0);
+            listeners.iter().filter_map(Weak::upgrade).collect()
+        };
+        for listener in listeners {
+            listener();
+        }
+    }
+
+    pub(crate) fn add_view(&self, view: &Arc<live::View>) {
+        self.views.lock().push(Arc::downgrade(view));
+    }
+
+    /// Calls `listener` after any change to the scenes or the display, on the thread that made it, for as long as it's held.
+    pub fn listen(&self, listener: &Arc<dyn Fn() + Send + Sync>) {
+        self.listeners.lock().push(Arc::downgrade(listener));
+    }
+}
+
+// ----- editing
+
+fn text(args: &Value, key: &str) -> Result<String, String> {
+    args[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 256)
+        .map(str::to_string)
+        .ok_or(format!("{key} must be a nonempty string of at most 256 characters"))
+}
+
+fn vector(value: &Value, what: &str, low: f64, high: f64) -> Result<(), String> {
+    let ok = value.as_array().is_some_and(|a| a.len() == 3 && a.iter().all(|n| n.as_f64().is_some_and(|n| (low..=high).contains(&n))));
+    ok.then_some(()).ok_or(format!("{what} must be three numbers between {low} and {high}"))
+}
+
+fn number(value: &Value, what: &str, low: f64, high: f64) -> Result<(), String> {
+    value.as_f64().is_some_and(|n| (low..=high).contains(&n)).then_some(()).ok_or(format!("{what} must be a number between {low} and {high}"))
+}
+
+pub(crate) fn parse_color(value: &str) -> Option<[u8; 3]> {
+    let hex = value.strip_prefix('#').filter(|h| h.len() == 6 && h.is_ascii())?;
+    let part = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+/// Whether a whole item can be used. The same check decides what an edit may write and what a loaded file shows.
+pub(crate) fn check_item(list: &str, item: &Value) -> Result<(), String> {
+    let object = item.as_object().ok_or("must be an object")?;
+    text(item, "id")?;
+    text(item, "name")?;
+    vector(&item["position"], "position", -1000.0, 1000.0)?;
+    let optional = |key: &str, check: &dyn Fn(&Value) -> Result<(), String>| object.get(key).map_or(Ok(()), check);
+    match list {
+        "objects" => {
+            let kind = item["kind"].as_str().filter(|k| OBJECT_KINDS.contains(k)).ok_or(format!("kind must be one of {}", OBJECT_KINDS.join(", ")))?;
+            vector(&item["size"], "size (width, height, depth)", 0.005, 1000.0)?;
+            optional("rotation", &|v| vector(v, "rotation", -360.0, 360.0))?;
+            for key in ["color", "floorColor", "ceilingColor"] {
+                optional(key, &|v| v.as_str().and_then(parse_color).map(|_| ()).ok_or(format!("{key} must be a colour like #C8B89A")))?;
+            }
+            optional("without", &|v| {
+                let ok = kind == "room" && v.as_array().is_some_and(|a| a.iter().all(|p| p.as_str().is_some_and(|p| ROOM_PARTS.contains(&p))));
+                ok.then_some(()).ok_or(format!("without lists the parts of a room to leave out: {}", ROOM_PARTS.join(", ")))
+            })
+        }
+        "lights" => {
+            optional("radius", &|v| number(v, "radius", 0.005, 2.0))?;
+            optional("brightness", &|v| number(v, "brightness", 0.0, 50.0))?;
+            optional("elementId", &|v| v.as_str().filter(|s| Uuid::parse_str(s).is_ok()).map(|_| ()).ok_or("elementId must be an element's UUID".into()))
+        }
+        _ => {
+            vector(&item["target"], "target", -1000.0, 1000.0)?;
+            optional("fieldOfView", &|v| number(v, "fieldOfView", 10.0, 120.0))?;
+            if item["position"] == item["target"] {
+                return Err("target must differ from position".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// What an item gets when an edit adds it without saying.
+fn defaults(list: &str, item: &Map<String, Value>) -> Value {
+    match list {
+        "objects" => {
+            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("box");
+            let (name, size, color) = match kind {
+                "room" => ("Room", [4.0, 2.5, 4.0], "#D9D2C5"),
+                "wall" => ("Wall", [4.0, 2.5, 0.12], "#D9D2C5"),
+                "floor" => ("Floor", [4.0, 0.12, 4.0], "#8A6B4A"),
+                "ceiling" => ("Ceiling", [4.0, 0.12, 4.0], "#E8E6E0"),
+                "ground" => ("Ground", [40.0, 0.2, 40.0], "#4C5F3A"),
+                "opening" => ("Doorway", [0.9, 2.05, 0.5], "#D9D2C5"),
+                "cylinder" => ("Cylinder", [0.5, 1.0, 0.5], "#A8A29A"),
+                "sphere" => ("Ball", [0.5, 0.5, 0.5], "#A8A29A"),
+                _ => ("Box", [1.0, 1.0, 1.0], "#A8A29A"),
+            };
+            json!({"kind": kind, "name": name, "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "size": size, "color": color})
+        }
+        "lights" => json!({"name": "Light", "position": [0.0, 2.2, 0.0], "radius": 0.05, "brightness": 1.0}),
+        _ => json!({"name": "View", "position": [0.0, 1.6, 5.0], "target": [0.0, 1.2, 0.0], "fieldOfView": 50.0}),
+    }
+}
+
+/// One edit of a copy of the library. Returns the result, or no library when nothing changed.
+pub(crate) fn edit(core: &AppCore, library: &Library, command: &str, args: &Value) -> Result<(Value, Option<Library>), String> {
+    if library.read_only {
+        return Err(library.problem.clone().unwrap_or("These 3D scenes can't be changed".into()));
+    }
+    let mut next = Library { document: library.document.clone(), problem: None, read_only: false };
+    if command == "preview3d_create" {
+        if next.scenes().len() >= MAX_SCENES {
+            return Err(format!("A show can have {MAX_SCENES} 3D scenes"));
+        }
+        let starter = args["starter"].as_str().unwrap_or("two_rooms");
+        let mut scene = starters::scene(starter).ok_or(format!("starter must be one of {}", starters::NAMES.join(", ")))?;
+        let base = if args.get("name").is_some() { text(args, "name")? } else { scene["name"].as_str().unwrap_or("3D Scene").to_string() };
+        let taken = |name: &str| next.scenes().iter().any(|s| s["name"] == name);
+        let name = if args.get("name").is_some() || !taken(&base) { base } else { (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).unwrap() };
+        let id = Uuid::new_v4().to_string();
+        scene["id"] = json!(id);
+        scene["name"] = json!(name);
+        if let Some(units) = args.get("units") {
+            scene["units"] = units.clone();
+        }
+        next.scenes_mut().push(scene);
+        return Ok((json!({"sceneId": id, "name": name}), Some(next)));
+    }
+
+    let id = text(args, "sceneId")?;
+    let index = next.scenes().iter().position(|s| s["id"] == id.as_str()).ok_or("3D scene not found; preview3d_list gives the ids")?;
+    if command == "preview3d_delete" {
+        if args["confirm"] != true {
+            return Err("Explicit confirm:true is required".into());
+        }
+        next.scenes_mut().remove(index);
+        return Ok((json!({"sceneId": id}), Some(next)));
+    }
+    let scene = &mut next.scenes_mut()[index];
+    let mut result = json!({"sceneId": id});
+    if command == "preview3d_settings" {
+        if args.get("name").is_some() {
+            scene["name"] = json!(text(args, "name")?);
+        }
+        for key in ["units", "ambient", "sky"] {
+            if let Some(value) = args.get(key) {
+                scene[key] = value.clone();
+            }
+        }
+    } else {
+        edit_items(core, scene, args, &mut result)?;
+    }
+    if next.scenes()[index] == library.scenes()[index] {
+        return Ok((result, None));
+    }
+    Ok((result, Some(next)))
+}
+
+fn edit_items(core: &AppCore, scene: &mut Value, args: &Value, result: &mut Value) -> Result<(), String> {
+    let remove: Vec<&str> = args["remove"].as_array().map_or(Vec::new(), |a| a.iter().filter_map(Value::as_str).collect());
+    let mut missing: Vec<&str> = remove.clone();
+    for (list, one) in LISTS {
+        if !scene[list].is_array() {
+            scene[list] = json!([]);
+        }
+        let items = scene[list].as_array_mut().unwrap();
+        items.retain(|item| {
+            let gone = item["id"].as_str().is_some_and(|id| remove.contains(&id));
+            if gone {
+                missing.retain(|id| item["id"] != *id);
+            }
+            !gone
+        });
+        let mut ids = Vec::new();
+        for (n, change) in args[list].as_array().map_or(&[][..], Vec::as_slice).iter().enumerate() {
+            let fields = change.as_object().ok_or(format!("{list}[{n}] must be an object"))?;
+            let at = match fields.get("id") {
+                Some(id) => items.iter().position(|i| i["id"] == *id).ok_or(format!("{list}[{n}]: no {one} {id} in this scene; leave id out to add one"))?,
+                None => {
+                    if items.len() >= MAX_ITEMS {
+                        return Err(format!("A 3D scene can have {MAX_ITEMS} {list}"));
+                    }
+                    let mut item = defaults(list, fields);
+                    item["id"] = json!(Uuid::new_v4().to_string());
+                    items.push(item);
+                    items.len() - 1
+                }
+            };
+            for (key, value) in fields {
+                // An empty link unlinks.
+                if key == "elementId" && (value.is_null() || value == "") {
+                    items[at].as_object_mut().unwrap().remove(key);
+                } else {
+                    items[at][key] = value.clone();
+                }
+            }
+            check_item(list, &items[at]).map_err(|e| format!("{list}[{n}]: {e}"))?;
+            if let Some(element) = fields.get("elementId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let element = Uuid::parse_str(element).map_err(|e| e.to_string())?;
+                if core.system.read().tree.find(&element).is_none() {
+                    return Err(format!("{list}[{n}]: no element {element} in this display"));
+                }
+            }
+            ids.push(items[at]["id"].clone());
+        }
+        if !ids.is_empty() {
+            result[list] = json!(ids);
+        }
+    }
+    if let Some(id) = missing.first() {
+        return Err(format!("remove: nothing in this scene has the id {id}"));
+    }
+    Ok(())
+}
+
+// ----- reading
+
+pub fn is_query(name: &str) -> bool {
+    matches!(name, "preview3d_list" | "preview3d_get" | "preview3d_frame")
+}
+
+/// The tools that change no scene.
+pub fn query(core: &AppCore, name: &str, args: &Value) -> Result<Value, String> {
+    let tool = query_tools().into_iter().find(|t| t["name"] == name).ok_or("Unknown tool")?;
+    crate::studio_schema::arguments(&tool["inputSchema"], args)?;
+    match name {
+        "preview3d_list" => Ok(list(core)),
+        "preview3d_get" => describe(core, args["sceneId"].as_str().unwrap_or("")),
+        _ => frame::execute(core, args),
+    }
+}
+
+pub fn list(core: &AppCore) -> Value {
+    let library = core.studio_display.scene3d.library(core);
+    let count = |s: &Value, key: &str| s[key].as_array().map_or(0, Vec::len);
+    let items: Vec<Value> = library
+        .scenes()
+        .iter()
+        .map(|s| {
+            let linked = s["lights"].as_array().map_or(0, |l| l.iter().filter(|l| l["elementId"].is_string()).count());
+            json!({"id": s["id"], "name": s["name"], "objects": count(s, "objects"), "lights": count(s, "lights"), "linkedLights": linked, "cameras": count(s, "cameras")})
+        })
+        .collect();
+    json!({"items": items, "problem": library.problem, "readOnly": library.read_only})
+}
+
+/// A whole scene as stored, each linked light with its element's name, and anything in it that needs attention.
+pub fn describe(core: &AppCore, id: &str) -> Result<Value, String> {
+    let library = core.studio_display.scene3d.library(core);
+    let mut scene = library.scene(id).cloned().ok_or("3D scene not found; preview3d_list gives the ids")?;
+    let compiled = geometry::Compiled::new(&scene);
+    let mut problems = compiled.problems;
+    let system = core.system.read();
+    if let Some(lights) = scene["lights"].as_array_mut() {
+        for light in lights {
+            let Some(element) = light["elementId"].as_str().and_then(|e| Uuid::parse_str(e).ok()) else { continue };
+            match system.tree.find(&element) {
+                Some(node) => light["elementName"] = json!(system.tree.node(node).name),
+                None => problems.push(json!({"id": light["id"], "problem": "The element this light was linked to is gone, so it stays off. Link it again."})),
+            }
+        }
+    }
+    scene["problems"] = json!(problems);
+    scene["readOnly"] = json!(library.read_only);
+    Ok(scene)
+}
+
+/// Elements and groups to link a light to, for the 3D window's picker: those whose name has every word of `search`, in display
+/// order, `{items: [{id, name, parent, lights}], total}`. Agents have `display_elements`.
+pub fn elements(core: &AppCore, search: &str, limit: usize) -> Value {
+    let words: Vec<String> = search.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let system = core.system.read();
+    let tree = &system.tree;
+    let mut total = 0;
+    let mut items = Vec::new();
+    for (node, element) in tree.all_nodes() {
+        let name = element.name.to_lowercase();
+        if !words.iter().all(|w| name.contains(w.as_str())) {
+            continue;
+        }
+        total += 1;
+        if items.len() < limit {
+            let parent = tree.all_parents(node).first().map(|p| tree.node(*p).name.clone());
+            items.push(json!({"id": element.id.to_string(), "name": element.name, "parent": parent, "lights": tree.element_count(node)}));
+        }
+    }
+    json!({"items": items, "total": total})
+}
+
+/// The shared history as the 3D window's Edit menu has it: only its newest step, and only when that step is a 3D one, so the
+/// window never takes back a change it doesn't show. `{undo, redo}`, null where there's nothing.
+pub fn history(core: &AppCore) -> Value {
+    let all = core.studio_display.history();
+    let top = |list: &str, ours: &str| if all[ours] == true { all[list][0].clone() } else { Value::Null };
+    json!({"undo": top("undo", "undoScene3d"), "redo": top("redo", "redoScene3d")})
+}
+
+/// Undoes or redoes that step. An error when the newest one isn't the 3D window's.
+pub fn step(core: &AppCore, redo: bool) -> Result<Value, String> {
+    let (key, command) = if redo { ("redo", "display_redo") } else { ("undo", "display_undo") };
+    if history(core)[key].is_null() {
+        return Err(format!("The newest change to {key} isn't a 3D scene's. {} it from the show window.", if redo { "Redo" } else { "Undo" }));
+    }
+    core.studio_display.execute(core, command, &json!({}), false)
+}
+
+fn point(description: &str) -> Value {
+    json!({"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":description})
+}
+
+pub fn tools() -> Vec<Value> {
+    let string = json!({"type":"string","minLength":1,"maxLength":256});
+    let color = json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"});
+    let object = json!({"type":"object","additionalProperties":false,"properties":{
+        "id":string,"name":string,"kind":{"type":"string","enum":OBJECT_KINDS},
+        "position":point("middle of the base; the walking surface for floor and ground"),"rotation":point("degrees about x, y and z; y turns it on the spot"),"size":point("width (x), height (y), depth (z); a room's inside"),
+        "color":color,"floorColor":color,"ceilingColor":color,"without":{"type":"array","items":{"type":"string","enum":ROOM_PARTS},"maxItems":6}}});
+    let light = json!({"type":"object","additionalProperties":false,"properties":{
+        "id":string,"name":string,"position":point("middle of the bulb"),"radius":{"type":"number","minimum":0.005,"maximum":2},
+        "brightness":{"type":"number","minimum":0,"maximum":50,"description":"1 is about an ordinary room bulb; 0.05 a string light"},"elementId":{"type":"string","maxLength":64,"description":"element or group whose live colour it shows; empty unlinks"}}});
+    let camera = json!({"type":"object","additionalProperties":false,"properties":{
+        "id":string,"name":string,"position":point("where the viewer's eye is"),"target":point("what they look at"),"fieldOfView":{"type":"number","minimum":10,"maximum":120}}});
+    vec![
+        ("preview3d_create","Add a scene to the 3D preview, a second way of watching the show in which lights shine on walls, floors and yards; the 2D previews stay as they are. starter: two_rooms (default; four kitchen ceiling bulbs, a living room lamp, an archway between), one_room, house (outside at night, with a yard) or empty. Its lights aren't linked: link them to elements with preview3d_edit. Scenes are kept in a file of Studio's own, which regular Vixen ignores. Metres, y up.",json!({"name":string,"starter":{"type":"string","enum":starters::NAMES},"units":{"type":"string","enum":["feet","metres"]}}),vec![],false),
+        ("preview3d_settings","Change a 3D scene: its name, units (what the window shows lengths in; tools always use metres), ambient (the light there is with every bulb off, 0 dark to 1 bright) or sky (none or night).",json!({"sceneId":string,"name":string,"units":{"type":"string","enum":["feet","metres"]},"ambient":{"type":"number","minimum":0,"maximum":1},"sky":{"type":"string","enum":["none","night"]}}),vec!["sceneId"],false),
+        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. Lengths in metres, position the middle of an object's base. Everything is checked first; one bad item changes nothing.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
+        ("preview3d_delete","Delete a 3D scene. Undo brings it back. Requires explicit confirmation.",json!({"sceneId":string,"confirm":{"type":"boolean"}}),vec!["sceneId","confirm"],true),
+    ]
+    .into_iter()
+    .map(|(name, description, mut properties, required, destructive)| {
+        properties["expectedRevision"] = json!({"type":"integer","minimum":0});
+        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":destructive,"openWorldHint":false}})
+    })
+    .collect()
+}
+
+pub fn query_tools() -> Vec<Value> {
+    let string = json!({"type":"string","minLength":1,"maxLength":256});
+    vec![
+        ("preview3d_list","List the 3D preview's scenes: id, name, and how many objects, lights, linked lights and saved cameras each has. problem says why the scenes file couldn't be used, when it couldn't; the show is unaffected.",json!({}),vec![],true),
+        ("preview3d_get","Read a whole 3D scene: objects, lights (with elementName when linked), cameras, units, ambient and sky, plus problems, such as an opening that touches no wall or a light whose element is gone. Metres and degrees, y up.",json!({"sceneId":string}),vec!["sceneId"],true),
+        ("preview3d_frame","Render a 3D scene to a PNG under profile Export, with the renderer the 3D window uses. With sequenceId and timeMs the linked lights show that moment of the sequence; without, lights says whether every light is on in warm white (on, default) or off. cameraId picks a saved camera; otherwise position and target, or a view of the whole scene. The result gives how many lights are lit and the picture's average brightnessPct. The lighting is an approximation, not a photometric calculation. Requires confirmed output filename.",json!({"sceneId":string,"sequenceId":string,"timeMs":{"type":"number","minimum":0},"lights":{"type":"string","enum":["on","off"]},"cameraId":string,"position":point("metres"),"target":point("metres"),"width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096},"file":string,"confirm":{"type":"boolean"}}),vec!["sceneId","file","confirm"],false),
+    ]
+    .into_iter()
+    .map(|(name, description, properties, required, read_only)| {
+        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":false}})
+    })
+    .collect()
+}
+
+#[cfg(test)]
+#[path = "studio_scene3d_tests.rs"]
+mod tests;

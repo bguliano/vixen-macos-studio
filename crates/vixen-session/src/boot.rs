@@ -420,6 +420,7 @@ impl AppCore {
             let system = self.system.read();
             self.rebuild_output_from(&system);
         }
+        self.studio_display.scene3d.refresh(self); // STUDIO: open 3D previews find their elements in the new frame order
         if was_open {
             self.execution().open();
         }

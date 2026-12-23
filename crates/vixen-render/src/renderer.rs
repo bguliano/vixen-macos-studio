@@ -14,6 +14,11 @@ use crate::objc::{self, AutoreleasePool};
 use crate::{FrameSkip, FrameStats, LightGeom, MovingHeadInstance, Overlay, RenderError};
 use crate::fixture::{moving_head_mesh, FixtureVertex};
 
+// STUDIO-BEGIN scene3d-renderer: the 3D preview's renderer shares this module's device, layer and readback helpers
+#[path = "studio_scene3d.rs"]
+pub mod studio_scene3d;
+// STUDIO-END scene3d-renderer
+
 /// The same format for the layer and for offscreen, so tests exercise the pipelines that get presented, and
 /// not sRGB, so blending stays in encoded values.
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;

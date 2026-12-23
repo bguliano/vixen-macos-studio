@@ -844,6 +844,113 @@
   },
   {
    "action": "window",
+   "id": "studio-preview-3d"
+  },
+  {
+   "action": "wait",
+   "seconds": 1.5
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "create",
+    "two_rooms"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 1
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "appearance",
+    "dark"
+   ]
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview: Two Rooms"
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "min",
+    "3D Preview: Two Rooms"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.6
+  },
+  {
+   "action": "snapshot",
+   "name": "preview-3d-dark"
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "check",
+    "3D Preview: Two Rooms"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "appearance",
+    "light"
+   ]
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview: Two Rooms"
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "min",
+    "3D Preview: Two Rooms"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.6
+  },
+  {
+   "action": "snapshot",
+   "name": "preview-3d-light"
+  },
+  {
+   "action": "hook",
+   "name": "studio.layout",
+   "path": [
+    "check",
+    "3D Preview: Two Rooms"
+   ]
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview: Two Rooms"
+  },
+  {
+   "action": "closeWindow"
+  },
+  {
+   "action": "wait",
+   "seconds": 0.5
+  },
+  {
+   "action": "focus",
+   "window": "Vixen Studio"
+  },
+  {
+   "action": "window",
    "id": "display-setup"
   },
   {
@@ -1453,7 +1560,7 @@
    "action": "menu",
    "path": [
     "Edit",
-    "Place Effect on Marks\u2026"
+    "Place Effect on Marks…"
    ]
   },
   {
@@ -1565,7 +1672,7 @@
    "action": "menu",
    "path": [
     "Edit",
-    "Effect Gallery\u2026"
+    "Effect Gallery…"
    ]
   },
   {
@@ -2488,7 +2595,7 @@
    "action": "menu",
    "path": [
     "Vixen Studio",
-    "Settings\u2026"
+    "Settings…"
    ]
   },
   {

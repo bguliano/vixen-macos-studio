@@ -1,0 +1,135 @@
+mod support;
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to)
+        } else if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+/// Removes the test's profile copy when the test ends, pass or panic.
+struct ProfileDir(std::path::PathBuf);
+impl Drop for ProfileDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+/// The 3D preview through the bridge (B164): an agent makes a scene, links a bulb, and preview3d_frame shows a sequence's
+/// colours in it; the edits are its own undo steps and Vixen's configuration files never change.
+#[test]
+fn an_agent_builds_links_and_sees_a_3d_scene() {
+    let target = support::target_dir();
+    let source = target.join("show-copy");
+    let profile = ProfileDir(target.join(format!("studio-mcp-preview3d-{}", std::process::id())));
+    let root = profile.0.clone();
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&source.join("SystemData"), &root.join("SystemData"));
+    copy_dir(&source.join("Module Data Files"), &root.join("Module Data Files"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vixen-studio-mcp"))
+        .args(["--profile", root.to_str().unwrap()])
+        .env("VIXEN_MUTE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut next = 1;
+    let mut rpc = |method: &str, params: Value| -> Value {
+        let id = next;
+        next += 1;
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    };
+    rpc("initialize", json!({"protocolVersion":"2024-11-05","clientInfo":{},"capabilities":{}}));
+    let mut try_call = |name: &str, args: Value| -> Result<Value, String> {
+        let result = rpc("tools/call", json!({"name":name,"arguments":args}));
+        let text = result["content"][0]["text"].as_str().unwrap().to_string();
+        if result["isError"] == true {
+            Err(text)
+        } else {
+            Ok(serde_json::from_str(&text).unwrap())
+        }
+    };
+    macro_rules! call {
+        ($name:expr, $args:expr) => {
+            try_call($name, $args).unwrap_or_else(|e| panic!("{}: {e}", $name))
+        };
+    }
+    let config = || ["SystemConfig.xml", "ModuleStore.xml"].map(|f| std::fs::read(root.join("SystemData").join(f)).unwrap());
+    let before = config();
+    let scene = call!("preview3d_create", json!({}))["result"]["sceneId"].clone();
+    let got = call!("preview3d_get", json!({"sceneId": scene}));
+    let (bulbs, camera) = (got["lights"].clone(), got["cameras"][1]["id"].clone());
+    assert_eq!((got["lights"].as_array().unwrap().len(), got["cameras"][1]["name"].as_str().unwrap()), (5, "From the kitchen"));
+
+    let elements = call!("display_elements", json!({"limit": 500}));
+    let pixel = elements["items"].as_array().unwrap().iter().find(|e| e["name"] == "L Pixel-1").expect("the sample show's light strip")["id"].clone();
+    let link: Vec<Value> = (0..4).map(|i| json!({"id": bulbs[i]["id"], "elementId": pixel})).collect();
+    call!("preview3d_edit", json!({"sceneId": scene, "lights": link}));
+    assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["lights"][0]["elementName"], "L Pixel-1");
+    assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 4);
+
+    let sequence = call!("sequence_create", json!({"lengthMs": 4000}))["sequenceId"].clone();
+    let pulse = vixen_effect_registry::all().iter().find(|d| d.name == "Pulse").unwrap().type_id.to_string();
+    call!("effect_add", json!({"sequenceId": sequence, "typeId": pulse, "targetId": pixel, "startMs": 1000, "durationMs": 1000}));
+    let mut shot = |file: &str, more: Value| -> Result<(Value, f64), String> {
+        let mut args = json!({"sceneId": scene, "cameraId": camera, "width": 480, "height": 300, "file": file, "confirm": true});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let reply = try_call("preview3d_frame", args)?;
+        let png = std::fs::read(reply["path"].as_str().unwrap()).unwrap();
+        assert_eq!((&png[1..4], &png[16..24]), (&b"PNG"[..], &[0, 0, 1, 224, 0, 0, 1, 44][..]), "a 480 x 300 PNG");
+        let brightness = reply["brightnessPct"].as_f64().unwrap();
+        Ok((reply, brightness))
+    };
+    let (_, dark) = match shot("dark.png", json!({"lights": "off"})) {
+        Err(e) if e.contains("needs a GPU") => return eprintln!("skipped: {e}"),
+        other => other.unwrap(),
+    };
+    let (on, all_on) = shot("on.png", json!({})).unwrap();
+    assert!(on["lit"] == 5 && all_on > dark + 8.0, "{all_on} against {dark}");
+    let (lit, playing) = shot("playing.png", json!({"sequenceId": sequence, "timeMs": 1900})).unwrap();
+    assert!(lit["lit"] == 4 && playing > dark + 2.0, "{playing} against {dark}: {lit}");
+    let (rest, quiet) = shot("rest.png", json!({"sequenceId": sequence, "timeMs": 3000})).unwrap();
+    assert!(rest["lit"] == 0 && (quiet - dark).abs() < 0.1, "{quiet} against {dark}");
+    assert!(shot("../out.png", json!({})).is_err() && shot("on.png", json!({"position": [0, 1, 0]})).is_err());
+
+    // STUDIO_KEEP_FRAMES=<folder> keeps pictures to look at.
+    if let Some(keep) = std::env::var_os("STUDIO_KEEP_FRAMES").map(std::path::PathBuf::from) {
+        let house = call!("preview3d_create", json!({"starter": "house"}))["result"]["sceneId"].clone();
+        let street = call!("preview3d_get", json!({"sceneId": house}))["cameras"][0]["id"].clone();
+        call!("preview3d_frame", json!({"sceneId": house, "cameraId": street, "file": "house.png", "confirm": true}));
+        call!("preview3d_frame", json!({"sceneId": scene, "file": "overview.png", "confirm": true}));
+        for name in ["house.png", "overview.png", "playing.png"] {
+            std::fs::copy(root.join("Export").join(name), keep.join(name)).unwrap();
+        }
+        call!("display_undo", json!({}));
+    }
+
+    assert!(try_call("preview3d_edit", json!({"sceneId": scene, "lights": [{"brightness": 900}]})).unwrap_err().contains("brightness"));
+    call!("display_undo", json!({}));
+    assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 0);
+    call!("display_undo", json!({}));
+    assert_eq!(call!("preview3d_list", json!({}))["items"], json!([]));
+    assert!(config() == before);
+    drop(try_call);
+    drop(rpc);
+    drop(input);
+    drop(output);
+    assert!(child.wait().unwrap().success());
+}

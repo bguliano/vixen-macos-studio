@@ -507,6 +507,10 @@
   "file": "app/Sources/VixenTools/PolygonEditor.swift",
   "hash": "3d0020376e950680"
  },
+ "block:preview-3d-window": {
+  "file": "app/Sources/VixenPreview/PreviewScene.swift",
+  "hash": "42a8acf2b8c47b3f"
+ },
  "block:preview-design-undo": {
   "file": "crates/vixen-ffi/src/preview.rs",
   "hash": "b974c0914c38079a"
@@ -578,6 +582,10 @@
  "block:row-height-record": {
   "file": "crates/vixen-ffi/src/timeline.rs",
   "hash": "816314fa9bb0b2b8"
+ },
+ "block:scene3d-renderer": {
+  "file": "crates/vixen-render/src/renderer.rs",
+  "hash": "f8a2a613bcfba646"
  },
  "block:schedule-pane": {
   "file": "app/Sources/VixenAdmin/AdministrationCommands.swift",
@@ -1366,6 +1374,10 @@
  "line:app/Sources/VixenKit/UITestHarness.swift:e0b2a61395d4fade": {
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "e0b2a61395d4fade"
+ },
+ "line:app/Sources/VixenKit/WindowID.swift:99cf77b38dd11867": {
+  "file": "app/Sources/VixenKit/WindowID.swift",
+  "hash": "99cf77b38dd11867"
  },
  "line:app/Sources/VixenKit/WireDiagramSheet.swift:8c50690c43c53adb": {
   "file": "app/Sources/VixenKit/WireDiagramSheet.swift",
@@ -2159,6 +2171,10 @@
   "file": "crates/vixen-ffi/src/lib.rs",
   "hash": "47ad1e46542456a2"
  },
+ "line:crates/vixen-ffi/src/lib.rs:4d728c31893869f8": {
+  "file": "crates/vixen-ffi/src/lib.rs",
+  "hash": "4d728c31893869f8"
+ },
  "line:crates/vixen-ffi/src/lib.rs:640b020f8a51ccab": {
   "file": "crates/vixen-ffi/src/lib.rs",
   "hash": "640b020f8a51ccab"
@@ -2395,6 +2411,10 @@
   "file": "crates/vixen-preview/tests/session.rs",
   "hash": "145d38074d32bd58"
  },
+ "line:crates/vixen-render/src/lib.rs:0d553ac1b060e2fa": {
+  "file": "crates/vixen-render/src/lib.rs",
+  "hash": "0d553ac1b060e2fa"
+ },
  "line:crates/vixen-session/src/app.rs:b0bca46243531f1d": {
   "file": "crates/vixen-session/src/app.rs",
   "hash": "b0bca46243531f1d"
@@ -2402,6 +2422,10 @@
  "line:crates/vixen-session/src/app.rs:c0d73ad0965256b5": {
   "file": "crates/vixen-session/src/app.rs",
   "hash": "c0d73ad0965256b5"
+ },
+ "line:crates/vixen-session/src/boot.rs:1041e2144c56cd51": {
+  "file": "crates/vixen-session/src/boot.rs",
+  "hash": "1041e2144c56cd51"
  },
  "line:crates/vixen-session/src/boot.rs:71502977b0e1270c": {
   "file": "crates/vixen-session/src/boot.rs",
@@ -2515,6 +2539,10 @@
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "968e890add5b20b4"
  },
+ "line:crates/vixen-session/src/lib.rs:a2cfd6e719ddca25": {
+  "file": "crates/vixen-session/src/lib.rs",
+  "hash": "a2cfd6e719ddca25"
+ },
  "line:crates/vixen-session/src/lib.rs:b5cf9bb677ab0a30": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "b5cf9bb677ab0a30"
@@ -2542,6 +2570,14 @@
  "line:crates/vixen-session/src/lib.rs:fab51cdbe2e14f7b": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "fab51cdbe2e14f7b"
+ },
+ "line:crates/vixen-session/src/preview.rs:8304320acd3a5c2e": {
+  "file": "crates/vixen-session/src/preview.rs",
+  "hash": "8304320acd3a5c2e"
+ },
+ "line:crates/vixen-session/src/preview.rs:93a5b1a5e10095c4": {
+  "file": "crates/vixen-session/src/preview.rs",
+  "hash": "93a5b1a5e10095c4"
  },
  "line:crates/vixen-session/src/preview.rs:bc77178e83943822": {
   "file": "crates/vixen-session/src/preview.rs",
@@ -2590,6 +2626,10 @@
  "line:crates/vixen-session/src/sequencer/state.rs:0a47ae48bfb5d66b": {
   "file": "crates/vixen-session/src/sequencer/state.rs",
   "hash": "0a47ae48bfb5d66b"
+ },
+ "line:crates/vixen-session/src/setup/commit.rs:1041e2144c56cd51": {
+  "file": "crates/vixen-session/src/setup/commit.rs",
+  "hash": "1041e2144c56cd51"
  },
  "line:crates/vixen-session/src/setup/controllers.rs:589e93f82e20fe81": {
   "file": "crates/vixen-session/src/setup/controllers.rs",

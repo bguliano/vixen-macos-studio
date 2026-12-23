@@ -40,6 +40,7 @@ use std::time::Duration;
 
 pub use live::{LiveRenderer, LiveStats};
 pub use renderer::Renderer;
+pub use renderer::studio_scene3d as scene3d; // STUDIO: the 3D preview's renderer (studio/PREVIEW-3D-DESIGN.md)
 pub use fixture::{moving_head_beam_radii, BeamWidthModel, MovingHeadInstance, MovingHeadParams};
 
 /// Builds a colour from its channels. See the [crate documentation](crate#colours) for the layout.

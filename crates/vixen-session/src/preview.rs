@@ -210,6 +210,7 @@ pub(crate) fn light_color(state: &CombinedState, discrete: Option<[u8; 3]>) -> u
 pub struct PreviewHub {
     targets: Arc<Mutex<Vec<(u64, LiveTarget)>>>,
     next_id: Arc<std::sync::atomic::AtomicU64>,
+    pub studio_scene3d: Arc<crate::studio_scene3d::live::Hub>, // STUDIO: open 3D previews, fed the same frames
 }
 
 impl PreviewHub {
@@ -257,6 +258,7 @@ impl FrameSink for PreviewSink {
         for (_, target) in self.0.targets.lock().iter_mut() {
             target.frame(states, any_state);
         }
+        self.0.studio_scene3d.frame(states, any_state); // STUDIO: one atomic read with no 3D preview open
     }
 }
 

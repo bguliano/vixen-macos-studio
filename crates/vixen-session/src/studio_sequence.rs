@@ -88,7 +88,7 @@ fn confirm(a: &Value) -> Result<(), String> {
         Err("Explicit confirm:true required".into())
     }
 }
-fn filename(a: &Value, k: &str) -> Result<String, String> {
+pub(crate) fn filename(a: &Value, k: &str) -> Result<String, String> {
     let s = string(a, k)?;
     if s.contains(['/', '\\']) || s == "." || s == ".." {
         Err("Use a filename, not a path".into())
@@ -96,7 +96,7 @@ fn filename(a: &Value, k: &str) -> Result<String, String> {
         Ok(s.into())
     }
 }
-fn output(core: &AppCore, folder: &str, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn output(core: &AppCore, folder: &str, name: &str) -> Result<PathBuf, String> {
     let root = core
         .paths
         .root()
@@ -405,7 +405,7 @@ pub(crate) fn analyses_music(name: &str) -> bool {
         "music_analyze" | "music_rhythm" | "music_melody" | "sequence_music_marks" | "sequence_onset_marks" | "sequence_section_marks" | "sequence_beat_grid" | "marks_import_from_sequence" | "effects_port_from_sequence" | "effect_curve_from_melody"
     )
 }
-fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
+pub(crate) fn output_turn(core: &AppCore) -> Result<MutexGuard<'_, ()>, String> {
     turn(&core.studio_display.output_gate)
 }
 /// The output or analysis gate, once whatever holds it is done; a cancelled request stops queueing for it.

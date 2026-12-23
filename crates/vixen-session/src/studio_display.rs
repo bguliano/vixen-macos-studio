@@ -26,6 +26,8 @@ struct Entry {
     pictures: Option<crate::studio_lipsync::Pictures>,
     /// A user dictionary step's file as it was (`studio_phoneme_mappings`).
     dictionary: Option<crate::studio_phoneme_mappings::Saved>,
+    /// A 3D scene step's scenes as they were (`studio_scene3d`).
+    scenes: Option<Arc<crate::studio_scene3d::Library>>,
 }
 /// What a step changed, which decides how undoing it publishes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,8 @@ enum Kind {
     LipSync,
     /// Only the user phoneme dictionary file (`studio_phoneme_mappings`): nothing in the configuration to republish.
     Dictionary,
+    /// Only the 3D preview's scenes, in a file of their own (`studio_scene3d`): nothing in the configuration to republish.
+    Scene3d,
     /// Only elements' Face properties (`studio_face_mapping`): LipSync effects render again, without rebuilding the output.
     Face,
 }
@@ -55,6 +59,8 @@ impl Kind {
             Kind::Dictionary
         } else if crate::studio_face_mapping::is_command(command) {
             Kind::Face
+        } else if crate::studio_scene3d::is_command(command) {
+            Kind::Scene3d
         } else {
             Kind::Display
         }
@@ -75,6 +81,8 @@ struct Activity {
 pub struct StudioDisplay {
     activity_state: Mutex<Activity>,
     state: Mutex<State>,
+    /// The 3D preview's scenes (`studio_scene3d`), read when first asked for.
+    pub scene3d: crate::studio_scene3d::Store,
     pub(crate) allow_live: std::sync::atomic::AtomicBool,
     pub(crate) agent_started: Mutex<std::collections::HashSet<Uuid>>,
     /// The commissioning test running now (`studio_commission`).
@@ -213,7 +221,7 @@ impl StudioDisplay {
     }
     pub fn history(&self) -> Value {
         let s = self.state.lock();
-        json!({"revision":s.revision,"undo":s.undo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"redo":s.redo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"undoPreviewOnly":s.undo.last().is_some_and(|e|e.kind!=Kind::Display),"redoPreviewOnly":s.redo.last().is_some_and(|e|e.kind!=Kind::Display)})
+        json!({"revision":s.revision,"undo":s.undo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"redo":s.redo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"undoPreviewOnly":s.undo.last().is_some_and(|e|e.kind!=Kind::Display),"redoPreviewOnly":s.redo.last().is_some_and(|e|e.kind!=Kind::Display),"undoScene3d":s.undo.last().is_some_and(|e|e.kind==Kind::Scene3d),"redoScene3d":s.redo.last().is_some_and(|e|e.kind==Kind::Scene3d)})
     }
     /// One validated, undoable transaction; no filesystem writes or controller starts.
     /// expected_revision prevents stale inspectors from overwriting newer agent/UI work.
@@ -302,6 +310,7 @@ impl StudioDisplay {
             Kind::LipSync => crate::studio_lipsync::label(command),
             Kind::Dictionary => "",
             Kind::Face => crate::studio_face_mapping::LABEL,
+            Kind::Scene3d => crate::studio_scene3d::label(command, args),
             Kind::Display if command == "element_single_bulbs" => "Add Single Bulbs",
             Kind::Display => command,
         };
@@ -322,6 +331,18 @@ impl StudioDisplay {
                     state.redo.pop()
                 }
                 .ok_or("Nothing to undo/redo")?;
+                // First, since it's the one that can fail: the step stays where it was.
+                let scenes = match &entry.scenes {
+                    Some(then) => {
+                        let now = self.scene3d.library(core);
+                        if let Err(error) = self.scene3d.publish(core, then.clone()) {
+                            if command == "display_undo" { state.undo.push(entry) } else { state.redo.push(entry) }
+                            return Err(error);
+                        }
+                        Some(now)
+                    }
+                    None => None,
+                };
                 let pictures =
                     entry.pictures.as_ref().map(|p| p.restore(&crate::studio_lipsync::lipsync_dir(core)));
                 let dictionary = entry
@@ -334,12 +355,13 @@ impl StudioDisplay {
                     kind,
                     pictures,
                     dictionary,
+                    scenes,
                 };
                 match kind {
                     Kind::Preview => crate::studio_previews::publish(core, entry.system),
                     Kind::Schedule => crate::studio_schedule::publish(core, entry.system),
                     Kind::LipSync => crate::studio_lipsync::publish(core, entry.system),
-                    Kind::Dictionary => {}
+                    Kind::Dictionary | Kind::Scene3d => {}
                     Kind::Face => crate::studio_face_mapping::publish(core, entry.system),
                     Kind::Display => core.apply_display(entry.system),
                 }
@@ -364,6 +386,7 @@ impl StudioDisplay {
                     kind: Kind::Preview,
                     pictures: None,
             dictionary: None,
+                    scenes: None,
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -385,6 +408,7 @@ impl StudioDisplay {
                     kind: Kind::Schedule,
                     pictures: None,
             dictionary: None,
+                    scenes: None,
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -410,6 +434,7 @@ impl StudioDisplay {
                     kind: Kind::LipSync,
                     pictures: Some(pictures),
                     dictionary: None,
+                    scenes: None,
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -430,6 +455,28 @@ impl StudioDisplay {
                     kind: Kind::Face,
                     pictures: None,
                     dictionary: None,
+                    scenes: None,
+                });
+                if state.undo.len() > HISTORY_LIMIT {
+                    state.undo.remove(0);
+                }
+                state.redo.clear();
+            }
+            _ if crate::studio_scene3d::is_command(command) => {
+                let scenes = self.scene3d.library(core);
+                let (value, next) = crate::studio_scene3d::edit(core, &scenes, command, args)?;
+                result = value;
+                let Some(next) = next else {
+                    return Ok(json!({"changed":false,"revision":actual,"result":result}));
+                };
+                self.scene3d.publish(core, Arc::new(next))?;
+                state.undo.push(Entry {
+                    label,
+                    system: before,
+                    kind: Kind::Scene3d,
+                    pictures: None,
+                    dictionary: None,
+                    scenes: Some(scenes),
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -452,6 +499,7 @@ impl StudioDisplay {
                     kind: Kind::Dictionary,
                     pictures: None,
                     dictionary: Some(saved),
+                    scenes: None,
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -479,6 +527,7 @@ impl StudioDisplay {
                     kind: Kind::Display,
                     pictures: None,
             dictionary: None,
+                    scenes: None,
                 });
                 if state.undo.len() > HISTORY_LIMIT {
                     state.undo.remove(0);
@@ -584,6 +633,7 @@ impl StudioDisplay {
             kind: Kind::Display,
             pictures: None,
             dictionary: None,
+            scenes: None,
         });
         if state.undo.len() > HISTORY_LIMIT {
             state.undo.remove(0);
@@ -627,6 +677,7 @@ impl StudioDisplay {
             kind: Kind::Preview,
             pictures: None,
             dictionary: None,
+            scenes: None,
         });
         if state.undo.len() > HISTORY_LIMIT {
             state.undo.remove(0);
@@ -688,6 +739,7 @@ impl StudioDisplay {
                 kind: Kind::Face,
                 pictures: None,
                 dictionary: None,
+                scenes: None,
             });
             if state.undo.len() > HISTORY_LIMIT {
                 state.undo.remove(0);
@@ -1036,6 +1088,7 @@ pub fn command_tools() -> Vec<Value> {
     tools.extend(crate::studio_lipsync::tools());
     tools.extend(crate::studio_phoneme_mappings::tools());
     tools.extend(crate::studio_face_mapping::tools());
+    tools.extend(crate::studio_scene3d::tools());
     tools
 }
 

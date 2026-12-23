@@ -87,6 +87,7 @@ impl AppCore {
         for session in sessions {
             session.lock().display_changed(&environment);
         }
+        self.studio_display.scene3d.refresh(self); // STUDIO: open 3D previews find their elements in the new frame order
     }
 }
 

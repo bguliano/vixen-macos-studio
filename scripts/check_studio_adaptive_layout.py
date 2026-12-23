@@ -9,7 +9,7 @@ afterwards, since a collapsed drawer doesn't count toward the sequencer's minimu
 them cleared too.
 
 The script opens each window (the show window's five sections, About, Installed Modules, Release Notes,
-Instrumentation, Display Setup, the sequence package and export wizards, a sequencer, the preview designer, the Custom
+Instrumentation, the 3D Preview, Display Setup, the sequence package and export wizards, a sequencer, the preview designer, the Custom
 Prop Editor, the Dummy Lighting and Debugging Values output windows, and Settings) and the sheets (Place Effect on Marks, Export Sequence, a controller's and an element
 property's setup), shrinks each to its minimum with the `studio.layout` hook (a sheet keeps the size its content asks for),
 snapshots it in dark and light, and has the hook check its accessibility tree. Checks:
@@ -39,7 +39,7 @@ import uuid
 
 WINDOWS = [
     "Vixen Studio", "About Vixen Studio", "Installed Modules", "Vixen Release Notes", "Instrumentation",
-    "Display Setup", "Sequence Package Export", "Sequence Package Import", "Export Wizard", "Christmas Can-Can",
+    "3D Preview: Two Rooms", "Display Setup", "Sequence Package Export", "Sequence Package Import", "Export Wizard", "Christmas Can-Can",
     "Preview Configuration", "Custom Prop Editor", "Dummy Lighting Controller", "Debug Controller Output", "@settings",
 ]
 # Sheets have no titles: the run names each by its snapshot.

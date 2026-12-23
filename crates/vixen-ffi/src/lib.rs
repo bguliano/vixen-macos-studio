@@ -37,6 +37,8 @@ pub mod studio_effect_gallery; // STUDIO: the sequencer's Effect Gallery thumbna
 pub mod studio_updates; // STUDIO: automatic updates (Sparkle): updater state and check hook for MCP, show activity (B49)
 #[cfg(feature = "preview")]
 pub mod preview;
+#[cfg(feature = "preview")]
+pub mod studio_scene3d; // STUDIO: the 3D Preview window's view, scene list and element search (studio/PREVIEW-3D-DESIGN.md)
 #[cfg(feature = "scheduler")]
 pub mod scheduler;
 #[cfg(feature = "shell")]

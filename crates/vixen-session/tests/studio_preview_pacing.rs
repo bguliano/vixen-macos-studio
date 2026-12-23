@@ -2,19 +2,23 @@
 //! headless live preview of its largest preview, and the frames that reach the renderer must keep the engine's update
 //! interval. The sequence is back-to-back two-second Pulse ramps on every top-level group, so the lights change on nearly
 //! every update and a gap between frames is the pipeline's, not the music's (the show's own songs change every beat or so).
-//! Runs on `target/show-copy` with a GPU, and is skipped without either.
+//! Again with a 3D preview open beside it: 200 lights, each showing a whole group, must not cost the 2D preview or the engine
+//! anything that shows. Runs on `target/show-copy` with a GPU, and is skipped without either.
 
 #[path = "../../studio-mcp/tests/support/mod.rs"]
 mod support;
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use vixen_core::TimeSpan;
+use vixen_render::scene3d::{Live3d, Renderer3d};
 use vixen_session::app::AppCore;
 use vixen_session::preview::{load_preview_data, preview_entries, LiveCounters, LiveTarget};
 use vixen_session::render_support::{LiveRenderer, Scene};
 use vixen_session::sequence::SequenceSession;
+use vixen_session::studio_scene3d::live::View;
 
 /// A Pulse with its default level curve, a ramp up: 255 levels over two seconds, a new one every 10 ms update.
 const PULSE: uuid::Uuid = uuid::uuid!("cbd76d3b-c924-40ff-bad6-d1437b3dbdc0");
@@ -47,8 +51,34 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
+/// Both measure time, so they take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn playback_reaches_the_preview_at_the_update_interval() {
+    measure(false);
+}
+
+#[test]
+fn an_open_3d_preview_does_not_slow_playback() {
+    measure(true);
+}
+
+/// The two-room scene with 200 more lights, linked to the show's top-level groups in turn.
+fn open_3d(core: &Arc<AppCore>, groups: &[uuid::Uuid]) -> Arc<View> {
+    let run = |command: &str, args: serde_json::Value| core.studio_display.execute(core, command, &args, false).unwrap()["result"].clone();
+    let scene = run("preview3d_create", json!({}))["sceneId"].as_str().unwrap().to_string();
+    let lights: Vec<_> = (0..200)
+        .map(|i| json!({"position": [(i % 20) as f64 * 0.45 - 4.2, 2.3, (i / 20) as f64 * 0.4 - 2.0], "brightness": 0.05, "elementId": groups[i % groups.len()].to_string()}))
+        .collect();
+    run("preview3d_edit", json!({"sceneId": scene, "lights": lights}));
+    let view = View::open(core.clone(), Live3d::new(Renderer3d::headless(1600, 1000).unwrap()).unwrap());
+    view.show(&scene).unwrap();
+    view
+}
+
+fn measure(with_3d: bool) {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let target = support::target_dir();
     let show = target.join("show-copy");
     if !show.join("SystemData").is_dir() {
@@ -60,13 +90,13 @@ fn playback_reaches_the_preview_at_the_update_interval() {
         return;
     };
     let renderer = Arc::new(renderer);
-    let root = target.join(format!("studio-preview-pacing-{}", std::process::id()));
+    let root = target.join(format!("studio-preview-pacing-{}-{with_3d}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let _cleanup = Cleanup(root.clone());
     copy_dir(&show.join("SystemData"), &root.join("SystemData"));
     copy_dir(&show.join("Module Data Files"), &root.join("Module Data Files"));
 
-    let core = AppCore::open(root.clone(), true).unwrap();
+    let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
     let (scene, tree) = {
         let system = core.system.read();
         let scenes = preview_entries(&system).into_iter().map(|entry| Scene::build(&load_preview_data(&system.module_store, &entry).unwrap(), Some(&system.tree)));
@@ -74,6 +104,8 @@ fn playback_reaches_the_preview_at_the_update_interval() {
     };
     let counters = Arc::new(LiveCounters::default());
     let preview = core.playback.previews().add(LiveTarget::new(renderer.clone(), &scene, &tree, core.playback.elements()).with_counters(counters.clone()));
+
+    let view = with_3d.then(|| open_3d(&core, &tree.roots.iter().map(|r| tree.node(*r).id).collect::<Vec<_>>()));
 
     let env = core.session_environment();
     let frame_ms = env.frame_ms as f64;
@@ -96,6 +128,11 @@ fn playback_reaches_the_preview_at_the_update_interval() {
     let changed = counters.changed_frames.load(Ordering::Relaxed);
     core.playback.stop();
     core.playback.previews().remove(preview);
+    if let Some(view) = &view {
+        let stats = view.renderer().stats();
+        eprintln!("3D: {} frames drawn, last one's CPU {:?}", stats.frames_rendered, stats.last_frame_cpu);
+        assert!(stats.frames_rendered > 100 && stats.last_error.is_none(), "{stats:?}");
+    }
 
     let seconds = MEASURE.as_secs_f64();
     let engine_fps = (engine_end - engine_start) as f64 / seconds;

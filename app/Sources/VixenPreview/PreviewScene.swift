@@ -29,5 +29,16 @@ public struct PreviewScene: Scene {
         .commands {
             PreviewDesignerCommands(registry: DesignerRegistry.shared)
         }
+        // STUDIO-BEGIN preview-3d-window: the show's lights shining in a 3D scene (studio/PREVIEW-3D-DESIGN.md)
+        Window("3D Preview", id: WindowID.studioPreview3D) {
+            StudioPreview3DWindow()
+                .environment(model)
+                .studioAppearance()
+        }
+        .defaultSize(width: 1100, height: 680)
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        // STUDIO-END preview-3d-window
     }
 }

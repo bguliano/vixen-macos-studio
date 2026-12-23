@@ -1,0 +1,542 @@
+{
+ "steps": [
+  {
+   "action": "window",
+   "id": "administration"
+  },
+  {
+   "action": "wait",
+   "seconds": 3
+  },
+  {
+   "action": "studioSection",
+   "name": "previews"
+  },
+  {
+   "action": "wait",
+   "seconds": 1.5
+  },
+  {
+   "action": "click",
+   "label": "3D Preview"
+  },
+  {
+   "action": "wait",
+   "seconds": 1.5
+  },
+  {
+   "action": "windows"
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview"
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "onscreen"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "snapshot",
+   "name": "empty"
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "create",
+    "two_rooms"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 1
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "link",
+    "Kitchen Bulb 1",
+    "White Bottom"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "link",
+    "Kitchen Bulb 2",
+    "White Middle"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "link",
+    "Kitchen Bulb 3",
+    "Color Bottom"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "link",
+    "Kitchen Bulb 4",
+    "Color Middle"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "link",
+    "Living Room Lamp",
+    "Star"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "dump",
+   "name": "linked"
+  },
+  {
+   "action": "snapshot",
+   "name": "linked"
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "dark"
+   ]
+  },
+  {
+   "action": "playSequence",
+   "text": "@PROFILE@/Sequence/Christmas Can-Can.tim",
+   "x": 20
+  },
+  {
+   "action": "wait",
+   "seconds": 2
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview"
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "playing-1"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 1.5
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "playing-2"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "view",
+    "From the kitchen"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "from-the-kitchen"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "view",
+    "Living room"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "living-room"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "stopSequence"
+  },
+  {
+   "action": "wait",
+   "seconds": 1
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "stopped"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "ambient",
+    "0"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "ambient-0"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "undo"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "ambient-undone"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "redo"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "ambient-redone"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "undo"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "view",
+    "From the kitchen"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "before-turn"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.access",
+   "path": [
+    "focus",
+    "preview3d"
+   ]
+  },
+  {
+   "action": "key",
+   "key": "tab"
+  },
+  {
+   "action": "wait",
+   "seconds": 0.3
+  },
+  {
+   "action": "hook",
+   "name": "studio.access",
+   "path": [
+    "report",
+    "preview3d"
+   ]
+  },
+  {
+   "action": "key",
+   "key": "tab"
+  },
+  {
+   "action": "wait",
+   "seconds": 0.3
+  },
+  {
+   "action": "hook",
+   "name": "studio.access",
+   "path": [
+    "report",
+    "preview3d"
+   ]
+  },
+  {
+   "action": "key",
+   "key": "left"
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "turned"
+   ]
+  },
+  {
+   "action": "key",
+   "key": "0"
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "whole"
+   ]
+  },
+  {
+   "action": "mouse",
+   "x": 300,
+   "y": 350,
+   "toX": 420,
+   "toY": 380
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "dragged"
+   ]
+  },
+  {
+   "action": "scroll",
+   "x": 300,
+   "y": 350,
+   "dy": 4
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "zoomed"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "save",
+    "My corner"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.7
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "create",
+    "house"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 1
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "house-scene"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "snapshot",
+   "name": "house"
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview"
+  },
+  {
+   "action": "closeWindow"
+  },
+  {
+   "action": "wait",
+   "seconds": 1
+  },
+  {
+   "action": "windows"
+  },
+  {
+   "action": "focus",
+   "window": "Vixen Studio"
+  },
+  {
+   "action": "click",
+   "label": "3D Preview"
+  },
+  {
+   "action": "wait",
+   "seconds": 2
+  },
+  {
+   "action": "focus",
+   "window": "3D Preview"
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "onscreen"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "state"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "reopened"
+   ]
+  },
+  {
+   "action": "quit"
+  }
+ ]
+}

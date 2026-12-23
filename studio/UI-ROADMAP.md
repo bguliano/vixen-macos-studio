@@ -101,6 +101,11 @@ command, edits are live with Undo, and each change is verified with harness runs
    Show Frame Rate in the window's menu. MCP `preview_create`, `preview_rename`, `preview_duplicate`, `preview_delete`,
    `preview_enable`; `preview_list` reports `enabled`. Harness: `scripts/ui/studio-previews.json` with
    `scripts/check_studio_previews.py`.
+   **3D Preview (B164, stage S1).** *Done:* the section's 3D Preview button opens a second way to watch the show
+   (`StudioPreview3DWindow.swift`, `studio_scene3d.rs`; brief and design in `PREVIEW-3D-DESIGN.md`): starter scenes whose
+   lights, linked to elements, shine on walls, floors and yards in the 2D preview's live colours, with saved views, room light,
+   Undo, VoiceOver and keys. MCP `preview3d_*`. Harness: `scripts/check_studio_preview3d.py`. Building scenes in the window
+   (S2), 2D props in 3D (S3) and realism (S4) follow.
 2. **Schedule section becomes a real pane.** Shows and schedules inline, next-run time, enable toggles, live edits with
    Undo. The Scheduler window is retired; copy fixed.
    *Done:* the show window's Schedule section (`StudioSchedulePane.swift`, `studio_schedule.rs`): the scheduler's switch
