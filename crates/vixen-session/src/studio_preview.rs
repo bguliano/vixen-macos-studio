@@ -342,7 +342,6 @@ impl Renderer {
             &mut self.scratch,
             &mut self.states,
         );
-        let (width, height) = image.dimensions();
         let colors: Vec<u32> = self
             .lights
             .iter()
@@ -352,10 +351,16 @@ impl Renderer {
                     .map_or(0, |state| crate::preview::light_color(state, l.discrete))
             })
             .collect();
+        self.draw(&colors, image)
+    }
+
+    /// Paints each light in `colors` (as `light_color` packs them), returning how many were lit.
+    fn draw(&mut self, colors: &[u32], image: &mut image::RgbaImage) -> usize {
+        let (width, height) = image.dimensions();
         let illuminated = colors.iter().filter(|c| c.to_le_bytes()[3] != 0).count();
         let mut drawn = false;
         if let Some(gpu) = &mut self.gpu {
-            gpu.colors.copy_from_slice(&colors);
+            gpu.colors.copy_from_slice(colors);
             gpu.renderer.set_light_colors(&gpu.colors);
             if gpu.renderer.render().is_ok() {
                 let pixels = gpu.renderer.read_pixels();
@@ -374,7 +379,10 @@ impl Renderer {
                 *pixel = image::Rgba([0, 0, 0, 255]);
             }
         }
-        for (light, color) in self.lights.iter().zip(&colors) {
+        // Nothing below may touch an even-size frame's extra column or row: GPU rows don't cover it, so the additive glow
+        // would build up there frame after frame until it is white (#82).
+        let (width, height) = (width.min(self.width), height.min(self.height));
+        for (light, color) in self.lights.iter().zip(colors) {
             let [r, g, b, a] = color.to_le_bytes();
             if a == 0 {
                 continue;
@@ -1014,7 +1022,55 @@ pub(crate) fn caption(image: &mut image::RgbaImage, x: u32, y: u32, text: &str) 
 
 #[cfg(test)]
 mod tests {
-    use super::{Codec, Encoding};
+    use super::{Codec, Encoding, Light, Renderer};
+    use std::sync::Arc;
+    use vixen_engine::{ElementMap, Schedule};
+
+    /// One white light of `size` at `(x, y)` on a canvas of `width` by `height`, glow on.
+    fn glowing(x: f32, y: f32, size: f32, width: u32, height: u32) -> Renderer {
+        Renderer {
+            lights: vec![Light { x, y, size, index: 0, element: Default::default(), discrete: None }],
+            total: 1,
+            canvas: (width as f32, height as f32),
+            origin: (0.0, 0.0),
+            width,
+            height,
+            scale: 1.0,
+            glow: true,
+            smooth: true,
+            background: None,
+            background_alpha: 255,
+            gpu: None,
+            schedule: Arc::new(Schedule::empty(Arc::new(ElementMap::default()), Vec::new())),
+            scratch: Default::default(),
+            states: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn glow_stays_out_of_the_padding_of_an_odd_sized_frame() {
+        for gpu in [false, true] {
+            let mut renderer = glowing(80.0, 60.0, 40.0, 101, 81);
+            if gpu {
+                if let Err(reason) = renderer.use_gpu() {
+                    eprintln!("skipping the GPU half: {reason}");
+                    continue;
+                }
+            }
+            let mut image = image::RgbaImage::new(102, 82);
+            let white = [u32::from_le_bytes([255, 255, 255, 255])];
+            renderer.draw(&white, &mut image);
+            let first = image.clone();
+            for _ in 0..50 {
+                renderer.draw(&white, &mut image);
+            }
+            assert!(image == first, "gpu {gpu}: a steady light must look the same in every frame");
+            assert!(image.get_pixel(100, 60)[0] > 0, "gpu {gpu}: the glow reaches the frame's own last column");
+            assert!(image.get_pixel(80, 80)[0] > 0, "gpu {gpu}: the glow reaches the frame's own last row");
+            let lit = image.enumerate_pixels().filter(|(x, y, p)| (*x == 101 || *y == 81) && p.0[..3] != [0; 3]).count();
+            assert_eq!(lit, 0, "gpu {gpu}: the padding column and row stay black");
+        }
+    }
 
     #[test]
     fn video_bit_rate_follows_frame_size_within_bounds() {
