@@ -125,7 +125,10 @@ private struct StudioPreview3DItemForm: View {
             if !lights.isEmpty {
                 Section {
                     StudioPreview3DLightRow(title: "Shows", lights: lights, model: model)
-                    StudioPreview3DBrightness(lights: lights, model: model).id(lights.map(\.id))
+                    StudioPreview3DBrightness(stored: lights[0].brightness ?? 1, help: "How brightly it lights what's around it. A string light is near the left, a room bulb in the middle") { brightness in
+                        await model.change(lights: lights.map { ["id": $0.id, "brightness": brightness] })
+                    }
+                    .id(lights.map(\.id))
                     StudioPreview3DLength(title: "Bulb size", metres: (lights[0].radius ?? 0.05) * 2, units: model.units, least: 0.01, most: 4) { size in
                         await model.change(lights: lights.map { ["id": $0.id, "radius": size / 2] })
                     }
@@ -210,10 +213,20 @@ private struct StudioPreview3DObjectSections: View {
 
     var body: some View {
         StudioPreview3DNameSection(name: object.name) { name in await change(["name": name]) }
+        if object.kind == "panel" {
+            Section {
+                StudioPreview3DPanelRow(panel: object, model: model)
+                StudioPreview3DBrightness(stored: object.brightness ?? 1, help: "How strongly its lights shine on what's around it. The middle is usual") { await change(["brightness": $0]) }
+            } header: {
+                Text("2D Prop")
+            } footer: {
+                Text("Its lights, shape and links are the 2D preview's, and follow what you change there. Where it is in this scene is up to you.")
+            }
+        }
         if let size = object.size, size.count == 3 {
             Section(object.kind == "room" ? "Size Inside" : "Size") {
                 length("Width", size, 0)
-                length(object.kind == "opening" ? "Goes through" : "Depth", size, 2)
+                if object.kind != "panel" { length(object.kind == "opening" ? "Goes through" : "Depth", size, 2) }
                 length(["floor", "ceiling", "ground"].contains(object.kind) ? "Thickness" : "Height", size, 1)
             }
         }
@@ -226,9 +239,15 @@ private struct StudioPreview3DObjectSections: View {
                 StudioPreview3DDegrees(degrees: object.rotation?[1] ?? 0) { to in
                     await model.arrange("turn", [object.id], ["degrees": to - (object.rotation?[1] ?? 0)])
                 }
+                if object.kind == "panel" {
+                    // Back is away from the way it faces: 90 lies on the floor, -90 hangs under a ceiling.
+                    StudioPreview3DDegrees(title: "Leans back", degrees: -(object.rotation?[0] ?? 0)) { to in
+                        await change(["rotation": [-to, object.rotation?[1] ?? 0, object.rotation?[2] ?? 0]])
+                    }
+                }
             }
         }
-        if object.kind != "opening" {
+        if object.kind != "opening", object.kind != "panel" {
             Section("Colour") {
                 StudioPreview3DPaint(title: object.kind == "room" ? "Walls" : object.kind == "tree" ? "Leaves" : "Colour", hex: object.color ?? "#A8A29A") { await change(["color": $0]) }
                 if object.kind == "room" {
@@ -320,25 +339,27 @@ private struct StudioPreview3DPosition: View {
 }
 
 private struct StudioPreview3DDegrees: View {
+    var title = "Turned"
     let degrees: Double
     let change: (Double) async -> Void
     @State private var draft = 0.0
     @FocusState private var typing: Bool
 
     var body: some View {
-        LabeledContent("Turned") {
+        LabeledContent(title) {
             HStack(spacing: 2) {
-                TextField("Turned", value: $draft, format: .number.precision(.fractionLength(0...1)))
+                TextField(title, value: $draft, format: .number.precision(.fractionLength(0...1)))
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .focused($typing)
                     .onSubmit(commit)
                     .onChange(of: typing) { if !typing { commit() } }
-                    .accessibilityLabel("Turned, in degrees")
+                    .accessibilityLabel("\(title), in degrees")
                 Text("°").accessibilityHidden(true)
             }
         }
-        .onChange(of: degrees, initial: true) { draft = degrees }
+        // Never "-0".
+        .onChange(of: degrees, initial: true) { draft = degrees == 0 ? 0 : degrees }
     }
 
     private func commit() {
@@ -387,22 +408,109 @@ private struct StudioPreview3DPaint: View {
 
 /// From a string light to a floodlight. The scale is square, as brightness looks.
 private struct StudioPreview3DBrightness: View {
-    let lights: [Studio3DScene.Light]
-    let model: StudioPreview3DModel
+    let stored: Double
+    let help: String
+    let change: (Double) async -> Void
     @State private var level = 0.0
-
-    private var stored: Double { (lights.first?.brightness ?? 1).squareRoot() }
 
     var body: some View {
         Slider(value: $level, in: 0...2) {
             Text("Brightness")
         } onEditingChanged: { editing in
-            guard !editing, abs(level - stored) > 0.001 else { return }
+            guard !editing, abs(level - stored.squareRoot()) > 0.001 else { return }
             let brightness = (level * level * 1000).rounded() / 1000
-            Task { await model.change(lights: lights.map { ["id": $0.id, "brightness": brightness] }) }
+            Task { await change(brightness) }
         }
-        .help("How brightly it lights what's around it. A string light is near the left, a room bulb in the middle")
-        .onChange(of: stored, initial: true) { level = stored }
+        .help(help)
+        .onChange(of: stored, initial: true) { level = stored.squareRoot() }
+    }
+}
+
+/// The 2D prop a panel shows, and the button that changes it.
+private struct StudioPreview3DPanelRow: View {
+    let panel: Studio3DScene.Object
+    let model: StudioPreview3DModel
+    @State private var picking = false
+
+    var body: some View {
+        let title = panel.shows?.title ?? "Prop is gone"
+        LabeledContent("Shows") {
+            Button { picking = true } label: { Text(title).lineLimit(1).truncationMode(.middle) }
+                .help(panel.shows.map { "\($0.title), \($0.lights.formatted()) lights, from \($0.preview ?? "a 2D preview"). Click to change." } ?? "It's no longer in the 2D preview. Click to choose another.")
+                .accessibilityLabel("Shows \(title)")
+                .popover(isPresented: $picking, arrowEdge: .leading) {
+                    StudioPreview3DPropPicker(title: "Show Another 2D Prop", whole: false, model: model) { choice in
+                        picking = false
+                        Task { await model.show(choice, in: panel.id) }
+                    }
+                }
+        }
+    }
+}
+
+/// Finds a prop of the 2D previews. Rust searches and says how many there are.
+struct StudioPreview3DPropPicker: View {
+    let title: String
+    /// Whether all of a preview can be chosen at once.
+    let whole: Bool
+    let model: StudioPreview3DModel
+    let choose: (Studio3DPropChoice) -> Void
+    @State private var search = ""
+    @State private var found: Studio3DProps?
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioMetrics.spacingS) {
+            Text(title).font(.headline)
+            TextField("Search props", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .focused($searching)
+                .onSubmit { if let preview = found?.previews.first(where: { !$0.props.isEmpty }) { pick(preview, preview.props[0]) } }
+            List {
+                ForEach((found?.previews ?? []).filter { $0.total > 0 }) { preview in
+                    Section(preview.title) {
+                        if whole, search.isEmpty {
+                            row("Whole Preview", "\(preview.total == 1 ? "1 prop" : "\(preview.total.formatted()) props"), laid out as in 2D") { pick(preview, nil) }
+                        }
+                        ForEach(preview.props) { prop in
+                            row(prop.title, [prop.kind == prop.title ? nil : prop.kind, prop.lights == 1 ? "1 light" : "\(prop.lights.formatted()) lights"].compactMap { $0 }.joined(separator: " · ")) { pick(preview, prop) }
+                        }
+                        if preview.total > preview.props.count {
+                            Text("Showing \(preview.props.count) of \(preview.total.formatted()). Search to narrow it down.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if let found, found.previews.allSatisfy({ $0.total == 0 }) {
+                    Text(search.isEmpty ? "Your 2D previews have no props with lights yet." : "Nothing matches")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding()
+                }
+            }
+        }
+        .padding(StudioMetrics.spacingM)
+        .frame(width: 320, height: 380)
+        // The scene changes with the display, whose props these are.
+        .task(id: [search, "\(model.changes)"]) { found = await model.props(matching: search) }
+        .onAppear { searching = true }
+    }
+
+    private func pick(_ preview: Studio3DProps.Preview, _ prop: Studio3DProps.Prop?) {
+        choose(Studio3DPropChoice(preview: preview.id, prop: prop?.propId, revision: found?.revision ?? 0))
+    }
+
+    private func row(_ title: String, _ detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading) {
+                Text(title).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

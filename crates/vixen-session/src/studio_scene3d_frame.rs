@@ -1,5 +1,5 @@
 //! `preview3d_frame`: one picture of a 3D scene, at a moment of a sequence or with every light on or off.
-use super::{geometry::Compiled, live::Sources};
+use super::{geometry::Compiled, live::Sources, props::Props};
 use crate::app::AppCore;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -29,7 +29,7 @@ fn sequence_colors(core: &AppCore, compiled: &Compiled, sequence: &str, time_ms:
     let mut states = Vec::new();
     schedule.evaluate(TimeSpan::from_ms(time_ms), &mut Default::default(), &mut states);
     let mut colors = Vec::new();
-    Sources::new(&compiled.links, &core.system.read().tree, schedule.elements()).colors(&states, &mut colors);
+    Sources::of(compiled, &core.system.read().tree, schedule.elements()).colors(&states, &mut colors);
     Ok(colors)
 }
 
@@ -38,7 +38,8 @@ pub fn execute(core: &AppCore, args: &Value) -> Result<Value, String> {
         return Err("Explicit confirm:true is required".into());
     }
     let library = core.studio_display.scene3d.library(core);
-    let compiled = Compiled::new(library.scene(args["sceneId"].as_str().unwrap_or("")).ok_or("3D scene not found; preview3d_list gives the ids")?);
+    let scene = library.scene(args["sceneId"].as_str().unwrap_or("")).ok_or("3D scene not found; preview3d_list gives the ids")?;
+    let compiled = Compiled::with(scene, Some(&Props { core }));
     let camera = match (args.get("cameraId").and_then(Value::as_str), point(&args["position"]), point(&args["target"])) {
         (Some(id), None, None) => compiled.cameras.iter().find(|c| c.0 == id).ok_or("That camera isn't in this scene")?.1,
         (None, Some(eye), Some(target)) if eye != target => Camera { eye, target, field_of_view: 60.0 },
@@ -47,7 +48,7 @@ pub fn execute(core: &AppCore, args: &Value) -> Result<Value, String> {
     };
     let colors = match (args["sequenceId"].as_str(), args["timeMs"].as_f64()) {
         (Some(sequence), Some(time)) if args.get("lights").is_none() => sequence_colors(core, &compiled, sequence, time)?,
-        (None, None) => vec![if args["lights"] == "off" { 0 } else { WARM }; compiled.links.len()],
+        (None, None) => vec![if args["lights"] == "off" { 0 } else { WARM }; compiled.colors()],
         _ => return Err("Give sequenceId and timeMs together, or lights on its own".into()),
     };
     let size = |key: &str, default: u64| args[key].as_u64().unwrap_or(default) as u32;
@@ -68,8 +69,9 @@ pub fn execute(core: &AppCore, args: &Value) -> Result<Value, String> {
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     vixen_io::file::write_atomic(&path, &png.into_inner()).map_err(|e| e.to_string())?;
-    let lit = colors.iter().filter(|c| **c != 0).count();
-    Ok(json!({"path": path, "width": width, "height": height, "lights": colors.len(), "lit": lit, "brightnessPct": brightness, "problems": compiled.problems}))
+    let lit = |colors: &[u32]| colors.iter().filter(|c| **c != 0).count();
+    let (lights, dots) = (&colors[..compiled.links.len()], &colors[compiled.layout.lights.len()..]);
+    Ok(json!({"path": path, "width": width, "height": height, "lights": lights.len(), "lit": lit(lights), "propLights": dots.len(), "propLightsLit": lit(dots), "brightnessPct": brightness, "problems": compiled.problems}))
 }
 
 pub fn picture(model: &Model, camera: &Camera, colors: &[u32], width: u32, height: u32) -> Result<Vec<u8>, String> {

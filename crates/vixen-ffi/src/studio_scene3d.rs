@@ -18,6 +18,11 @@ impl VixenCore {
     pub fn studio_3d_elements(&self, search: String, limit: u32) -> String {
         scene3d::elements(&self.inner, &search, limit as usize).to_string()
     }
+    /// The 2D previews' props a scene can show, at most `limit` of each preview:
+    /// `{revision, previews: [{id, title, total, props: [{propId, title, kind, lights}]}]}`.
+    pub fn studio_3d_props(&self, search: String, limit: u32) -> String {
+        scene3d::props::list(&self.inner, &search, limit as usize).to_string()
+    }
     /// `{undo, redo}`: the newest shared step when it's a 3D one, else null.
     pub fn studio_3d_history(&self) -> String {
         scene3d::history(&self.inner).to_string()
@@ -107,7 +112,7 @@ impl Studio3dView {
     pub fn resize(&self, width_px: u32, height_px: u32, height_pt: f32) {
         self.view.resize(width_px, height_px, height_pt);
     }
-    /// The lights in the picture, for VoiceOver and the keyboard: `[{id, label, x, y, size}]`, points from the top left.
+    /// The lights and 2D props in the picture, for VoiceOver and the keyboard: `[{id, label, x, y, size}]`, points from the top left.
     pub fn light_items(&self, width_pt: f32) -> String {
         self.view.light_items(width_pt).to_string()
     }

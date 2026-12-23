@@ -107,17 +107,36 @@ impl Solid {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Light {
     pub position: Vec3,
-    /// How big the bulb is drawn.
+    /// How big the bulb is drawn. 0 draws none: a [`Light::glow`].
     pub radius: f32,
     /// 1 is about an ordinary room bulb.
     pub brightness: f32,
+    /// How wide what shines is, which evens its light out close by.
+    pub spread: f32,
 }
 
 impl Light {
+    /// A bulb.
+    pub fn bulb(position: Vec3, radius: f32, brightness: f32) -> Light {
+        Light { position, radius, brightness, spread: 0.0 }
+    }
+
+    /// The light many [`Dot`]s give off together.
+    pub fn glow(position: Vec3, brightness: f32, spread: f32) -> Light {
+        Light { position, radius: 0.0, brightness, spread }
+    }
+
     /// How far it can visibly light anything.
     pub fn reach(&self) -> f32 {
         (self.brightness.max(0.0) / FAINTEST).sqrt().clamp(0.0, 60.0)
     }
+}
+
+/// One light of a prop: drawn exactly in its colour, and too faint to light anything alone.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Dot {
+    pub position: Vec3,
+    pub radius: f32,
 }
 
 /// A scene's layout.
@@ -125,6 +144,8 @@ impl Light {
 pub struct Layout {
     pub solids: Vec<Solid>,
     pub lights: Vec<Light>,
+    /// Their colours come after the lights'.
+    pub dots: Vec<Dot>,
     /// The light there is with every bulb off, 0 to 1.
     pub ambient: f32,
     /// A night sky behind everything, rather than plain darkness.
@@ -174,7 +195,10 @@ pub(crate) struct GpuLight {
     pub radius: f32,
     pub brightness: f32,
     pub reach: f32,
-    pub pad: [f32; 2],
+    /// Squared, and never under what keeps a bulb's nearest surface from burning out.
+    pub softness: f32,
+    /// How strong the halo round it is drawn: 1 for a bulb, 0 for a dot.
+    pub halo: f32,
 }
 
 /// A layout, ready to draw.
@@ -187,6 +211,7 @@ pub struct Model {
     pub(crate) blockers: Vec<u32>,
     pub(crate) occluders: Vec<Occluder>,
     pub(crate) lights: Vec<GpuLight>,
+    pub(crate) dots: Vec<GpuLight>,
     pub(crate) ambient: f32,
     pub(crate) night_sky: bool,
     /// How many times a patch had more than [`MAX_LIGHTS_PER_SURFACE`] lights and left one out.
@@ -200,6 +225,9 @@ impl Model {
     pub fn light_count(&self) -> usize {
         self.lights.len()
     }
+    pub fn dot_count(&self) -> usize {
+        self.dots.len()
+    }
     pub fn patches(&self) -> usize {
         self.surfaces.len()
     }
@@ -209,8 +237,16 @@ impl Model {
         let lights = &layout.lights[..layout.lights.len().min(MAX_LIGHTS)];
         model.lights = lights
             .iter()
-            .map(|l| GpuLight { position: l.position, radius: l.radius.max(0.005), brightness: l.brightness.max(0.0), reach: l.reach(), pad: [0.0; 2] })
+            .map(|l| GpuLight {
+                position: l.position,
+                radius: if l.radius > 0.0 { l.radius.max(0.005) } else { 0.0 },
+                brightness: l.brightness.max(0.0),
+                reach: l.reach(),
+                softness: (l.spread * l.spread).max(0.04),
+                halo: 1.0,
+            })
             .collect();
+        model.dots = layout.dots.iter().map(|d| GpuLight { position: d.position, radius: d.radius.max(0.001), brightness: 0.0, reach: 0.0, softness: 0.04, halo: 0.0 }).collect();
         model.occluders = layout.solids.iter().map(occluder).collect();
         let blocking: Vec<Blocking> = layout.solids.iter().map(Blocking::new).collect();
         // A bulb inside a solid, such as a recessed one, isn't shut in by it.
@@ -526,7 +562,7 @@ mod tests {
     }
 
     fn bulb(position: Vec3) -> Light {
-        Light { position, radius: 0.05, brightness: 1.0 }
+        Light::bulb(position, 0.05, 1.0)
     }
 
     #[test]

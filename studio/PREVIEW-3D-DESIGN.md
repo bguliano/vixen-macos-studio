@@ -43,7 +43,7 @@ not dots floating in 3D space.
   other, lit live by a playing sequence, light passing through the opening.
 - **S2, scene builder (done):** the friendly editor described above, starter scenes included, outdoors as well as indoors.
   Proof: build both a two-room and an outdoor scene using only the UI, save, reopen. S1 + S2 are the first step.
-- **S3, 2D props in 3D:** place existing 2D props as flat panels that can be moved, rotated and scaled, staying in step
+- **S3, 2D props in 3D (done):** place existing 2D props as flat panels that can be moved, rotated and scaled, staying in step
   with later 2D edits. Nothing is rebuilt by hand.
 - **S4, realism:** import a room model (USDZ first, as iPhone LiDAR scanning apps export it), furniture, shadows, beam
   angles. Split it into more backlog items if it is too large.
@@ -60,6 +60,7 @@ Each stage ships working on its own, with tests and screenshots checked by eye.
 | Scenes, their file, commands and queries | `crates/vixen-session/src/studio_scene3d.rs`, `studio_scene3d_starters.rs` |
 | Building: ready-made pieces, snapping, moving, the plan, picking, lengths in words | `studio_scene3d_builder.rs` |
 | Stored scene to solids (rooms, openings) | `studio_scene3d_geometry.rs` |
+| 2D props: reading them, finding a panel's again, the picker's list | `studio_scene3d_props.rs` |
 | Element colours, camera movement, open views | `studio_scene3d_live.rs` |
 | `preview3d_frame`, one picture for agents | `studio_scene3d_frame.rs` |
 | The window's boundary | `crates/vixen-ffi/src/studio_scene3d.rs` |
@@ -96,6 +97,10 @@ bounced light, soft shadows, beam angles (S4).
 A playing show changes light colours only: one small upload and three draw calls a frame, however many lights there are.
 A patch keeps its 96 strongest lights; a scene draws at most 4,096.
 
+A prop's lights are drawn as dots, in exactly their 2D colours, and light nothing one by one: hundreds of them would cost far more
+than they'd show. Instead each panel has up to nine glows, about one a metre, in the average light of the dots round them, just in
+front of the panel so that a wall it hangs on is lit evenly. The dots are one more draw call. A scene draws at most 60,000.
+
 ## Scene file
 
 `Studio 3D Scenes.json` in the profile folder, beside and never inside Vixen's own files. Written whole and atomically at
@@ -111,12 +116,35 @@ every edit. Read when something first asks for a scene, never while a show opens
 
 - Metres and degrees, y up. `units` is only what the window shows. An object's position is the middle of its base (the walking
   surface, for a floor or ground).
-- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`. Items with the same `group` are chosen and moved together. A room is only a shorthand for six
+- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`, `panel` (a 2D prop, below). Items with the same `group` are chosen and moved together. A room is only a shorthand for six
   slabs (`without` leaves some out). An `opening` cuts every room, wall, floor and ceiling it overlaps, so one doorway goes
   through both rooms' walls. Nothing requires a room, a ceiling or a house: the House and Yard starter has none.
 - An item this version can't draw is left out of the picture and listed under `problems`; it and every unknown field are
   written back unchanged. A damaged file reads as no scenes and is kept as `Studio 3D Scenes (damaged N).json` at the next
   edit. A newer version's file is shown but never written.
+
+## 2D props
+
+A `panel` is a flat picture of a prop of a 2D preview, made of the prop's lights. It copies nothing: the lights, their places, sizes
+and links are read from the 2D preview, again after every change to the display (a preview edit, the designer closing, Undo). What's
+the scene's own is where the panel is, how it's turned and leant, how big it is and how strongly it shines (`brightness`). Moving a
+prop in the 2D layout doesn't move its panel; making it wider there makes the panel as much wider.
+
+A prop has no lasting id in Vixen's files, and those aren't ours to mark. So a panel keeps what its prop was last like:
+
+```json
+{ "kind": "panel", "size": [1.2, 1.15, 0.04], "brightness": 1, "prop": { "previewId": "…", "name": "", "kind": "Star", "index": 26,
+  "at": [410.5, 300, 96, 92], "elements": ["…", "…"], "elementCount": 40 } }
+```
+
+`at` is its left, bottom, width and height there, `elements` up to eight of its elements. After a change the prop that's most like
+that is the one, and `prop` and `size` are brought up to date. Renaming, moving, resizing, relinking or reordering changes some of it
+and leaves enough. A prop that was there before and hasn't changed is some other prop, however alike. When none will do the panel stays
+where it is, marked `gone` and reported under `problems`, until Undo brings its prop back or another is chosen. What's brought up to date
+is written to the scenes file with the next 3D edit or when the show is saved, so the file doesn't get ahead of 2D edits that are
+never saved.
+
+Intelligent fixtures have no lights in the 2D preview and aren't offered.
 
 ## Live colours
 
@@ -143,8 +171,10 @@ shown is what's kept. The rules:
   moves. On a building, which is a solid box, they're panels on its face.
 - **A room takes along** everything in it, and a wall its doors, when moved, turned or copied. ⌥ leaves it behind. Deleting a room
   deletes the doors that are then in no wall.
+- **Panels** go flat against a wall or a building's side within 40 cm, turned to face out from it, go with it, and come off when
+  pulled away. They keep their proportions when resized. Props of one preview come in at one scale.
 - **Ceiling lights** follow a room's height.
-- **Added without a place:** beside what's chosen, or in the middle, clear of its own kind; a room beside the last one; an archway
+- **Added without a place:** beside what's chosen, or in the middle, clear of its own kind; a 2D prop on the first free stretch of the room's walls, on the front of the chosen building, or standing in front of everything; a whole preview laid out as it is in 2D, grouped; a room beside the last one; an archway
   between two rooms; a roof on a bare building; a row of lights along the chosen roof's eaves.
 
 ## The window
@@ -152,6 +182,9 @@ shown is what's kept. The rules:
 Opened from the Previews section (3D Preview) or the Window menu. Drag turns, ⇧-drag or a right drag slides, scrolling zooms;
 arrow keys, ⇧-arrows, + and − do the same and 0 shows the whole scene. Tab steps through the lights for VoiceOver. Views
 holds the saved cameras. The inspector links each light to an element.
+
+2D Prop… at the top of the Add list finds a prop of any 2D preview, or takes a whole one. A panel's inspector says which prop it shows and
+changes it; Leans back lays it on a floor (90°) or hangs it under a ceiling (−90°).
 
 Edit Scene shows the Add list and the plan from above, over the picture. In the plan a press chooses and drags; a click again on
 the same spot chooses what's under it, a double click one of a group, ⇧-click adds. White handles resize, the round one turns, an
@@ -171,6 +204,8 @@ On the development Mac mini, release build, 2560 × 1600 with 4× antialiasing, 
 | House and Yard starter, 17 lights | 0.3 ms | 1.9 ms | 0.05 ms |
 | 10 rooms, 40 bulbs | 1.7 ms | 1.3 ms | 0.05 ms |
 | 10 rooms, 1,000 lights | 6.9 ms | 3.6 ms | 0.06 ms |
+| 10 rooms, 40 2D props of 500 lights (development build) | 11.6 ms | 6.0 ms | 0.33 ms |
 
-In the last one most patches are past their 96-light limit, so their faintest lights are left out.
+With 1,000 lights most patches are past their 96-light limit, so their faintest lights are left out. The 20,000 lights of the 40 props take
+0.10 ms of the engine's time a frame, only while a 3D view shows them, and finding them all again after a display change 5 ms.
 

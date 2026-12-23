@@ -364,6 +364,7 @@ impl AppCore {
         };
         logging::info(SYSTEM_LOGGER, "Saving Module Config.");
         vixen_io::system::save_module_config_file(&self.system.read(), &self.paths)?;
+        self.studio_display.scene3d.show_saved(self); // STUDIO: the 3D scenes remember 2D props as they were just saved
         logging::info(SYSTEM_LOGGER, "Module Config saved.");
         Ok(true)
     }

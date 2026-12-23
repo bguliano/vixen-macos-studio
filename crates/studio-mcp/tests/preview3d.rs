@@ -136,6 +136,28 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     }
     assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["objects"], got["objects"]);
 
+    // The show's own 2D props on the kitchen wall (B166): each light in its colour at that moment, and a glow on the room.
+    let props = call!("preview_props", json!({"limit": 500}));
+    let prop = props["items"].as_array().unwrap().iter().find(|p| p["kind"] == "Star").expect("the sample show's star").clone();
+    let kitchen = got["objects"].as_array().unwrap().iter().find(|o| o["name"] == "Kitchen").unwrap()["id"].clone();
+    let panel = call!("preview3d_add", json!({"sceneId": scene, "piece": "prop", "previewId": prop["previewId"], "propId": prop["propId"], "near": kitchen}))["result"]["ids"][0].clone();
+    let seen = call!("preview3d_get", json!({"sceneId": scene}));
+    let hung = seen["objects"].as_array().unwrap().iter().find(|o| o["id"] == panel).unwrap().clone();
+    let lights = hung["shows"]["lights"].as_u64().unwrap();
+    assert!(lights > 0 && hung["shows"]["propId"] == prop["propId"], "{hung}");
+    let mut wall = |file: &str, lights: &str| {
+        let at = &hung["position"];
+        let near = |by: f64| json!([at[0], at[1].as_f64().unwrap() + hung["size"][1].as_f64().unwrap() / 2.0, at[2].as_f64().unwrap() + by]);
+        try_call("preview3d_frame", json!({"sceneId": scene, "position": near(2.5), "target": near(0.0), "width": 480, "height": 300, "lights": lights, "file": file, "confirm": true})).unwrap()
+    };
+    let (dark, on) = (wall("prop-dark.png", "off"), wall("prop-on.png", "on"));
+    assert_eq!((&dark["propLightsLit"], &on["propLights"], &on["propLightsLit"]), (&json!(0), &json!(lights), &json!(lights)));
+    assert!(on["brightnessPct"].as_f64() > dark["brightnessPct"].as_f64(), "{on} {dark}");
+    if let Some(keep) = std::env::var_os("STUDIO_KEEP_FRAMES").map(std::path::PathBuf::from) {
+        std::fs::copy(root.join("Export/prop-on.png"), keep.join("prop-on.png")).unwrap();
+    }
+    call!("display_undo", json!({}));
+
     assert!(try_call("preview3d_edit", json!({"sceneId": scene, "lights": [{"brightness": 900}]})).unwrap_err().contains("brightness"));
     call!("display_undo", json!({}));
     assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 0);

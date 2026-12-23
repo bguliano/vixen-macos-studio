@@ -285,7 +285,7 @@ struct StudioPreview3DWindow: View {
 
     // MARK: Test hook
 
-    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list;
+    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list; `prop <title>|whole` picks from the first 2D preview, once `add prop` has opened the picker, which `picker <name>` writes as a PNG; `shows` says what each panel shows; `command <name> <json>` runs a display command;
     /// `press <item>`, `drag <item> <dx> <dz>` and `handle left|right|back|front|turn <dx> <dz>` post real clicks and drags on the plan, in metres;
     /// `press3d <item>`, `drag3d <item> <dx> <dy>` and `raise <dy>` do in the picture, in points; `drop <piece> <x> <z>`;
     /// `view <name>|whole`; `ambient <0-1>`; `save <name>`; `undo`; `redo`; `onscreen` keeps the window visible; `appearance`; `picture <name>` writes the
@@ -336,12 +336,46 @@ struct StudioPreview3DWindow: View {
                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
                     NSApp.postEvent(event, atStart: false)
                 }
+                if rest == "prop" {
+                    for _ in 0..<40 {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        if model.pickingProp { return "open" }
+                    }
+                    return "FAIL the picker didn't open"
+                }
                 let before = model.plan?.items.count
                 for _ in 0..<40 {
                     try? await Task.sleep(for: .milliseconds(50))
                     if model.plan?.items.count != before { return "added" }
                 }
                 return "FAIL nothing was added: \(model.notice ?? "no notice")"
+            case "picker":
+                // The open picker as a PNG: it's a window of its own, which `snapshot` doesn't see.
+                guard let view = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("Popover") })?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds),
+                      let out = ProcessInfo.processInfo.environment["VIXEN_UI_TEST_OUT"] else { return "FAIL no picker" }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out).appending(path: "\(rest).png"))
+                return "\(Int(view.bounds.width))x\(Int(view.bounds.height))"
+            case "prop":
+                guard model.pickingProp else { return "FAIL the picker isn't open" }
+                guard let found = await model.props(matching: ""), let preview = found.previews.first else { return "FAIL no 2D props" }
+                let prop = preview.props.first { $0.title == rest }
+                guard rest == "whole" || prop != nil else { return "FAIL no prop \(rest) in \(preview.props.map(\.title))" }
+                model.pickingProp = false
+                await model.add(piece: "prop", showing: Studio3DPropChoice(preview: preview.id, prop: prop?.propId, revision: found.revision))
+                return model.notice.map { "FAIL \($0)" } ?? "added"
+            case "command":
+                // A display command as an agent gives it, here for editing the first 2D preview: `prop` in the arguments is a title.
+                guard args.count == 3, var given = (try? JSONSerialization.jsonObject(with: Data(args[2].utf8))) as? [String: Any],
+                      let found = await model.props(matching: ""), let preview = found.previews.first else { return "FAIL command <name> <arguments>" }
+                if args[1].hasPrefix("preview_prop_") {
+                    given["previewId"] = preview.id
+                    given["expectedRevision"] = found.revision
+                    if let title = given.removeValue(forKey: "prop") as? String { given["propId"] = preview.props.first { $0.title == title }?.propId }
+                }
+                return await model.run(args[1], given) == nil ? "FAIL \(model.notice ?? "refused")" : "done"
+            case "shows":
+                return (model.scene?.objects ?? []).filter { $0.kind == "panel" }.map { "\($0.name)=\($0.shows.map { "\($0.title):\($0.lights)" } ?? "gone")" }.joined(separator: " | ")
             case "drag", "handle", "drag3d", "raise", "press", "press3d":
                 return await pointer(args)
             case "drop":
@@ -454,24 +488,22 @@ private struct StudioPreview3DAddList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(sections, id: \.0) { title, pieces in
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, StudioMetrics.spacingS)
-                        .padding(.leading, StudioMetrics.spacingS)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(pieces) { piece in
-                        Button { Task { await model.add(piece: piece.id) } } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: piece.symbol).frame(width: 20)
-                                Text(piece.title).lineLimit(1)
-                            }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, StudioMetrics.spacingS)
-                                .padding(.vertical, 3)
-                                .contentShape(Rectangle())
+                header("Your 2D Previews")
+                Button { model.pickingProp = true } label: { row("2D Prop…", "rectangle.on.rectangle.angled") }
+                    .buttonStyle(.accessoryBar)
+                    .help("Put a prop from your 2D preview, or all of them, in the scene as flat pictures with their live lights")
+                    .accessibilityLabel("Add a 2D prop")
+                    .popover(isPresented: Bindable(model).pickingProp, arrowEdge: .trailing) {
+                        StudioPreview3DPropPicker(title: "Add a 2D Prop", whole: true, model: model) { choice in
+                            model.pickingProp = false
+                            Task { await model.add(piece: "prop", showing: choice) }
                         }
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows["prop"] = $0 } }
+                ForEach(sections, id: \.0) { title, pieces in
+                    header(title)
+                    ForEach(pieces) { piece in
+                        Button { Task { await model.add(piece: piece.id) } } label: { row(piece.title, piece.symbol) }
                         .buttonStyle(.accessoryBar)
                         .help(piece.help)
                         .accessibilityLabel("Add \(piece.title)")
@@ -488,6 +520,26 @@ private struct StudioPreview3DAddList: View {
         .disabled(model.readOnly)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Add to the scene")
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.top, StudioMetrics.spacingS)
+            .padding(.leading, StudioMetrics.spacingS)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ title: String, _ symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).frame(width: 20)
+            Text(title).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, StudioMetrics.spacingS)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
     }
 
     private var sections: [(String, [Studio3DPiece])] {

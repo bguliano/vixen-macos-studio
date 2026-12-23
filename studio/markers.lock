@@ -2439,6 +2439,10 @@
   "file": "crates/vixen-session/src/boot.rs",
   "hash": "a6ba0038a5eae3e7"
  },
+ "line:crates/vixen-session/src/boot.rs:e022863d384fcc11": {
+  "file": "crates/vixen-session/src/boot.rs",
+  "hash": "e022863d384fcc11"
+ },
  "line:crates/vixen-session/src/boot.rs:e0e2fb453a030826": {
   "file": "crates/vixen-session/src/boot.rs",
   "hash": "e0e2fb453a030826"

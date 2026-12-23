@@ -1,15 +1,16 @@
 //! Open 3D views: element colours from each engine frame, through the same conversion as the 2D preview, and the camera.
-use super::{builder, geometry::Compiled};
+use super::{builder, geometry::Compiled, props::Props};
 use crate::app::AppCore;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 use vixen_core::{CombinedState, ElementTree};
 use vixen_engine::schedule::ElementMap;
-use vixen_render::scene3d::{add, length, normalize, scale, sub, Camera, Live3d, Model, Renderer3d, Vec3};
+use vixen_render::scene3d::{add, encoded_rgb, length, linear_rgb, normalize, scale, sub, Camera, Live3d, Model, Renderer3d, Vec3};
 
 /// Elements one light can average. A group past this uses its first ones.
 const MAX_SOURCES: usize = 4096;
@@ -20,9 +21,48 @@ pub struct Sources {
     /// An element's place in the frame's states, and its colours when it can only show some.
     parts: Vec<(usize, Option<Vec<[u8; 3]>>)>,
     lights: Vec<Range<usize>>,
+    /// Panels' lights: an element's place in the states, the one colour it shows when it's only one, and the glow it's part of.
+    dots: Vec<(usize, Option<[u8; 3]>, Option<u32>)>,
+    /// How many dots each glow is of.
+    glows: Vec<u32>,
 }
 
+/// Each level of an sRGB colour as light.
+static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| std::array::from_fn(|i| linear_rgb([i as u8; 3])[0]));
+
 impl Sources {
+    /// What everything in a scene shows.
+    pub fn of(compiled: &Compiled, tree: &ElementTree, elements: &ElementMap) -> Sources {
+        let mut sources = Sources::new(&compiled.links, tree, elements);
+        sources.glows = vec![0; compiled.layout.lights.len() - compiled.links.len()];
+        let mut found: HashMap<Uuid, (usize, Vec<[u8; 3]>)> = HashMap::new();
+        for (node, slot, glow) in &compiled.dots {
+            let (state, colors) = match node {
+                None => (usize::MAX, &Vec::new()),
+                Some(id) => {
+                    let entry = found.entry(*id).or_insert_with(|| {
+                        let node = tree.find(id);
+                        let state = node.and_then(|n| tree.node(n).element_id).and_then(|e| elements.index_of(&e)).map_or(usize::MAX, |s| s as usize);
+                        (state, node.map_or(Vec::new(), |n| tree.valid_colors(n, false).iter().map(|c| [c.r, c.g, c.b]).collect()))
+                    });
+                    (entry.0, &entry.1)
+                }
+            };
+            let glow = glow.map(|g| g - compiled.links.len() as u32);
+            if let Some(glow) = glow {
+                sources.glows[glow as usize] += 1;
+            }
+            sources.dots.push((state, slot.map(|s| colors.get(usize::from(s)).copied().unwrap_or([0; 3])), glow));
+        }
+        sources
+    }
+
+    /// Where the scene's lights, its glows and its dots end in a frame's colours.
+    fn ends(&self) -> [usize; 3] {
+        let lights = self.lights.len();
+        [lights, lights + self.glows.len(), lights + self.glows.len() + self.dots.len()]
+    }
+
     pub fn new(links: &[Option<Uuid>], tree: &ElementTree, elements: &ElementMap) -> Sources {
         let mut sources = Sources::default();
         for link in links {
@@ -67,6 +107,27 @@ impl Sources {
                 if [r, g, b] == [0; 3] { 0 } else { vixen_render::rgba(r, g, b, 255) }
             }
         }));
+        if self.dots.is_empty() {
+            return;
+        }
+        // Dots as the 2D preview has them, and each glow the light its dots give off between them.
+        let first = out.len();
+        out.resize(first + self.glows.len(), 0);
+        let mut light = vec![[0.0f32; 3]; self.glows.len()];
+        for (state, discrete, glow) in &self.dots {
+            let color = states.get(*state).map_or(0, |s| crate::preview::light_color(s, *discrete));
+            out.push(color);
+            if let Some(glow) = glow.filter(|_| color != 0) {
+                let [r, g, b, a] = color.to_le_bytes();
+                for (held, c) in light[glow as usize].iter_mut().zip([r, g, b]) {
+                    *held += LINEAR[usize::from((u16::from(c) * u16::from(a) + 127) / 255)];
+                }
+            }
+        }
+        for ((out, light), count) in out[first..].iter_mut().zip(light).zip(&self.glows) {
+            let [r, g, b] = encoded_rgb(light.map(|c| c / (*count).max(1) as f32));
+            *out = if [r, g, b] == [0; 3] { 0 } else { vixen_render::rgba(r, g, b, 255) };
+        }
     }
 }
 
@@ -113,13 +174,21 @@ impl Hub {
 
     fn set_sources(&self, id: u64, sources: Sources) {
         if let Some(target) = self.targets.lock().iter_mut().find(|t| t.id == id) {
-            // Lights that carry on keep showing what they did until the next frame.
-            target.colors.resize(sources.lights.len(), 0);
+            // Lights that carry on keep showing what they did until the next frame, each sort in its own place.
+            let (old, new) = (target.sources.ends(), sources.ends());
+            let mut colors = vec![0; new[2]];
+            let mut from = (0, 0);
+            for (was, now) in old.into_iter().zip(new) {
+                let kept = (was - from.0).min(now - from.1);
+                colors[from.1..from.1 + kept].copy_from_slice(&target.colors[from.0..from.0 + kept]);
+                from = (was, now);
+            }
+            target.colors = colors;
             target.sources = sources;
             if target.all_on {
                 target.colors.fill(super::frame::WARM);
-                target.renderer.publish_colors(&target.colors);
             }
+            target.renderer.publish_colors(&target.colors);
         }
     }
 
@@ -241,8 +310,8 @@ impl View {
 
     /// Catches up with the scene, the display and the frame order. The camera stays where it is.
     pub(crate) fn refresh(&self, core: &AppCore) {
-        let compiled = Compiled::new(&self.scene(core));
-        let sources = Sources::new(&compiled.links, &core.system.read().tree, core.playback.elements());
+        let compiled = Compiled::with(&self.scene(core), Some(&Props { core }));
+        let sources = Sources::of(&compiled, &core.system.read().tree, core.playback.elements());
         self.renderer.set_model(Arc::new(Model::build(&compiled.layout)));
         core.playback.previews().studio_scene3d.set_sources(self.target, sources);
     }
@@ -378,6 +447,16 @@ impl View {
         };
         let Ok(scene) = super::describe(&self.core, &id) else { return json!([]) };
         let lights = scene["lights"].as_array().map_or(&[][..], Vec::as_slice);
+        let panels = scene["objects"].as_array().map_or(&[][..], Vec::as_slice).iter().filter(|o| o["kind"] == "panel").filter_map(|panel| {
+            let (at, up) = builder::middle(&scene, panel["id"].as_str()?)?;
+            let [x, y] = camera.project(at.map(|v| v as f32), width_pt, height).filter(|p| p[0] >= 0.0 && p[0] <= width_pt && p[1] >= 0.0 && p[1] <= height)?;
+            let shows = match panel["shows"]["lights"].as_u64() {
+                Some(lights) => format!("{} from {}, {lights} lights", panel["shows"]["title"].as_str().unwrap_or("a prop"), panel["shows"]["preview"].as_str().unwrap_or("a preview")),
+                None => "its 2D prop is gone".into(),
+            };
+            let size = camera.project(add(at.map(|v| v as f32), up), width_pt, height).map_or(24.0, |p| ((p[0] - x).hypot(p[1] - y) * 2.0).clamp(24.0, 400.0));
+            Some(json!({"id": panel["id"], "label": format!("{}, {shows}", panel["name"].as_str().unwrap_or("2D prop")), "x": x, "y": y, "size": size}))
+        });
         let items: Vec<Value> = lights
             .iter()
             .filter_map(|light| {
@@ -390,6 +469,7 @@ impl View {
                 };
                 Some(json!({"id": light["id"], "label": format!("{}, {link}", light["name"].as_str().unwrap_or("Light")), "x": x, "y": y, "size": 24}))
             })
+            .chain(panels)
             .collect();
         json!(items)
     }

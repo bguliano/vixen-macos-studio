@@ -117,9 +117,9 @@ final class StudioPreview3DPlan: NSView {
         let deep = hypot(c[3].x - c[0].x, c[3].y - c[0].y)
         var out: [Handle] = []
         // A door and a wall have ends; how thick they are is in the inspector.
-        let thin = ["opening", "wall"].contains(item.kind)
-        if !thin || wide >= deep { out += [Handle(point: middle(0, 3), edges: ["left"]), Handle(point: middle(1, 2), edges: ["right"])] }
-        if !thin || deep > wide { out += [Handle(point: middle(0, 1), edges: ["back"]), Handle(point: middle(2, 3), edges: ["front"])] }
+        let thin = ["opening", "wall", "panel"].contains(item.kind)
+        if !thin || wide >= deep || item.kind == "panel" { out += [Handle(point: middle(0, 3), edges: ["left"]), Handle(point: middle(1, 2), edges: ["right"])] }
+        if !thin || (deep > wide && item.kind != "panel") { out += [Handle(point: middle(0, 1), edges: ["back"]), Handle(point: middle(2, 3), edges: ["front"])] }
         if !thin, wide > 40, deep > 40 {
             out += zip([["left", "back"], ["right", "back"], ["right", "front"], ["left", "front"]], c).map { Handle(point: $1, edges: $0) }
         }
@@ -385,6 +385,7 @@ final class StudioPreview3DPlan: NSView {
     // MARK: Drawing
 
     private static let paper = NSColor(white: 0.13, alpha: 1)
+    private static let prop = NSColor(red: 0.62, green: 0.85, blue: 0.72, alpha: 1)
     private static let bulb = NSColor(red: 1, green: 0.82, blue: 0.45, alpha: 1)
 
     private func path(_ corners: [[Double]], round: Bool, yaw: Double) -> NSBezierPath {
@@ -441,6 +442,7 @@ final class StudioPreview3DPlan: NSView {
         grid()
         guard let model, let plan = model.plan else { return }
         var rooms: [(String, NSPoint)] = []
+        var names: [(String, NSPoint)] = []
         for item in plan.items {
             let chosen = model.selection.contains(item.id)
             let outline = path(item.outline, round: item.round, yaw: item.yaw)
@@ -465,6 +467,14 @@ final class StudioPreview3DPlan: NSView {
                 NSColor(red: 0.5, green: 0.78, blue: 1, alpha: 0.9).setStroke()
                 outline.lineWidth = 1.5
                 outline.stroke()
+            case "panel":
+                // A line with the prop's name by it, or its outline when it lies flat.
+                Self.prop.withAlphaComponent(0.25).setFill()
+                outline.fill()
+                Self.prop.setStroke()
+                outline.lineWidth = 2
+                outline.stroke()
+                if !chosen, CGFloat(item.name.count) * 6 < max(wide.width, wide.height) { names.append((item.name, NSPoint(x: wide.midX, y: wide.midY + (wide.height < 16 ? 11 : 0)))) }
             case "light":
                 let c = point(item.at)
                 Self.bulb.withAlphaComponent(0.22).setFill()
@@ -503,6 +513,15 @@ final class StudioPreview3DPlan: NSView {
             }
         }
         for (name, at) in rooms { label(name, at: at, color: NSColor(white: 1, alpha: 0.6)) }
+        // A whole preview's props stand one before another: the first name there is the one that's read.
+        var taken: [NSRect] = []
+        for (name, at) in names {
+            let wide = CGFloat(name.count) * 6
+            let space = NSRect(x: at.x - wide / 2, y: at.y - 6, width: wide, height: 12)
+            guard !taken.contains(where: space.intersects) else { continue }
+            taken.append(space)
+            label(name, at: at, size: 10, color: Self.prop)
+        }
         drawChosen(model, plan)
         if dropping {
             NSColor.controlAccentColor.setStroke()

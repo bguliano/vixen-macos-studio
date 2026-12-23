@@ -1,18 +1,24 @@
 //! A stored 3D scene as solids and lights: rooms become slabs, and openings are cut out of every wall-like slab they overlap.
-use super::check_item;
+use super::{check_item, props::{Prop, Props, LIGHT_EACH}};
 use serde_json::{json, Value};
+use std::sync::Arc;
 use uuid::Uuid;
-use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Camera, Layout, Light, Shape, Solid, Vec3};
+use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Camera, Dot, Layout, Light, Shape, Solid, Vec3, MAX_LIGHTS};
 
 /// How thick a room's walls, floor and ceiling are, outside its inside size.
 pub const WALL: f32 = 0.12;
 /// How well an opening has to line up with a wall to cut it: the cosine of about 20 degrees.
 const ALIGNED: f32 = 0.94;
+/// The most lights of 2D props a scene draws.
+pub const MAX_DOTS: usize = 60_000;
 
 pub struct Compiled {
+    /// The scene's own lights come first in its `lights`, then the glows of its panels.
     pub layout: Layout,
-    /// What each light of `layout` is linked to.
+    /// What each of the scene's own lights is linked to.
     pub links: Vec<Option<Uuid>>,
+    /// For each dot of `layout`: its element, which of the element's colours it shows when it's only one, and the glow it's part of.
+    pub dots: Vec<(Option<Uuid>, Option<u16>, Option<u32>)>,
     pub cameras: Vec<(String, Camera)>,
     /// `{id, problem}` for each item that was left out or does nothing.
     pub problems: Vec<Value>,
@@ -47,8 +53,20 @@ struct Opening {
     used: bool,
 }
 
+/// A panel, once everything that could stand behind it is known.
+struct Panel<'a> {
+    item: &'a Value,
+    prop: Arc<Prop>,
+    axes: [Vec3; 3],
+}
+
 impl Compiled {
+    /// Without what panels show.
     pub fn new(scene: &Value) -> Compiled {
+        Compiled::with(scene, None)
+    }
+
+    pub fn with(scene: &Value, props: Option<&Props>) -> Compiled {
         let mut problems = Vec::new();
         let mut good = |list: &str| -> Vec<Value> {
             let items = scene[list].as_array().map_or(&[][..], Vec::as_slice);
@@ -69,6 +87,8 @@ impl Compiled {
         let mut solids = Vec::new();
         let mut slabs = Vec::new();
         let mut openings = Vec::new();
+        let mut panels: Vec<Panel> = Vec::new();
+        let mut lost = Vec::new();
         let mut around: Option<(Vec3, Vec3)> = None;
         let mut include = |low: Vec3, high: Vec3| {
             let (l, h) = around.unwrap_or((low, high));
@@ -113,6 +133,11 @@ impl Compiled {
                     solids.push(place([0.0, h * 0.35, 0.0], [w * 0.13, h * 0.35, d * 0.13], linear_rgb([92, 68, 51]), 0, Shape::Cylinder));
                     solids.push(place([0.0, h * 1.25, 0.0], [w, h * 0.75, d], paint, 0, Shape::Sphere));
                 }
+                "panel" => match props.map(|p| p.of(&item["prop"])) {
+                    Some(Some(prop)) => panels.push(Panel { item, prop, axes }),
+                    Some(None) => lost.push(json!({"id": item["id"], "problem": "The 2D prop this showed is gone from its preview. Choose another for it, or delete it."})),
+                    None => {}
+                },
                 "sphere" => solids.push(place([0.0, half[1], 0.0], half, paint, 0, Shape::Sphere)),
                 _ => solids.push(place([0.0, half[1], 0.0], half, paint, face::ALL, Shape::Box)),
             }
@@ -130,16 +155,28 @@ impl Compiled {
             problems.push(json!({"id": opening.id, "problem": "This opening doesn't go through a wall, floor or ceiling, or isn't lined up with it, so it does nothing."}));
         }
 
+        problems.extend(lost);
+
         let mut links = Vec::new();
-        let lights: Vec<Light> = lights
+        let mut lights: Vec<Light> = lights
             .iter()
             .map(|item| {
                 links.push(item["elementId"].as_str().and_then(|e| Uuid::parse_str(e).ok()));
                 let position = vector(&item["position"]);
                 include(position, position);
-                Light { position, radius: item["radius"].as_f64().unwrap_or(0.05) as f32, brightness: item["brightness"].as_f64().unwrap_or(1.0) as f32 }
+                Light::bulb(position, item["radius"].as_f64().unwrap_or(0.05) as f32, item["brightness"].as_f64().unwrap_or(1.0) as f32)
             })
             .collect();
+        lights.truncate(MAX_LIGHTS);
+        links.truncate(MAX_LIGHTS);
+        let (mut dots, mut shown) = (Vec::new(), Vec::new());
+        for panel in &panels {
+            if shown.len() + panel.prop.dots.len() > MAX_DOTS {
+                problems.push(json!({"id": panel.item["id"], "problem": format!("Left out of the picture: a 3D scene draws at most {MAX_DOTS} lights of 2D props.")}));
+                continue;
+            }
+            panel.draw(&solids, &mut lights, &mut dots, &mut shown);
+        }
         let cameras = cameras
             .iter()
             .map(|c| {
@@ -148,7 +185,12 @@ impl Compiled {
             })
             .collect();
         let ambient = scene["ambient"].as_f64().filter(|a| a.is_finite()).unwrap_or(0.15).clamp(0.0, 1.0) as f32;
-        Compiled { layout: Layout { solids, lights, ambient, night_sky: scene["sky"] == "night" }, links, cameras, problems, unused, bounds: around }
+        Compiled { dots: shown, layout: Layout { solids, lights, dots, ambient, night_sky: scene["sky"] == "night" }, links, cameras, problems, unused, bounds: around }
+    }
+
+    /// How many colours a frame has.
+    pub fn colors(&self) -> usize {
+        self.layout.lights.len() + self.dots.len()
     }
 
     /// A view of everything, from the front, a little above.
@@ -163,6 +205,64 @@ impl Compiled {
         let eye = add(target, scale([yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()], distance));
         Camera { eye, target, field_of_view }
     }
+}
+
+impl Panel<'_> {
+    /// Puts the prop's lights on the panel, and a few glows before it that light what's around as they do together.
+    fn draw(&self, solids: &[Solid], lights: &mut Vec<Light>, dots: &mut Vec<Dot>, shown: &mut Vec<(Option<Uuid>, Option<u16>, Option<u32>)>) {
+        let (base, size) = (vector(&self.item["position"]), vector(&self.item["size"]));
+        let (w, h) = (size[0] / self.prop.size[0].max(1e-3), size[1] / self.prop.size[1].max(1e-3));
+        let place = |x: f32, y: f32| add(base, add(scale(self.axes[0], x * w - size[0] / 2.0), scale(self.axes[1], y * h)));
+        // About a glow a metre, so a tall tree lights the ground by its foot and the wall by its top.
+        let cells = [size[0], size[1]].map(|s| (s / 0.9).ceil().clamp(1.0, 3.0));
+        let cell = |dot: &super::props::Dot| {
+            let [x, y] = std::array::from_fn(|a| (dot.at[a] / self.prop.size[a].max(1e-3) * cells[a]).floor().clamp(0.0, cells[a] - 1.0) as usize);
+            y * 3 + x
+        };
+        let mut sums = [([0.0f32; 2], 0u32); 9];
+        for dot in &self.prop.dots {
+            let (at, count) = &mut sums[cell(dot)];
+            *at = [at[0] + dot.at[0], at[1] + dot.at[1]];
+            *count += 1;
+        }
+        let strength = LIGHT_EACH * self.item["brightness"].as_f64().unwrap_or(1.0) as f32;
+        let wide = (size[0] / cells[0]).max(size[1] / cells[1]);
+        // Before the panel by enough that a wall it hangs on is lit evenly, on whichever side isn't inside that wall.
+        let out = (wide * 0.3).clamp(0.06, 0.35);
+        let mut glows = [None; 9];
+        for (glow, (at, count)) in glows.iter_mut().zip(sums) {
+            if count == 0 || lights.len() >= MAX_LIGHTS {
+                continue;
+            }
+            let from = place(at[0] / count as f32, at[1] / count as f32);
+            let position = [out, -out].map(|o| add(from, scale(self.axes[2], o))).into_iter().find(|to| !solids.iter().any(|s| between(s, from, *to))).unwrap_or(from);
+            *glow = Some(lights.len() as u32);
+            lights.push(Light::glow(position, strength * count as f32, wide * 0.35));
+        }
+        for dot in &self.prop.dots {
+            dots.push(Dot { position: place(dot.at[0], dot.at[1]), radius: dot.radius * w.min(h) });
+            shown.push((dot.node, dot.slot, glows[cell(dot)]));
+        }
+    }
+}
+
+/// Whether a solid's box is anywhere between two points.
+fn between(solid: &Solid, a: Vec3, b: Vec3) -> bool {
+    let (mut near, mut far) = (0.0f32, 1.0f32);
+    for axis in 0..3 {
+        let (from, to) = (dot(sub(a, solid.center), solid.axes[axis]), dot(sub(b, solid.center), solid.axes[axis]));
+        let (along, half) = (to - from, solid.half[axis]);
+        if along.abs() < 1e-6 {
+            if from.abs() >= half {
+                return false;
+            }
+            continue;
+        }
+        let (t, u) = ((-half - from) / along, (half - from) / along);
+        near = near.max(t.min(u));
+        far = far.min(t.max(u));
+    }
+    near < far
 }
 
 /// Splits a slab round the openings through it: a grid at the openings' edges, less the cells inside one, with neighbours

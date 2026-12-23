@@ -299,6 +299,7 @@ impl StudioDisplay {
             vixen_io::system::save_module_config_file(&system, &core.paths)
                 .map_err(|e| format!("System config saved but module save failed: {e}"))?;
             crate::studio_plugin_controllers::system_saved(&system, &core.paths);
+            self.scene3d.show_saved(core);
             drop(state);
             self.activity("profileSaved", command);
             return Ok(json!({"saved":true,"revision":actual}));
@@ -685,6 +686,7 @@ impl StudioDisplay {
         state.redo.clear();
         state.revision = core.display.revision();
         let revision = state.revision;
+        self.scene3d.refresh(core);
         drop(state);
         self.publish(StudioEvent {
             document_id: None,

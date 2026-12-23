@@ -198,6 +198,7 @@ pub fn publish(core: &AppCore, system: SystemData) {
     if ids.is_empty() {
         devices.set_running(&Uuid::nil(), false);
     }
+    core.studio_display.scene3d.refresh(core);
 }
 
 /// Whether the designer changed the layout, so closing an untouched designer adds no undo step. The light locations it writes

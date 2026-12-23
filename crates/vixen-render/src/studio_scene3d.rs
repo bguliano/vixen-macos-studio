@@ -1,8 +1,8 @@
 //! The 3D preview's renderer: solids lit by a show's lights, on the same wgpu device setup, layer handling and
 //! latest-frame mailbox as the 2D preview. A child of `renderer` so it can share those without widening vanilla's API.
 //!
-//! [`Renderer3d`] draws; [`Live3d`] runs one on a thread of its own, parked while nothing changes. A frame is three draw
-//! calls (sky, surfaces, bulbs) however many lights there are. See `studio/PREVIEW-3D-DESIGN.md`.
+//! [`Renderer3d`] draws; [`Live3d`] runs one on a thread of its own, parked while nothing changes. A frame is at most
+//! four draw calls (sky, surfaces, props' dots, bulbs) however many lights there are. See `studio/PREVIEW-3D-DESIGN.md`.
 
 use super::*;
 use crate::mailbox::{Mailbox, MailboxReader};
@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle, Thread};
 
 #[path = "studio_scene3d_build.rs"]
 mod build;
-pub use build::{add, cross, dot, face, length, normalize, scale, sub, Layout, Light, Model, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_SURFACE};
+pub use build::{add, cross, dot, face, length, normalize, scale, sub, Dot, Layout, Light, Model, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_SURFACE};
 use build::{GpuLight, Link, Occluder, Surface, Vertex};
 
 const SAMPLES: u32 = 4;
@@ -92,6 +92,11 @@ pub fn linear_rgb(rgb: [u8; 3]) -> Vec3 {
     rgb.map(|c| to_linear(f32::from(c) / 255.0))
 }
 
+/// Light as an sRGB colour, the other way round from [`linear_rgb`].
+pub fn encoded_rgb(light: Vec3) -> [u8; 3] {
+    light.map(|v| ((if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
 /// The same colour the 2D preview draws: straight alpha over black.
 fn light_color(color: u32) -> LightColor {
     let [r, g, b, a] = color.to_le_bytes().map(|c| f32::from(c) / 255.0);
@@ -112,6 +117,8 @@ struct Loaded {
     index_count: u32,
     colors: wgpu::Buffer,
     light_count: u32,
+    /// After the lights, in the same buffers.
+    dot_count: u32,
     bindings: wgpu::BindGroup,
 }
 
@@ -127,6 +134,7 @@ pub struct Renderer3d {
     layout: wgpu::BindGroupLayout,
     surface_pipeline: wgpu::RenderPipeline,
     bulb_pipeline: wgpu::RenderPipeline,
+    dot_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     loaded: Loaded,
@@ -152,9 +160,9 @@ fn storage_buffer<T: Pod>(device: &wgpu::Device, queue: &wgpu::Queue, label: &st
 impl Loaded {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, uniform: &wgpu::Buffer, model: &Model) -> Loaded {
         const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE;
-        let dark = vec![LightColor::zeroed(); model.lights.len()];
+        let dark = vec![LightColor::zeroed(); model.lights.len() + model.dots.len()];
         let colors = storage_buffer(device, queue, "3d light colors", &dark, STORAGE);
-        let lights = storage_buffer::<GpuLight>(device, queue, "3d lights", &model.lights, STORAGE);
+        let lights = storage_buffer::<GpuLight>(device, queue, "3d lights", &[&model.lights[..], &model.dots].concat(), STORAGE);
         let surfaces = storage_buffer::<Surface>(device, queue, "3d surfaces", &model.surfaces, STORAGE);
         let links = storage_buffer::<Link>(device, queue, "3d links", &model.links, STORAGE);
         let blockers = storage_buffer::<u32>(device, queue, "3d blockers", &model.blockers, STORAGE);
@@ -168,6 +176,7 @@ impl Loaded {
             indices: storage_buffer::<u32>(device, queue, "3d indices", &model.indices, wgpu::BufferUsages::INDEX),
             index_count: model.indices.len() as u32,
             light_count: model.lights.len() as u32,
+            dot_count: model.dots.len() as u32,
             colors,
             bindings,
         }
@@ -275,17 +284,13 @@ impl Renderer3d {
         // Back faces aren't drawn, which is what lets the camera see into a room from outside: a room only has inside faces.
         let surface_pipeline =
             pipeline("3d surfaces", "surface_vs", "surface_fs", &[vertex_layout], PrimitiveTopology::TriangleList, true, CompareFunction::Less, None, Some(wgpu::Face::Back));
-        let bulb_pipeline = pipeline(
-            "3d bulbs",
-            "bulb_vs",
-            "bulb_fs",
-            &[],
-            PrimitiveTopology::TriangleStrip,
-            false,
-            CompareFunction::LessEqual,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            None,
-        );
+        let bulbs = |label, writes_depth| {
+            let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            pipeline(label, "bulb_vs", "bulb_fs", &[], PrimitiveTopology::TriangleStrip, writes_depth, CompareFunction::LessEqual, blend, None)
+        };
+        let bulb_pipeline = bulbs("3d bulbs", false);
+        // So a prop in front of another covers it, whichever is drawn first.
+        let dot_pipeline = bulbs("3d dots", true);
         let sky_pipeline = pipeline("3d sky", "sky_vs", "sky_fs", &[], PrimitiveTopology::TriangleList, false, CompareFunction::Always, None, None);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("3d view"),
@@ -306,6 +311,7 @@ impl Renderer3d {
             layout,
             surface_pipeline,
             bulb_pipeline,
+            dot_pipeline,
             sky_pipeline,
             uniform,
             loaded,
@@ -365,7 +371,7 @@ impl Renderer3d {
     pub fn set_model(&mut self, model: &Model) {
         self.loaded = Loaded::new(&self.device, &self.queue, &self.layout, &self.uniform, model);
         (self.ambient, self.night_sky) = (model.ambient, model.night_sky);
-        self.colors.resize(model.lights.len(), 0);
+        self.colors.resize(model.lights.len() + model.dots.len(), 0);
         self.colors_dirty = true;
         self.dirty = true;
     }
@@ -385,7 +391,7 @@ impl Renderer3d {
         }
     }
 
-    /// Every light's colour, in the 2D preview's format: [`rgba`](crate::rgba), straight alpha. Missing ones are off.
+    /// Every light's colour and then every dot's, in the 2D preview's format: [`rgba`](crate::rgba), straight alpha. Missing ones are off.
     pub fn set_light_colors(&mut self, colors: &[u32]) {
         for (i, held) in self.colors.iter_mut().enumerate() {
             let new = colors.get(i).copied().unwrap_or(0);
@@ -512,6 +518,11 @@ impl Renderer3d {
                 pass.draw_indexed(0..self.loaded.index_count, 0, 0..1);
                 draw_calls += 1;
             }
+            if self.loaded.dot_count > 0 {
+                pass.set_pipeline(&self.dot_pipeline);
+                pass.draw(0..4, self.loaded.light_count..self.loaded.light_count + self.loaded.dot_count);
+                draw_calls += 1;
+            }
             if self.loaded.light_count > 0 {
                 pass.set_pipeline(&self.bulb_pipeline);
                 pass.draw(0..4, 0..self.loaded.light_count);
@@ -529,7 +540,7 @@ impl Renderer3d {
         }
         self.dirty = false;
         self.colors_dirty = false;
-        FrameStats { draw_calls, lights_drawn: self.loaded.light_count, lights_uploaded: uploaded, ..Default::default() }
+        FrameStats { draw_calls, lights_drawn: self.loaded.light_count + self.loaded.dot_count, lights_uploaded: uploaded, ..Default::default() }
     }
 
     /// The last frame as RGBA, top row first. Waits for the GPU. Empty for a layer that isn't readable.

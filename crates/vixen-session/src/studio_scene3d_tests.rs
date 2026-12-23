@@ -336,9 +336,37 @@ fn measure_large_scenes() {
             .collect();
         json!({"objects": objects, "lights": lamps, "ambient": 0.1})
     };
-    for (name, scene) in [("two rooms", starters::scene("two_rooms").unwrap()), ("house", starters::scene("house").unwrap()), ("10 rooms, 40 bulbs", wide(10, 40)), ("10 rooms, 1000 lights", wide(10, 1000))] {
+    // A 2D preview of 40 matrices of 500 lights, all of it standing in ten rooms' length.
+    let p = Profile::new();
+    let preview = p.run("preview_create", json!({}))["result"]["previewId"].as_str().unwrap().to_string();
+    for i in 0..40 {
+        let element = p.run("element_template", json!({"kind": "matrix", "name": format!("Matrix {i}"), "count": 20, "pixels": 25}))["result"]["id"].clone();
+        p.run("preview_prop_create", json!({"previewId": preview, "kind": "matrix", "elementId": element}));
+    }
+    let id = p.scene("empty");
+    p.run("preview3d_edit", json!({"sceneId": id, "objects": wide(10, 0)["objects"].as_array().unwrap().iter().map(|o| { let mut o = o.clone(); o.as_object_mut().unwrap().remove("id"); o }).collect::<Vec<_>>()}));
+    let listed = props::list(&p.core, "", 100)["previews"][0]["props"].clone();
+    for i in 0..40 {
+        p.run("preview3d_add", json!({"sceneId": id, "piece": "prop", "previewId": preview, "propId": listed[i]["propId"], "at": [i as f64 * 1.05 - 1.9, (i % 3) as f64 - 1.0]}));
+    }
+    let panels = p.core.studio_display.scene3d.library(&p.core).scene(&id).unwrap().clone();
+    {
+        *p.core.studio_display.scene3d.props.lock() = Default::default();
         let started = std::time::Instant::now();
-        let compiled = geometry::Compiled::new(&scene);
+        p.core.studio_display.scene3d.refresh(&p.core);
+        println!("after a display change: {:?}", started.elapsed());
+        let compiled = geometry::Compiled::with(&panels, Some(&props::Props { core: &p.core }));
+        let sources = live::Sources::of(&compiled, &p.core.system.read().tree, p.core.playback.elements());
+        let states = vec![lit(Color::rgb(255, 120, 10), 0.7); p.core.playback.elements().ids.len()];
+        let mut colors = Vec::new();
+        let started = std::time::Instant::now();
+        (0..100).for_each(|_| sources.colors(&states, &mut colors));
+        println!("colours of one engine frame, {} dots: {:?}", compiled.dots.len(), started.elapsed() / 100);
+    }
+    for (name, scene) in [("10 rooms, 40 props of 500 lights", panels), ("two rooms", starters::scene("two_rooms").unwrap()), ("house", starters::scene("house").unwrap()), ("10 rooms, 40 bulbs", wide(10, 40)), ("10 rooms, 1000 lights", wide(10, 1000))] {
+        let started = std::time::Instant::now();
+        let props = props::Props { core: &p.core };
+        let compiled = geometry::Compiled::with(&scene, Some(&props));
         let model = Model::build(&compiled.layout);
         let build = started.elapsed();
         let mut renderer = Renderer3d::headless(2560, 1600).unwrap();
@@ -347,13 +375,298 @@ fn measure_large_scenes() {
         renderer.set_camera(camera);
         let mut cpu = std::time::Duration::ZERO;
         let mut frame = |n: u32| {
-            renderer.set_light_colors(&(0..model.light_count() as u32).map(|i| vixen_render::rgba((n * 7 + i) as u8 | 1, 200, 90, 255)).collect::<Vec<_>>());
+            renderer.set_light_colors(&(0..(model.light_count() + model.dot_count()) as u32).map(|i| vixen_render::rgba((n * 7 + i) as u8 | 1, 200, 90, 255)).collect::<Vec<_>>());
             cpu += renderer.render().unwrap().cpu_time;
             renderer.wait_for_gpu();
         };
         (0..10).for_each(&mut frame);
         let started = std::time::Instant::now();
         (0..60).for_each(&mut frame);
-        println!("{name}: {} lights, {} patches, {} triangles, {} left out; build {build:?}; frame {:?} at 2560x1600, CPU {:?}", model.light_count(), model.patches(), model.triangles(), model.lights_left_out, started.elapsed() / 60, cpu / 70);
+        println!("{name}: {} lights, {} dots, {} patches, {} triangles, {} left out; build {build:?}; frame {:?} at 2560x1600, CPU {:?}", model.light_count(), model.dot_count(), model.patches(), model.triangles(), model.lights_left_out, started.elapsed() / 60, cpu / 70);
     }
+}
+
+// ----- 2D props in 3D
+
+impl Profile {
+    /// A preview with a linked 8 x 10 matrix and an unnamed, unlinked star. `(previewId, matrix's propId, its element)`.
+    fn preview(&self) -> (String, Value, String) {
+        let preview = self.run("preview_create", json!({"name": "Yard"}))["result"]["previewId"].as_str().unwrap().to_string();
+        let made = self.run("element_template", json!({"kind": "matrix", "name": "Wall Matrix", "count": 8, "pixels": 10}));
+        let element = made["result"]["id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+        let prop = self.run("preview_prop_create", json!({"previewId": preview, "kind": "matrix", "elementId": element}))["result"]["propId"].clone();
+        self.run("preview_prop_create", json!({"previewId": preview, "kind": "star", "name": "Star"}));
+        (preview, prop, element)
+    }
+    fn set_prop(&self, preview: &str, prop: &Value, property: &str, kind: &str, value: Value) {
+        self.run("preview_prop_set", json!({"previewId": preview, "propId": prop, "property": property, "valueType": kind, "value": value, "expectedRevision": self.core.display.revision()}));
+    }
+    /// Changes the stored layout as the preview designer does when it closes.
+    fn design(&self, preview: &str, change: impl FnOnce(&mut vixen_preview::PreviewData)) {
+        self.core.studio_display.record_preview_edit(&self.core, "Edit Preview Layout", true, |system| {
+            let entry = crate::preview::preview_entries(system).into_iter().find(|p| p.id.to_string() == preview).unwrap();
+            let mut data = crate::preview::load_preview_data(&system.module_store, &entry).unwrap();
+            change(&mut data);
+            crate::preview_design::save_preview_data(system, &entry, &data);
+        });
+    }
+    fn leaves(&self, element: &str) -> Vec<String> {
+        let system = self.core.system.read();
+        let node = system.tree.find(&Uuid::parse_str(element).unwrap()).unwrap();
+        system.tree.leaves(node).iter().map(|n| system.tree.node(*n).id.to_string()).collect()
+    }
+    fn panel(&self, scene: &str, name: &str) -> Value {
+        self.get(scene)["objects"].as_array().unwrap().iter().find(|o| o["name"] == name).unwrap_or_else(|| panic!("no {name}")).clone()
+    }
+    fn on_disk(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.root.join(FILE_NAME)).unwrap()).unwrap()
+    }
+}
+
+fn close(a: &Value, b: f64) -> bool {
+    (a.as_f64().unwrap() - b).abs() < 0.002
+}
+
+#[test]
+fn a_panel_follows_its_2d_prop_through_every_edit() {
+    let p = Profile::new();
+    let (preview, matrix, _) = p.preview();
+    p.run("profile_save", json!({"confirm": true}));
+    let config = |p: &Profile| (std::fs::read(p.core.paths.system_config_file()).unwrap(), std::fs::read(p.core.paths.module_store_file()).unwrap());
+    let before = config(&p);
+    let id = p.scene("one_room");
+    p.run("preview3d_add", json!({"sceneId": id, "piece": "prop", "previewId": preview, "propId": matrix}));
+    assert_eq!(p.core.studio_display.history()["undo"][0], "Add 2D Prop");
+    p.run("profile_save", json!({"confirm": true}));
+    assert!(config(&p) == before, "3D edits must not touch Vixen's files");
+    let first = p.panel(&id, "Wall Matrix");
+    assert_eq!((&first["shows"]["title"], &first["shows"]["preview"], &first["shows"]["lights"]), (&json!("Wall Matrix"), &json!("Yard"), &json!(80)));
+    let size = |panel: &Value| [0, 1].map(|i| panel["size"][i].as_f64().unwrap());
+    let px = |panel: &Value| [2, 3].map(|i| panel["prop"]["at"][i].as_f64().unwrap());
+    let scale = size(&first)[0] / px(&first)[0];
+    assert!((size(&first)[1] / px(&first)[1] - scale).abs() < 1e-4, "not stretched: {first}");
+
+    // Twice as wide in 2D is twice as wide here, at the same place, without a 3D step of its own.
+    let steps = p.core.studio_display.history()["undo"].as_array().unwrap().len();
+    let corner = p.core.studio_display.scene3d.library(&p.core).scene(&id).unwrap()["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "panel").unwrap()["prop"]["at"].clone();
+    let right = corner[0].as_f64().unwrap() + corner[2].as_f64().unwrap() * 2.0;
+    p.set_prop(&preview, &matrix, "BottomRight", "point", json!({"x": right as i32, "y": corner[1].as_f64().unwrap() as i32}));
+    let wide = p.panel(&id, "Wall Matrix");
+    assert!(px(&wide)[0] > px(&first)[0] * 1.8, "{wide}");
+    assert!(close(&wide["size"][0], px(&wide)[0] * scale) && close(&wide["size"][1], px(&wide)[1] * scale), "{wide}");
+    assert_eq!(wide["position"], first["position"]);
+    assert_eq!(p.core.studio_display.history()["undo"].as_array().unwrap().len(), steps + 1);
+
+    // The file learns of it when the show is saved, not before.
+    let stored = |p: &Profile| p.on_disk()["scenes"][0]["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "panel").unwrap().clone();
+    assert_eq!(stored(&p)["prop"], first["prop"]);
+    p.run("profile_save", json!({"confirm": true}));
+    assert_eq!(stored(&p)["prop"], wide["prop"]);
+
+    // Renamed, moved, linked to something else and made another number, one after the other, it's still the one.
+    p.set_prop(&preview, &matrix, "Name", "text", json!("Garage"));
+    assert_eq!(p.panel(&id, "Wall Matrix")["shows"]["title"], "Garage", "the panel's own name is its own");
+    let other = p.run("element_template", json!({"kind": "matrix", "name": "Other", "count": 8, "pixels": 10}))["result"]["id"].clone();
+    let lights = p.leaves(other.as_str().unwrap());
+    p.design(&preview, |data| {
+        let mut next = lights.iter();
+        data.display_items[0].shape.for_each_pixel_mut(&mut |pixel| pixel.node_id = Uuid::parse_str(next.next().unwrap()).unwrap());
+    });
+    let linked = p.panel(&id, "Wall Matrix");
+    assert!(linked["shows"]["title"] == "Garage" && linked["prop"]["elements"] != wide["prop"]["elements"], "{linked}");
+    p.design(&preview, |data| data.display_items.reverse());
+    assert_eq!(p.panel(&id, "Wall Matrix")["shows"]["title"], "Garage");
+
+    // Deleted, it says so and keeps its place; undone, it's back.
+    p.design(&preview, |data| data.display_items.retain(|i| i.shape.name() != Some("Garage")));
+    let gone = p.get(&id);
+    assert!(gone["problems"][0]["problem"].as_str().unwrap().contains("gone"), "{}", gone["problems"]);
+    assert!(p.panel(&id, "Wall Matrix")["shows"].is_null(), "and isn't the star");
+    p.run("display_undo", json!({}));
+    assert_eq!((p.get(&id)["problems"].clone(), p.panel(&id, "Wall Matrix")["shows"]["title"].clone()), (json!([]), json!("Garage")));
+
+    // Another session finds it from what the file has.
+    p.run("profile_save", json!({"confirm": true}));
+    let again = AppCore::open(p.root.clone(), true).unwrap();
+    assert_eq!(describe(&again, &id).unwrap()["objects"], p.get(&id)["objects"]);
+
+    // Another prop in its place keeps its height, and can be asked for by what's in preview_props.
+    let props = props::list(&p.core, "star", 10);
+    let star = props["previews"][0]["props"][0].clone();
+    assert_eq!((&star["title"], props["previews"][0]["total"].as_u64()), (&json!("Star"), Some(1)));
+    let panel = p.panel(&id, "Wall Matrix");
+    p.run("preview3d_edit", json!({"sceneId": id, "objects": [{"id": panel["id"], "prop": {"previewId": preview, "propId": star["propId"]}}]}));
+    let shown = p.panel(&id, "Wall Matrix");
+    assert_eq!((&shown["shows"]["title"], &shown["size"][1]), (&json!("Star"), &panel["size"][1]));
+    assert!(p.try_run("preview3d_edit", json!({"sceneId": id, "objects": [{"kind": "panel"}]})).unwrap_err().contains("needs prop"));
+    assert!(p.try_run("preview3d_add", json!({"sceneId": id, "piece": "prop", "previewId": preview, "propId": 999})).is_err());
+}
+
+/// Without a name, as in most shows, it's told by its elements, and one that has them among many others isn't it.
+#[test]
+fn unnamed_props_are_told_apart() {
+    let p = Profile::new();
+    let preview = p.run("preview_create", json!({}))["result"]["previewId"].as_str().unwrap().to_string();
+    let group = |name: &str, count: usize| p.run("element_template", json!({"kind": "arch", "name": name, "count": count}))["result"]["id"].clone();
+    let (left, right, whole) = (group("Left", 6), group("Right", 6), group("Whole", 12));
+    for element in [&left, &right, &whole] {
+        let made = p.run("preview_prop_create", json!({"previewId": preview, "kind": "arch", "elementId": element}))["result"]["propId"].clone();
+        p.set_prop(&preview, &made, "Name", "text", json!(""));
+    }
+    // The third shows the other two's elements.
+    let both = [p.leaves(left.as_str().unwrap()), p.leaves(right.as_str().unwrap())].concat();
+    p.design(&preview, |data| {
+        let mut next = both.iter();
+        data.display_items[2].shape.for_each_pixel_mut(&mut |pixel| pixel.node_id = Uuid::parse_str(next.next().unwrap()).unwrap());
+    });
+    let id = p.scene("empty");
+    let titles: Vec<Value> = props::list(&p.core, "", 10)["previews"][0]["props"].as_array().unwrap().iter().map(|p| p["title"].clone()).collect();
+    assert_eq!(titles[..2], ["Left", "Right"], "{titles:?}");
+    p.run("preview3d_add", json!({"sceneId": id, "piece": "prop", "previewId": preview, "propId": 1}));
+    let elements = |p: &Profile| p.get(&id)["objects"][0]["prop"]["elements"].clone();
+    let own = elements(&p);
+    p.design(&preview, |data| data.display_items.swap(0, 1));
+    assert_eq!(elements(&p), own);
+    p.design(&preview, |data| { data.display_items.remove(1); });
+    let shows = |p: &Profile| p.get(&id)["objects"][0]["shows"]["title"].clone();
+    assert!(shows(&p).is_null(), "{}", p.get(&id)["objects"][0]);
+    p.run("element_create", json!({"name": "Else"}));
+    assert!(shows(&p).is_null(), "nor after anything else changes");
+    p.run("display_undo", json!({}));
+    p.run("display_undo", json!({}));
+    assert_eq!(shows(&p), "Left");
+}
+
+#[test]
+fn props_hang_stand_and_keep_their_shape() {
+    let p = Profile::new();
+    let (preview, matrix, _) = p.preview();
+    let add = |scene: &str, more: Value| -> Vec<Value> {
+        let mut args = json!({"sceneId": scene, "piece": "prop", "previewId": preview});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let ids = p.run("preview3d_add", args)["result"]["ids"].clone();
+        let scene = p.get(scene);
+        ids.as_array().unwrap().iter().map(|id| scene["objects"].as_array().unwrap().iter().find(|o| o["id"] == *id).unwrap().clone()).collect()
+    };
+    let id = p.scene("empty");
+    p.run("preview3d_edit", json!({"sceneId": id, "objects": [{"kind": "room", "name": "Den", "size": [4, 2.5, 6]}]}));
+    let one = add(&id, json!({"propId": matrix}))[0].clone();
+    assert!(close(&one["position"][0], 0.0) && close(&one["position"][2], -3.0 + 0.022) && one["rotation"][1] == 0.0, "flat on the back wall: {one}");
+    let two = add(&id, json!({"propId": matrix}))[0].clone();
+    assert!((two["position"][0].as_f64().unwrap().abs() - 0.0 > 0.5) || !close(&two["position"][2], -2.978), "not on top of the first: {two}");
+    // Pulled near the left wall it turns to face the room; into the middle, it comes off and stays turned.
+    let arrange = |more: Value| {
+        let mut args = json!({"sceneId": id, "ids": [one["id"]]});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        p.run("preview3d_arrange", args);
+        p.get(&id)["objects"].as_array().unwrap().iter().find(|o| o["id"] == one["id"]).unwrap().clone()
+    };
+    let left = arrange(json!({"action": "move", "by": [-1.8, 0, 2.9], "snap": 0.1}));
+    assert!(close(&left["position"][0], -1.978) && left["rotation"][1] == 90.0, "{left}");
+    // The room gets wider, and it's still on the wall; the room moves, and it goes along.
+    let room = p.panel(&id, "Den")["id"].clone();
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": [room], "action": "resize", "size": [5, 2.5, 6]}));
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": [room], "action": "move", "by": [10, 0, 0]}));
+    assert!(close(&p.get(&id)["objects"][1]["position"][0], 10.0 - 2.478), "{}", p.get(&id)["objects"][1]);
+    let free = arrange(json!({"action": "move", "by": [2, 0, 0], "snap": 0.1}));
+    assert!(free["position"][0].as_f64().unwrap() > 9.0 && free["rotation"][1] == 90.0, "{free}");
+    // Bigger by one side, or by a typed height, it keeps its proportions.
+    let ratio = |v: &Value| v["size"][0].as_f64().unwrap() / v["size"][1].as_f64().unwrap();
+    for more in [json!({"action": "resize", "edges": ["right"], "by": [0, 0, -0.5]}), json!({"action": "resize", "size": [free["size"][0], 2.0, 0.04]})] {
+        let next = arrange(more);
+        assert!((ratio(&next) - ratio(&free)).abs() < 0.01 && next["size"] != free["size"], "{next} {free}");
+    }
+    // Laid on the floor it takes up room on the plan.
+    p.run("preview3d_edit", json!({"sceneId": id, "objects": [{"id": one["id"], "rotation": [-90, 0, 0]}]}));
+    let plan = builder::plan(p.core.studio_display.scene3d.library(&p.core).scene(&id).unwrap());
+    let item = plan["items"].as_array().unwrap().iter().find(|i| i["id"] == one["id"]).unwrap();
+    let deep = item["outline"][0][1].as_f64().unwrap() - item["outline"][3][1].as_f64().unwrap();
+    assert!((deep.abs() - 2.04).abs() < 0.01, "{item}");
+    assert!(item["label"].as_str().unwrap().contains("2D prop"), "{item}");
+
+    // Outdoors it stands in front of the house, on the ground; chosen, the house has it on its front.
+    let yard = p.scene("house");
+    let stands = add(&yard, json!({"propId": matrix}))[0].clone();
+    assert_eq!(stands["position"][1], 0.0);
+    let house = p.get(&yard)["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "box" && o["size"][1].as_f64().unwrap() > 2.0).unwrap().clone();
+    let front = house["position"][2].as_f64().unwrap() + house["size"][2].as_f64().unwrap() / 2.0;
+    assert!(stands["position"][2].as_f64().unwrap() > front, "{stands}");
+    let hung = add(&yard, json!({"propId": matrix, "near": house["id"]}))[0].clone();
+    assert!(close(&hung["position"][2], front + 0.022) && hung["position"][1].as_f64().unwrap() > 0.0, "{hung}");
+    assert!((hung["size"][0].as_f64().unwrap() - stands["size"][0].as_f64().unwrap()).abs() < 0.01, "to one scale");
+
+    // The whole preview comes as it's laid out there, in one group and one step.
+    let empty = p.scene("empty");
+    let all = add(&empty, json!({}));
+    assert_eq!(p.core.studio_display.history()["undo"][0], "Add 2D Preview");
+    assert!(all.len() == 2 && all[0]["group"].is_string() && all[0]["group"] == all[1]["group"]);
+    let middle = |o: &Value, a: usize| o["prop"]["at"][a].as_f64().unwrap() + if a == 0 { o["prop"]["at"][2].as_f64().unwrap() / 2.0 } else { 0.0 };
+    let scale = all[0]["size"][0].as_f64().unwrap() / all[0]["prop"]["at"][2].as_f64().unwrap();
+    let apart = |i: usize| all[1]["position"][i].as_f64().unwrap() - all[0]["position"][i].as_f64().unwrap();
+    assert!((apart(0) - (middle(&all[1], 0) - middle(&all[0], 0)) * scale).abs() < 0.002);
+    assert!((apart(1) + (middle(&all[1], 1) - middle(&all[0], 1)) * scale).abs() < 0.002);
+    p.run("display_undo", json!({}));
+    assert_eq!(p.get(&empty)["objects"], json!([]));
+}
+
+/// S3's proof without the window: a prop on a wall shows each light's 2D colour as frames come, its glow lights the wall and
+/// floor, and an edit in 2D changes the picture at once.
+#[test]
+fn an_open_view_shows_a_prop_live_and_follows_it() {
+    if !gpu() {
+        return;
+    }
+    let p = Profile::new();
+    let (preview, matrix, element) = p.preview();
+    let id = p.scene("empty");
+    p.run("preview3d_settings", json!({"sceneId": id, "ambient": 0}));
+    p.run("preview3d_edit", json!({"sceneId": id, "objects": [{"kind": "room", "name": "Den", "size": [4, 2.5, 4]}]}));
+    p.run("preview3d_add", json!({"sceneId": id, "piece": "prop", "previewId": preview, "propId": matrix}));
+    let leaves = p.leaves(&element);
+    const W: u32 = 800;
+    let hub = p.core.playback.previews().studio_scene3d.clone();
+    let view = live::View::open(p.core.clone(), Live3d::new(Renderer3d::headless(W, 500).unwrap()).unwrap());
+    view.show(&id).unwrap();
+    // Near enough that a light is more than its smooth edge.
+    let camera = Camera { eye: [0.0, 1.3, -0.4], target: [0.0, 0.9, -2.0], field_of_view: 75.0 };
+    view.renderer().set_camera(camera);
+    let at = |point: [f32; 3]| pixel(&view.renderer().read_pixels(), W, camera.project(point, W as f32, 500.0).unwrap());
+    let dots = |p: &Profile| {
+        let props = props::Props { core: &p.core };
+        geometry::Compiled::with(p.core.studio_display.scene3d.library(&p.core).scene(&id).unwrap(), Some(&props))
+    };
+    let compiled = dots(&p);
+    assert_eq!((compiled.links.len(), compiled.dots.len()), (0, 80));
+    assert!((1..=9).contains(&compiled.layout.lights.len()), "{}", compiled.layout.lights.len());
+    assert!(compiled.layout.lights.iter().all(|l| l.position[2] > -1.95 && l.position[2] < -1.5), "the glow is on the room's side of the wall");
+
+    // One light red and one blue: exactly those colours where those two are.
+    hub.frame(&states(&p.core, &[(&leaves[0], Color::rgb(255, 0, 0), 1.0), (&leaves[45], Color::rgb(20, 60, 255), 1.0)]), true);
+    for (leaf, wanted) in [(0, [255, 0, 0]), (45, [20, 60, 255])] {
+        let n = compiled.dots.iter().position(|d| d.0.unwrap().to_string() == leaves[leaf]).unwrap();
+        let got = at(compiled.layout.dots[n].position);
+        assert!(got.iter().zip(wanted).all(|(g, w): (&i32, i32)| (g - w).abs() <= 2), "{got:?} {wanted:?}");
+    }
+    let floor = [0.0, 0.0, -1.5];
+    let few = at(floor);
+    let all: Vec<(&str, Color, f64)> = leaves.iter().map(|l| (l.as_str(), Color::rgb(0, 255, 0), 1.0)).collect();
+    hub.frame(&states(&p.core, &all), true);
+    let many = at(floor);
+    assert!(many[1] > few[1] + 40 && many[0] < 3 && many[1] < 250, "the whole prop lights the floor, two of its lights hardly do: {few:?} {many:?}");
+
+    // Paused, a bulb added to the scene doesn't disturb the prop's colours.
+    let lit = |view: &live::View| view.renderer().read_pixels().chunks_exact(4).filter(|p| p[..3] == [0, 255, 0]).count();
+    let before = lit(&view);
+    assert!(before > 80, "{before}");
+    p.run("preview3d_add", json!({"sceneId": id, "piece": "bulb", "at": [1.5, 1.5]}));
+    assert!(lit(&view) as f64 > before as f64 * 0.95, "{} of {before}", lit(&view));
+    // A 2D edit shows at once.
+    p.design(&preview, |data| data.display_items.retain(|i| i.shape.name() == Some("Star")));
+    assert_eq!(lit(&view), 0);
+    p.run("display_undo", json!({}));
+    hub.frame(&states(&p.core, &all), true);
+    assert!(lit(&view) as f64 > before as f64 * 0.95);
+    let items = view.light_items(W as f32);
+    assert!(items.as_array().unwrap().iter().any(|i| i["label"] == "Wall Matrix, Wall Matrix from Yard, 80 lights"), "{items}");
+    assert_eq!(view.renderer().stats().last_error, None);
 }

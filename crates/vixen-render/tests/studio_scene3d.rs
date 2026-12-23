@@ -1,5 +1,5 @@
 //! The 3D renderer, drawn offscreen and read back.
-use vixen_render::scene3d::{face, linear_rgb, Camera, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
+use vixen_render::scene3d::{encoded_rgb, face, linear_rgb, Camera, Dot, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
 use vixen_render::{rgba, RenderError};
 
 const W: u32 = 320;
@@ -22,7 +22,7 @@ fn floor() -> Solid {
 }
 
 fn bulb(position: [f32; 3]) -> Light {
-    Light { position, radius: 0.1, brightness: 1.0 }
+    Light::bulb(position, 0.1, 1.0)
 }
 
 /// High over the floor, looking down and a little forward.
@@ -116,6 +116,34 @@ fn a_bulb_is_exactly_its_2d_colour() {
     }
     let half = shoot(&mut r, &layout, &[rgba(255, 0, 0, 128)]).at(&ABOVE, [0.0, 0.0, 0.0]);
     assert!((half[0] - 128).abs() <= 14, "half level over dim glass: {half:?}");
+}
+
+/// A prop's dots are their 2D colours with nothing round them, light nothing, and cover what's behind whichever is drawn first;
+/// its glow lights what's near and isn't drawn itself.
+#[test]
+fn dots_are_exact_and_only_their_glow_lights() {
+    let Some(mut r) = renderer() else { return };
+    let dot = |y: f32, radius: f32| Dot { position: [0.0, y, 0.0], radius };
+    let camera = Camera { eye: [0.0, 9.0, 0.01], target: [0.0, 0.0, 0.0], field_of_view: 60.0 };
+    let mut shoot = |layout: &Layout, colors: &[u32]| {
+        r.set_model(&Model::build(layout));
+        r.set_camera(camera);
+        r.set_light_colors(colors);
+        r.render().unwrap();
+        Shot(r.read_pixels())
+    };
+    let (red, blue) = (rgba(255, 0, 0, 255), rgba(0, 0, 255, 255));
+    let layout = Layout { solids: vec![floor()], lights: vec![Light::glow([2.0, 0.5, 0.0], 1.0, 0.3)], dots: vec![dot(2.0, 0.4), dot(1.0, 0.6)], ..Layout::default() };
+    let shot = shoot(&layout, &[0, red, blue]);
+    assert_eq!(shot.at(&camera, [0.0, 2.0, 0.0]), [255, 0, 0], "the nearer one, though it's drawn first");
+    assert_eq!(shot.at(&camera, [0.55, 1.0, 0.0]), [0, 0, 255], "the edge of the farther one");
+    assert!(shot.at(&camera, [0.9, 1.0, 0.0]).iter().all(|c| *c < 3), "no halo and no light: {:?}", shot.at(&camera, [0.9, 1.0, 0.0]));
+    let shot = shoot(&layout, &[WHITE, 0, 0]);
+    let (under, beside) = (shot.at(&camera, [2.0, 0.0, 0.0])[0], shot.at(&camera, [2.6, 0.0, 0.0])[0]);
+    assert!(under > 60 && under < 250 && beside > 40, "{under} {beside}");
+    for rgb in [[0, 1, 9], [90, 128, 255]] {
+        assert_eq!(encoded_rgb(linear_rgb(rgb)), rgb);
+    }
 }
 
 #[test]

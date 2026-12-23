@@ -30,6 +30,15 @@ struct Studio3DScene: Decodable, Equatable, Sendable {
         let floorColor: String?
         let ceilingColor: String?
         let without: [String]?
+        /// A panel's: how strongly it shines, and the 2D prop it shows, or nil once that's gone.
+        let brightness: Double?
+        let shows: Shows?
+    }
+    struct Shows: Decodable, Equatable, Sendable {
+        let title: String
+        let kind: String
+        let preview: String?
+        let lights: Int
     }
     struct Light: Decodable, Identifiable, Equatable, Sendable {
         let id: String
@@ -116,6 +125,32 @@ struct Studio3DElements: Decodable, Sendable {
     let total: Int
 }
 
+/// The 2D previews' props a scene can show. Their numbers only hold at this revision of the display.
+struct Studio3DProps: Decodable, Sendable {
+    struct Preview: Decodable, Identifiable, Sendable {
+        let id: String
+        let title: String
+        let total: Int
+        let props: [Prop]
+    }
+    struct Prop: Decodable, Identifiable, Sendable {
+        let propId: Int
+        let title: String
+        let kind: String
+        let lights: Int
+        var id: Int { propId }
+    }
+    let revision: Int
+    let previews: [Preview]
+}
+
+/// A 2D prop someone chose, or with no `prop` the whole preview.
+struct Studio3DPropChoice {
+    let preview: String
+    let prop: Int?
+    let revision: Int
+}
+
 private struct Studio3DHistory: Decodable, Sendable {
     let undo: String?
     let redo: String?
@@ -134,7 +169,7 @@ private final class Studio3DChangeListener: Studio3dListener, @unchecked Sendabl
     private weak var model: StudioPreview3DModel?
     init(_ model: StudioPreview3DModel) { self.model = model }
     func changed() {
-        Task { @MainActor [weak model] in model?.scheduleReload() }
+        Task { @MainActor [weak model] in model?.changed() }
     }
 }
 
@@ -195,6 +230,10 @@ final class StudioPreview3DModel {
     @ObservationIgnored var inspectorScheme = "-"
     /// Where the Add list's rows are, for the test hook.
     @ObservationIgnored var addRows: [String: CGRect] = [:]
+    /// The picker of 2D props is open.
+    var pickingProp = false
+    /// Counts what the listener heard, so an open picker reads the 2D props again.
+    private(set) var changes = 0
     @ObservationIgnored private(set) var core: VixenCore?
     @ObservationIgnored private(set) var view: Studio3dView?
     @ObservationIgnored weak var canvas: StudioPreview3DCanvas?
@@ -241,6 +280,11 @@ final class StudioPreview3DModel {
     }
 
     // MARK: Reading
+
+    fileprivate func changed() {
+        changes += 1
+        scheduleReload()
+    }
 
     func scheduleReload() {
         guard !reloading else {
@@ -322,6 +366,12 @@ final class StudioPreview3DModel {
         guard let core else { return nil }
         let text = await Task.detached { core.studio3dElements(search: search, limit: 100) }.value
         return try? JSONDecoder().decode(Studio3DElements.self, from: Data(text.utf8))
+    }
+
+    func props(matching search: String) async -> Studio3DProps? {
+        guard let core else { return nil }
+        let text = await Task.detached { core.studio3dProps(search: search, limit: 200) }.value
+        return try? JSONDecoder().decode(Studio3DProps.self, from: Data(text.utf8))
     }
 
     // MARK: Edits
@@ -437,9 +487,14 @@ final class StudioPreview3DModel {
     }
 
     /// Adds a piece: where it was dropped, or where it makes sense beside what's chosen. What's new is chosen.
-    func add(piece: String, at point: [Double]? = nil) async {
+    func add(piece: String, at point: [Double]? = nil, showing choice: Studio3DPropChoice? = nil) async {
         guard let id = scene?.id else { return }
         var arguments: [String: Any] = ["sceneId": id, "piece": piece]
+        if let choice {
+            arguments["previewId"] = choice.preview
+            arguments["propId"] = choice.prop
+            arguments["expectedRevision"] = choice.revision
+        }
         if let point { arguments["at"] = point }
         let chosen = selectedObjects
         if let near = chosen.first(where: { $0.kind == "room" || $0.kind == "roof" }) ?? chosen.first { arguments["near"] = near.id } else if let near = selectedLights.first { arguments["near"] = near.id }
@@ -536,6 +591,12 @@ final class StudioPreview3DModel {
         if !objects.isEmpty { arguments["objects"] = objects }
         if !lights.isEmpty { arguments["lights"] = lights }
         await run("preview3d_edit", arguments)
+    }
+
+    /// A panel shows another 2D prop, at the height and place it has.
+    func show(_ choice: Studio3DPropChoice, in panel: String) async {
+        guard let id = scene?.id, let prop = choice.prop else { return }
+        await run("preview3d_edit", ["sceneId": id, "objects": [["id": panel, "prop": ["previewId": choice.preview, "propId": prop]]], "expectedRevision": choice.revision])
     }
 
     func saveView(name: String) async {

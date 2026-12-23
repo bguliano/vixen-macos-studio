@@ -18,7 +18,8 @@ struct Light {
     radius: f32,
     brightness: f32,
     reach: f32,
-    pad: vec2<f32>,
+    softness: f32,
+    halo: f32,
 };
 struct LightColor {
     linear: vec4<f32>,
@@ -152,7 +153,7 @@ fn surface_fs(in: SurfaceOut) -> @location(0) vec4<f32> {
         if (!open) { continue; }
         let edge = d2 / (source.reach * source.reach);
         let fade = (1.0 - edge * edge) * (1.0 - edge * edge);
-        light += color * (source.brightness * facing * fade / (d2 + 0.04));
+        light += color * (source.brightness * facing * fade / (d2 + source.softness));
     }
     let shown = 1.0 - exp(-in.color * light * scene.exposure);
     return vec4<f32>(encode(shown) + dither(in.clip.xy), 1.0);
@@ -170,6 +171,13 @@ const GLOW: f32 = 6.0;
 @vertex
 fn bulb_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> BulbOut {
     let source = lights[index];
+    var out: BulbOut;
+    out.light = index;
+    // The glow of a prop's lights is seen on what it lights, not itself.
+    if (source.radius <= 0.0) {
+        out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        return out;
+    }
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u)) * 2.0 - 1.0;
     let toward = scene.eye.xyz - source.position;
     let distance = max(length(toward), 1e-4);
@@ -178,11 +186,11 @@ fn bulb_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u
     // In front of whatever holds it, and shrunk to look the same size there.
     let pull = min(radius * 1.5, distance * 0.5);
     let center = source.position + toward / distance * pull;
-    let size = radius * GLOW * (distance - pull) / distance;
-    var out: BulbOut;
+    // A dot has no halo: only itself, and room for its smooth edge.
+    let extent = select(1.0 + distance * scene.eye.w * 1.5 / radius, GLOW, source.halo > 0.0);
+    let size = radius * extent * (distance - pull) / distance;
     out.clip = scene.view_proj * vec4<f32>(center + (scene.right.xyz * corner.x + scene.up.xyz * corner.y) * size, 1.0);
-    out.at = corner * GLOW;
-    out.light = index;
+    out.at = corner * extent;
     return out;
 }
 
@@ -191,11 +199,14 @@ fn bulb_fs(in: BulbOut) -> @location(0) vec4<f32> {
     let r = length(in.at);
     let width = max(fwidth(r), 1e-4);
     let disc = clamp((1.0 - r) / width + 0.5, 0.0, 1.0);
+    let halo = lights[in.light].halo;
+    // Dots write depth, so what's round one mustn't.
+    if (halo <= 0.0 && disc <= 0.0) { discard; }
     let color = colors[in.light].encoded;
     // An unlit bulb is dim glass; a lit one is exactly its colour in the 2D preview.
     let glass = encode(vec3<f32>(0.004 + 0.3 * scene.ambient));
     let bulb = color.rgb + glass * (1.0 - color.a);
-    let glow = pow(clamp(1.0 - r / GLOW, 0.0, 1.0), 3.0) * 0.45;
+    let glow = pow(clamp(1.0 - r / GLOW, 0.0, 1.0), 3.0) * 0.45 * halo;
     return vec4<f32>(bulb * disc + color.rgb * glow * (1.0 - disc), disc);
 }
 
