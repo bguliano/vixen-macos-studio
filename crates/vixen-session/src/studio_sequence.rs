@@ -28,6 +28,8 @@ mod rhythm;
 mod melody;
 #[path = "studio_melody_curve.rs"]
 mod melody_curve;
+#[path = "studio_hit_travel.rs"]
+mod hit_travel;
 #[path = "studio_beat_grid.rs"]
 mod beat_grid;
 #[path = "studio_step_effects.rs"]
@@ -733,6 +735,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
         "sequence_palette" => seq_palette::execute(&mut s, a, agent)?,
         "effects_on_marks" => return mark_effects::effects_on_marks(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_step" => return step_effects::effect_step(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
+        "effect_curve_from_hits" => return hit_travel::execute(core, &mut s, a, agent),
         "room_move" => return room_moves::execute(core, &mut s, a, agent).map(|v| unlit::warn(&s, seq_palette::warn(&s, v, &[]))),
         "motif_place" => return motifs::place(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effects_find" => return passages::find(core, &s, a),
@@ -2128,6 +2131,7 @@ pub fn tools() -> Vec<Value> {
         ("effect_step",step_effects::DESCRIPTION,step_effects::schema(),vec!["sequenceId","mode","segments"],false),
         ("room_move",room_moves::DESCRIPTION,room_moves::schema(),vec!["sequenceId","room","move"],false),
         ("effect_curve_from_melody",melody_curve::DESCRIPTION,melody_curve::schema(),vec!["sequenceId","effectIds"],false),
+        ("effect_curve_from_hits",hit_travel::DESCRIPTION,hit_travel::schema(),vec!["sequenceId","effectIds","distance"],false),
         ("motif_place",motifs::PLACE_DESCRIPTION,motifs::place_schema(),vec!["sequenceId","markCollection","targetSets"],false),
         ("motif_list",motifs::LIST_DESCRIPTION,json!({}),vec![],true),
         ("motif_save",motifs::SAVE_DESCRIPTION,motifs::save_schema(),vec!["name","recipe"],false),

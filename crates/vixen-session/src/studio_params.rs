@@ -605,7 +605,10 @@ fn motion_note(effect: &str, param: &str) -> Option<&'static str> {
     Some(match (effect, param) {
         ("Bars", "MovementType") => "Iterations: Speed (labelled Iterations) sets how many times the bars cycle over the effect; Speed 0 is static. Speed: SpeedCurve sets the speed over time. Zig Zag bars always use Speed.",
         ("Bars", "Speed") => "Used when MovementType is Iterations: how many times the bars cycle over the effect. 0 keeps the bars still.",
-        ("Bars", "SpeedCurve") => "Used when MovementType is Speed (and by Zig Zag bars). Flat bars: curve 0..100 maps to speed -15..+15, so 50 is still, values below and above 50 move in opposite directions, and 0 and 100 are the fastest. Zig Zag bars: 0 is still.",
+        ("Bars", "SpeedCurve") => "Used when MovementType is Speed (and by Zig Zag bars). Flat bars: curve 0..100 maps to speed -15..+15, so 50 is still, values below and above 50 move in opposite directions, and 0 and 100 are the fastest. Travel per second is (value - 50) x 0.06 of the prop's height (width for sideways bars) at the usual 50 ms frames, whatever Repeat is, so 60 moves 0.6 of it and 100 moves 3. With TargetPositioning Strings a value below 50 stalls after a few seconds: to run the other way, change Direction. effect_curve_from_hits writes the curve from a distance per hit. Zig Zag bars: 0 is still.",
+        ("Spiral", "MovementType") => "Iterations: Speed (labelled Iterations) sets how many whole turns the spiral makes over the effect, in Direction's direction. Speed: SpeedCurve sets the speed and the direction over time.",
+        ("Spiral", "SpeedCurve") => "Used when MovementType is Speed. Curve 0..100 maps to speed -80..+80, so 50 is still, values below and above 50 turn in opposite directions (above 50 is Direction Forward), and 0 and 100 are the fastest. Travel per second is (value - 50) x 0.032 turns, so 60 makes 0.32 of a turn and 100 makes 1.6. effect_curve_from_hits writes the curve from a distance per hit.",
+        ("Spiral", "Colors") => "One stripe per color, Repeat times round. The strings are divided evenly among the stripes, rounded down, so use a number of Colors x Repeat that divides the number of strings: 18 colors on 24 strings gives each stripe 1 string and leaves 6 dark, thin and dim; 12 or 8 share all 24 evenly.",
         ("Bars", "StepToMarks") => "Studio only (flat bars): true holds the bars still and moves them one step, in Direction's direction, at each mark of MarkCollectionId inside the effect, e.g. one notch per beat; MovementType, Speed and SpeedCurve are then ignored. Turning it on picks the first collection if none is set. Windows Vixen and the vanilla port ignore it and play the bars as MovementType says.",
         ("Bars", "MarkCollectionId") => "Used when StepToMarks is true and StepEveryMs is 0: the id of the mark collection whose marks step the bars (sequence_overview lists the collections). Marks before the effect starts don't count.",
         ("Bars", "StepEveryMs") => "Used when StepToMarks is true: above 0, the bars step every this many milliseconds from the effect's start instead of on MarkCollectionId's marks, for sequences without a beat track (e.g. 500 for 120 BPM). 0 (the default) steps on the marks.",
@@ -880,6 +883,7 @@ mod tests {
     fn motion_parameters_are_explained() {
         for (name, params) in [
             ("Bars", &["MovementType", "Speed", "SpeedCurve"][..]),
+            ("Spiral", &["MovementType", "SpeedCurve", "Colors"][..]),
             ("Wipe", &["LevelCurve", "Curve", "WipeMovement", "MovementCurve", "ReverseDirection", "WipeOn", "ReverseColorDirection"][..]),
         ] {
             for param in params {
@@ -887,6 +891,8 @@ mod tests {
                 assert!(note(name, param).is_some(), "{name}.{param}");
             }
         }
-        assert!(note("Bars", "SpeedCurve").unwrap().contains("50 is still"));
+        for name in ["Bars", "Spiral"] {
+            assert!(note(name, "SpeedCurve").unwrap().contains("50 is still"), "{name}");
+        }
     }
 }
