@@ -13,7 +13,8 @@ Citation shorthand used everywhere below, all under `upstream/Vixen/src`. A bare
 | `CGE:`, `GEP:`, `GE:`, `ColorGradient*.cs`, `GradientLevelPair.cs` | `Vixen.Modules/App/ColorGradients/` (`ColorGradientEditor.cs`, `GradientEditPanel.cs`, `GradientEdit.cs`) |
 | `WC/` | `Vixen.Common/WPFCommon/` |
 | `Svc/` | `Vixen.Core/Services/EffectDefaults/` |
-| `MergedPropertyDescriptor.cs` | `EE/Internal/` |
+| `MergedPropertyDescriptor.cs` | `WC/PropertyGrid/` (since VIX-4065; before it, `EE/Internal/` had its own copy) |
+| `EffectMergedPropertyDescriptor.cs` | `EE/Internal/`, the Effect Editor's subclass (VIX-4065) |
 | `*.json` under "form" | `docs/reference/forms/<upstream path with __>` (repo root) |
 | `fw.rs` | `crates/vixen-effects/src/framework.rs` (repo root, not upstream) |
 
@@ -25,7 +26,7 @@ Related specs: `docs/spec/sequencer-shell.md` owns the panel's dock, the View me
 |---|---|
 | Host | `FormEffectEditor.cs` 323, `TSE/Undo/EffectsPropertyModifiedUndoAction.cs` 52, `TSE/PropertyMetaData.cs` 74, `TSE/PropertyOwnerMetaData.cs` 35, `TSE/LibraryDragPayloadFactory.cs` 61 |
 | Grid | `EE/EffectPropertyEditorGrid.cs` 1344, `EE/PropertyGrid.Commands.cs` 267, `EE/PropertyItem.cs` 864, `EE/PropertyItemValue.cs` 800, `EE/CategoryItem.cs` 316, `EE/GridEntry.cs` 225, `EE/GridEntryCollection.cs` 204, `EE/MetadataRepository.cs` 348, `EE/ObjectServices.cs` 211, `EE/KnownTypes.cs` 99, `EE/CategoryEditor.cs` 83, `EE/PreviewStateChanged.cs` 25, `EE/PropertyDisplayMode.cs` 38, `EE/PropertyEditingEventArgs.cs` 40, `EE/PropertyGridUtils.cs` 38, `EE/PropertyValueChangedEventArgs.cs` 62, `EE/ResourceLocator.cs` 53 |
-| Internal | `EE/Internal/MergedPropertyDescriptor.cs` 531, `CollectionItemValue.cs` 476, `CollectionItems.cs` 39, `CollectionPropertyDescriptor.cs` 59, `MathUtil.cs` 70, `Util.cs` 50 |
+| Internal | `EE/Internal/MergedPropertyDescriptor.cs` 531 (now `EffectMergedPropertyDescriptor.cs` 60 over `WC/PropertyGrid/MergedPropertyDescriptor.cs` 548), `CollectionItemValue.cs` 476, `CollectionItems.cs` 39, `CollectionPropertyDescriptor.cs` 59, `MathUtil.cs` 70, `Util.cs` 50 |
 | Inline controls | `EE/Controls/BaseInlineCurveEditor.cs` 706, `BaseInlineGradientEditor.cs` 608, `SliderPoint.cs` 357, `InlineCurveEditor.cs` 75, `InlineGradientEditor.cs` 75, `InlineGradientPairCurveEditor.cs` 86, `InlineGradientPairGradientEditor.cs` 67, `CollectionView.cs` 148, `EnumDropdown.cs` 147, `DoubleEditor.cs` 478, `IntegerEditor.cs` 625, `RepeatEditor.cs` 147, `SliderEditorBase.cs` 115 |
 | Editors | `EE/Editors/*` all 21 files, 1115 lines: `EditorCollection.cs` 272, `EditorKeys.cs` 287, `Editor.cs`, `PropertyEditor.cs`, `TypeEditor.cs`, `BaseColorTypeEditor.cs`, `ColorTypeEditor.cs`, `CurveEditor.cs`, `FilePathEditor.cs`, `FontEditor.cs`, `GledPathEditor.cs`, `GradientTypeEditor.cs`, `ImagePathEditor.cs`, `LevelEditor.cs`, `PolygonContainerTypeEditor.cs`, `SelectionEditor.cs`, `SliderDoubleEditor.cs`, `SliderEditor.cs`, `SliderPercentageEditor.cs`, `SvgPathEditor.cs`, `VideoPathEditor.cs` |
 | Converters | `EE/Converters/*` all 26 files, 1132 lines |
@@ -111,7 +112,7 @@ Related specs: `docs/spec/sequencer-shell.md` owns the panel's dock, the View me
 *Teardown:* the context is released when the panel closes (`:95-98`).
 
 **F7. Header bar.**
-*Does:* shown only when the effect name isn't empty (`EE/Design/CategorizedLayout.xaml:20`). Left to right: the effect name, bold, 10 pt, centred in the remaining width; **Save as Default** button (disk icon); **Reset to Built-in** button (refresh icon); help icon link to the effect's `InformationLink` (`:29-46`). The name is the value of the `EffectName` property (`EE/EffectPropertyEditorGrid.cs:291-294`). In a mixed-type selection it is First's name, because merged `GetValue` returns First's value when values differ (`EE/Internal/MergedPropertyDescriptor.cs:239-248`).
+*Does:* shown only when the effect name isn't empty (`EE/Design/CategorizedLayout.xaml:20`). Left to right: the effect name, bold, 10 pt, centred in the remaining width; **Save as Default** button (disk icon); **Reset to Built-in** button (refresh icon); help icon link to the effect's `InformationLink` (`:29-46`). The name is the value of the `EffectName` property (`EE/EffectPropertyEditorGrid.cs:291-294`). In a mixed-type selection it is First's name, because merged `GetValue` returns First's value when values differ (`EffectMergedPropertyDescriptor.cs:37-45`).
 
 **F8. Save as Default.**
 *Do:* click the disk button (tooltip "Save as Default").
@@ -413,7 +414,7 @@ Notes on the table:
 
 **F56. Add.**
 *Does:* with at least one item, creates a new item of the type of the **first** item: an empty string for strings; otherwise the default-constructed value (`EE/PropertyItemValue.cs:148-175`). Empty list: only expando-backed record lists can add, using their declared type (`:97-104`, `:167-174`); any other empty list does nothing (KEEP). That's Emitter, Wave, Whirl, Fixture function and Custom State on one side; Morph, gradient, pair and string lists on the other (`Vixen.Modules/Effect/Effect/ExpandoObjectObservableCollection.cs:7`, `Vixen.Modules/Effect/Morph/Morph/MorphPolygonsObservableCollection.cs:8`). Appends at the end. Commits one undo step. Clicking Add clears the selected row (F58), because Add moves the focus (`EE/Themes/ColorPaletteEditor.xaml:49-51`, `EE/Controls/CollectionView.cs:40-47`).
-*Multi-selection, all lists empty:* the merged read returns null when every list is equal and empty (`EE/Internal/MergedPropertyDescriptor.cs:252-253`), so the row shows no items and `AddCollectionValue` finds nothing to add to (`EE/PropertyItem.cs:682-683`). So Add does nothing, even on an expando list. A selection where First's list is empty and another's isn't does add, since that read returns First's empty list, not null. KEEP.
+*Multi-selection, all lists empty:* the merged read returns null when every list is equal and empty (`MergedPropertyDescriptor.cs:218-219`), so the row shows no items and `AddCollectionValue` finds nothing to add to (`EE/PropertyItem.cs:682-683`). So Add does nothing, even on an expando list. A selection where First's list is empty and another's isn't does add, since that read returns First's empty list, not null. KEEP.
 *Defaults:* a Color is `Color.Empty`, which is transparent, so the new swatch shows the row behind it (F36); a gradient is `new ColorGradient()`; both are what upstream's `Activator.CreateInstance` gives. KEEP. Gradient default: F94. No discrete check is made on an added item. A new Custom State row takes the first State item no other row uses, and that item's colour (`Vixen.Modules/Effect/State/State.cs:1146-1173`).
 
 **F57. Remove.**
@@ -428,15 +429,15 @@ Notes on the table:
 
 ### G. Mixed values and multi-selection
 
-**F60. What a multi-selection shows.** Source `EE/Internal/MergedPropertyDescriptor.cs`, `EE/ObjectServices.cs:110-140`, `EE/MetadataRepository.cs:215-230`.
+**F60. What a multi-selection shows.** Source `MergedPropertyDescriptor.cs`, `EffectMergedPropertyDescriptor.cs`, `EE/ObjectServices.cs:110-140`, `EE/MetadataRepository.cs:215-230`.
 *Rows:* only properties common to all selected effects, same name and same type (`EE/MetadataRepository.cs:128-131`, `:152-156` compare descriptors, and a `PropertyDescriptor`'s equality is name and type) and mergeable, plus `EffectName` always (`:225`). No effect in the tables opts out of merging: `[MergableProperty]` appears nowhere under `Vixen.Modules/Effect`, so everything with matching name and type merges.
-*Value shown:* First's value, when values differ too (`MergedPropertyDescriptor.cs:212-256`). There's no mixed indicator anywhere, with one exception:
-*Blank when mixed:* enum rows and `TargetElementDepthConverter` rows show nothing selected, "so the user must choose" (`:239-249`).
-*Collections:* First's list is shown; items are compared in order with `Equals`; a difference only sets the unused `allEqual` flag (`:216-238`). So a mixed list looks like First's list. If all the lists are equal and empty the read is null (`:252-253`, F56).
-*Read-only / browsable:* read-only if any effect's is; browsable if all effects' are (`:389-427`). The converter comes from First (`:191-194`, `:359-362`), and what it lists depends on the converter: F105.
+*Value shown:* First's value, when values differ too (`MergedPropertyDescriptor.cs:184-225`, `EffectMergedPropertyDescriptor.cs:37-45`). There's no mixed indicator anywhere, with one exception:
+*Blank when mixed:* enum rows and `TargetElementDepthConverter` rows show nothing selected, "so the user must choose" (`EffectMergedPropertyDescriptor.cs:37-45`).
+*Collections:* First's list is shown; items are compared in order with `Equals`; a difference only sets the unused `allEqual` flag (`MergedPropertyDescriptor.cs:188-216`). So a mixed list looks like First's list. If all the lists are equal and empty the read is null (`:218-219`, F56).
+*Read-only / browsable:* read-only if any effect's is; browsable if all effects' are (`:314-337`). The converter comes from First (`:164-167`, `:295`), and what it lists depends on the converter: F105.
 
-**F61. Merged metadata.** Attributes are the intersection across the selection, by attribute equality (`MergedPropertyDescriptor.cs:177-189`):
-- *Display name:* First's (`:364-367`).
+**F61. Merged metadata.** Attributes are the intersection across the selection, by attribute equality (`MergedPropertyDescriptor.cs:149-161`):
+- *Display name:* First's (`:298`).
 - *Description:* shared text, else none, so the tooltip falls back to the display name (F17).
 - *Category:* equality compares only the name, and the result keeps First's. So same name, different order: First's order. Different names: **`Misc`**, order -1, which sorts first with any other -1 categories (`EE/CategoryItem.cs:109`).
 - *Row order:* `[PropertyOrder]` equality includes the value. Different orders: none, so 0 (`EE/PropertyEditing/PropertyItemComparer.cs:47-57`).
@@ -445,9 +446,9 @@ Notes on the table:
 *Mac:* same rows and values. A mixed-state check box or a dash would be friendlier, but it changes what the first click does (F62), so it isn't done without the owner's yes.
 
 **F62. Setting a mixed value.**
-*Does:* a new value is compared with **First's** current value; if equal, **nothing happens to any effect** (`EE/PropertyItem.cs:778-783`). So to give a mixed selection First's value you must set another value first. KEEP. Otherwise each effect gets its own copy (`MergedPropertyDescriptor.cs:317-340`, `:127-175`), through the effect's own setter, so side effects run per effect.
-*Enum and depth rows from blank:* the merged read gives null when mixed, so no chosen value equals it, and any choice applies to all, First's value included (`EE/PropertyItem.cs:778-783`, `MergedPropertyDescriptor.cs:244-247`).
-*Collections:* any edit (item, add, remove, move) acts on First's list and then copies **First's whole list into every selected effect** (`MergedPropertyDescriptor.cs:281-315`). Different lists are overwritten without warning. KEEP. Each effect is marked dirty (`:301-305`). Upstream shares item objects between effects; Rust's values are copies, which has the same visible result except that upstream's shared objects then change together, which nothing relies on.
+*Does:* a new value is compared with **First's** current value; if equal, **nothing happens to any effect** (`EE/PropertyItem.cs:778-783`). So to give a mixed selection First's value you must set another value first. KEEP. Otherwise each effect gets its own copy (`MergedPropertyDescriptor.cs:256-278`, `:424-478`), through the effect's own setter, so side effects run per effect.
+*Enum and depth rows from blank:* the merged read gives null when mixed, so no chosen value equals it, and any choice applies to all, First's value included (`EE/PropertyItem.cs:778-783`, `EffectMergedPropertyDescriptor.cs:37-45`).
+*Collections:* any edit (item, add, remove, move) acts on First's list and then copies **First's whole list into every selected effect** (`MergedPropertyDescriptor.cs:388-414`). Different lists are overwritten without warning. KEEP. Each effect is marked dirty (`EffectMergedPropertyDescriptor.cs:52-58`). Upstream shares item objects between effects; Rust's values are copies, which has the same visible result except that upstream's shared objects then change together, which nothing relies on.
 *Curves and gradients:* a strip shows First's value and a release writes the result to all. The dialog opens on First's.
 *Library references:* copied along with the value, so a link stays a link.
 
@@ -833,7 +834,7 @@ For `docs/parity/`: every named control of these windows.
 ### R. Added by the audit
 
 **F105. Choice lists in a multi-selection.**
-*Does:* a selection row's converter object comes from First (`EE/Internal/MergedPropertyDescriptor.cs:359-362`), but it's handed the whole array as `context.Instance` (`EE/PropertyItem.cs:202-205`, `:424-433`), so what it lists depends on the converter:
+*Does:* a selection row's converter object comes from First (`MergedPropertyDescriptor.cs:295`), but it's handed the whole array as `context.Instance` (`EE/PropertyItem.cs:202-205`, `:424-433`), so what it lists depends on the converter:
 
 | Converter | Used by | One effect | Several effects | Blank when mixed |
 |---|---|---|---|---|
@@ -979,8 +980,8 @@ The first draft of this spec treated everything below as new. Code built from th
 | `Offset` on depth lists | F28 | No field needed: no effect declares `[Offset]`, and Fire's and Wipe's own converters are already ported as `selection` (`crates/fx-pixel-simple/src/fire.rs:28`, `crates/fx-basic/src/wipe.rs:44`) | `Vixen.Core/Attributes/OffsetAttribute.cs` |
 | `EnumMember::hidden: bool` | F29 | Order and labels are in `EnumDesc.members` already. `[Browsable(false)]` members need a flag so `selection_values` (`fw.rs:786`) skips them while a stored value still loads and saves. Today only `TilePictures.None`, which `crates/fx-pixel-graphics/src/generated/picture.rs:23` lists as an ordinary member | `Vixen.Modules/Effect/Picture/TilePictures.cs:7-10` |
 | `EffectDescriptor::collapsed_categories: &'static [&'static str]` | F13 | Categories that start folded. Video: `["Advanced Settings"]`; all others empty. Read from First | `Vixen.Modules/Effect/Video/Video.cs:21` |
-| `ParamDesc::selection_merge: SelectionMerge { First, Union, MinDepth, FirstWithMarks }` | F105 | How `panel_model` merges per-effect lists for a selection; default `First`. `Union`: the `EffectListTypeConverterBase<T>` rows. `MinDepth`: all depth rows, Fire and Wipe included. `FirstWithMarks`: mark collection pickers and LipSync's. First's table decides, as First's converter does | `EE/Internal/MergedPropertyDescriptor.cs:359-362` |
-| `ParamDesc::blank_when_mixed: bool` | F60, F105 | True for the `TargetElementDepthConverter` rows (Chase, Twinkle, Spin, Alternating, Dissolve, audio effects); false for Fire and Wipe. Enum rows are blank when mixed whatever this says | `EE/Internal/MergedPropertyDescriptor.cs:244` |
+| `ParamDesc::selection_merge: SelectionMerge { First, Union, MinDepth, FirstWithMarks }` | F105 | How `panel_model` merges per-effect lists for a selection; default `First`. `Union`: the `EffectListTypeConverterBase<T>` rows. `MinDepth`: all depth rows, Fire and Wipe included. `FirstWithMarks`: mark collection pickers and LipSync's. First's table decides, as First's converter does | `MergedPropertyDescriptor.cs:295` |
+| `ParamDesc::blank_when_mixed: bool` | F60, F105 | True for the `TargetElementDepthConverter` rows (Chase, Twinkle, Spin, Alternating, Dissolve, audio effects); false for Fire and Wipe. Enum rows are blank when mixed whatever this says | `EffectMergedPropertyDescriptor.cs:37-45` |
 | Slider units | F33 | `Editor::Slider` min, max, step are **shown** units. Document it on the enum; it's already so | `fw.rs:83-99`, `:101-127` |
 | File copying | F34 | A `file_kind: Option<FileAdopt { folder }>` on Path params, or a `param_changed_ctx` that receives the module data root; `ParamChange` has no root today | |
 
@@ -1138,7 +1139,7 @@ Key handling: ⌘-modified presses on strips are read from the event, not from g
 3. **Mouse-move hit testing in curve units across the point list**, trivial, but the upstream move handler also catches a recurring null error (`BaseInlineCurveEditor.cs:358-364`). Mac: gestures are pure functions on a held copy.
 4. **Commit during a drag.** Sliders push through a 300 ms delay, and int fields through a timer, so a drag that pauses renders the effect and rebuilds thumbnails repeatedly (`EE/Themes/SliderEditor.xaml:12`, `EE/Controls/RepeatEditor.cs:74-112`). Each commit queues a render, or starts a task when the queue is busy (`Vixen.Common/Controls/TimeLineControl/Grid.cs:2890-2906`), and re-encodes the strip bitmap on the UI thread (hazard 2). Mac: commits at most at the same cadence; rendering is off the main thread (`SequenceSession::render_all_dirty`), newest wins per effect. A drag never blocks.
 5. **List rows rebuilt on any item change.** `LoadCollectionValues` recreates all `CollectionItemValue`s and clones each record for every commit (`EE/PropertyItemValue.cs:92-116`, `:358-365`, `EE/Internal/CollectionItemValue.cs:36-44`); with sub-editors, editing a Wave collapses focus and recreates controls. Mac: identity by `RowKey`, `panel_delta`, no rebuild.
-6. **Multi-edit copies.** Each commit clones per effect by `ICloneable`, `InstanceDescriptor`, string, or a **BinaryFormatter round trip** (`MergedPropertyDescriptor.cs:127-175`), and undo clones every list (`EE/PropertyItem.cs:661-676`), times up to 75 effects. Mac: Rust `Clone`, off the main thread if over a threshold. Thumbnails: only for effects whose value changed.
+6. **Multi-edit copies.** Each commit clones per effect by `ICloneable`, `InstanceDescriptor`, string, or a **`DataContractSerializer` round trip** (`MergedPropertyDescriptor.cs:424-478`; before VIX-4065 `BinaryFormatter`, which throws on .NET 9 and later), and undo clones every list (`EE/PropertyItem.cs:661-676`), times up to 75 effects. Mac: Rust `Clone`, off the main thread if over a threshold. Thumbnails: only for effects whose value changed.
 7. **`CheckLibraryReference` on every points read** (`Curve.cs:73-81`): a lookup per read inside render loops. Mac: `resolve_links` once per library change; points are plain data.
 8. **Library lists rebuild every thumbnail on any change and on each ⌘-scroll tick** (`Form_CurveLibrary.cs:172-207`, `:603-612`), and the host's `CurveLibraryChanged` rebuilds toolbars too. Mac: `LazyVGrid` with a thumbnail cache keyed by content hash and size; scale by a CALayer transform during the gesture and re-rasterise when it ends. Library save off the main thread: upstream's `SaveModuleConfigAsync` writes the whole module store per change.
 9. **Colour list events fire twice per change** (sequencer-shell hazard 26). One event.
@@ -1247,7 +1248,7 @@ Key handling: ⌘-modified presses on strips are read from the event, not from g
 | `PropertyEditingStarted`, `PropertyEditingFinished` events | Nobody subscribes ("not used by EffectPropertyEditorGrid control directly", `EE/EffectPropertyEditorGrid.cs:510`) |
 | `CurrentDescription` | Nothing shows it (F66) |
 | `DropPreviewAdorner` | Upstream gives it no visual (`GetVisualFeedback` returns null) |
-| `BinaryFormatter` in `CopyValue` | Rust `Clone` |
+| `DataContractSerializer` in `CopyValue` (`BinaryFormatter` before VIX-4065) | Rust `Clone` |
 | JSON in the data object (`DragDropUtils`) | A pasteboard payload from Rust serves the same purpose; can't cross apps anyway |
 | `GDI32.GetScreenPixel`, `ShiftKeyFilter`, `IgnoreMouseWheelBehavior` | System colour panel eyedropper; event modifiers; a single scroll view |
 | `%AppData%`, Windows path syntax | `paths.rs` and Application Support; stored effect file names are bare already (F34) |

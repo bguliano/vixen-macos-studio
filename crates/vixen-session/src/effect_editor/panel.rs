@@ -1467,6 +1467,31 @@ mod tests {
     }
 
     #[test]
+    fn a_value_set_on_several_effects_is_a_separate_copy_in_each() {
+        // VIX-4065, `SetValue_SerializableType_GivesEachComponentItsOwnCopy`: every member arrives, and editing one effect's copy leaves the others.
+        let mut f = fixture();
+        let a = f.add("Pulse");
+        let b = f.add("Pulse");
+        let mut edits = PanelEdits::default();
+        let points = vec![(0.0, 10.0), (40.0, 80.0), (100.0, 20.0)];
+        f.session.libraries_changed(crate::library_links::Libraries {
+            curves: vixen_io::CurveLibrary { curves: vec![("Ramp".to_string(), Curve::from_points(points.clone()))] },
+            gradients: Default::default(),
+        });
+        let mut linked = Curve::from_points(points);
+        linked.library_reference_name = "Ramp".to_string();
+        let key = RowKey::top("LevelCurve");
+        let outcome = commit(&mut f.session, &mut edits, &[a, b], &key, ShownValue::Curve(linked.clone()), CommitOptions::default());
+        assert!(matches!(outcome, CommitOutcome::Committed { .. }));
+        for id in [a, b] {
+            assert_eq!(f.session.effect(id).unwrap().node.params.curve("LevelCurve"), linked);
+        }
+        commit(&mut f.session, &mut edits, &[a], &key, ShownValue::Curve(Curve::flat(70.0)), CommitOptions::default());
+        assert_eq!(f.session.effect(a).unwrap().node.params.curve("LevelCurve"), Curve::flat(70.0));
+        assert_eq!(f.session.effect(b).unwrap().node.params.curve("LevelCurve"), linked);
+    }
+
+    #[test]
     fn gain_converts_and_a_write_that_stores_nothing_new_is_no_step() {
         let mut f = fixture();
         let id = f.add("Vertical Meter");
