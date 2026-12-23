@@ -144,6 +144,38 @@
    "action": "hook",
    "name": "studio.preview3d",
    "path": [
+    "view",
+    "Living room"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "picture",
+    "living-room-dark"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "view",
+    "From the couch"
+   ]
+  },
+  {
+   "action": "wait",
+   "seconds": 0.4
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
     "picture",
     "dark"
    ]
@@ -166,19 +198,7 @@
    "name": "studio.preview3d",
    "path": [
     "picture",
-    "playing-1"
-   ]
-  },
-  {
-   "action": "wait",
-   "seconds": 1.5
-  },
-  {
-   "action": "hook",
-   "name": "studio.preview3d",
-   "path": [
-    "picture",
-    "playing-2"
+    "playing"
    ]
   },
   {

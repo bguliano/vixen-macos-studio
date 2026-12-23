@@ -22,6 +22,21 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ["SystemData/SystemConfig.xml", "SystemData/ModuleStore.xml"]
+# Pictures taken 1.5 s apart while the song plays. What the bulbs and the lamp follow is dark for much of it, so one moment proves nothing.
+MOMENTS = {"playing": 13, "living-room": 13}
+
+
+def spread(steps: list) -> list:
+    """The steps, with each picture in MOMENTS taken that many times, as <name>-0, <name>-1 and so on."""
+    spread = []
+    for step in steps:
+        path = step.get("path") or []
+        if path[:1] == ["picture"] and path[1] in MOMENTS:
+            for i in range(MOMENTS[path[1]]):
+                spread += [dict(step, path=["picture", f"{path[1]}-{i}"]), {"action": "wait", "seconds": 1.5}]
+        else:
+            spread.append(step)
+    return spread
 
 
 def run(app: Path, show: Path) -> Path:
@@ -30,7 +45,8 @@ def run(app: Path, show: Path) -> Path:
     out.mkdir(parents=True)
     subprocess.run(["cp", "-cR", str(show), str(profile)], check=True)
     script = work / "script.json"
-    script.write_text((ROOT / "scripts/ui/studio-preview3d.json").read_text().replace("@PROFILE@", str(profile)))
+    steps = json.loads((ROOT / "scripts/ui/studio-preview3d.json").read_text().replace("@PROFILE@", str(profile)))["steps"]
+    script.write_text(json.dumps({"steps": spread(steps)}))
     env = dict(os.environ, VIXEN_MUTE="1", VIXEN_DATA=str(profile), VIXEN_UI_TEST=str(script), VIXEN_UI_TEST_OUT=str(out),
                VIXEN_PREVIEW_READ_PIXELS="1")
     with (work / "app.log").open("w") as log:
@@ -70,9 +86,11 @@ def check(work: Path, show: Path) -> None:
     assert "linked=5" in linked and "undo=Link 3D Light" in linked, linked
     assert all("error=none" in s and "notice=-" in s for s in states), states
     total = {name: sum(mean) for name, mean in light.items()}
-    assert max(total["playing-1"], total["playing-2"]) > total["dark"] + 3, total
-    assert light["playing-1"] != light["playing-2"], light
-    assert total["stopped"] < total["living-room"] - 0.5, total
+    playing, living = ([f"{name}-{i}" for i in range(count)] for name, count in MOMENTS.items())
+    assert max(total[p] for p in playing) > total["dark"] + 3, total
+    assert len({tuple(light[p]) for p in playing}) > 1, light
+    assert max(total[p] for p in living) > total["stopped"] + 0.5, total
+    assert abs(total["stopped"] - total["living-room-dark"]) < 0.1, total
     assert total["ambient-0"] < total["ambient-undone"] - 3, total
     assert light["ambient-redone"] == light["ambient-0"], light
     assert " linked to " in reports[0] and reports[0] != reports[1], reports
