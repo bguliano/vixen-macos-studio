@@ -33,6 +33,9 @@ pub mod taste;
 #[path = "studio_bar_report.rs"]
 pub mod bar_report;
 
+#[path = "studio_motion_report.rs"]
+pub mod motion_report;
+
 #[path = "studio_room_report.rs"]
 pub mod room_report;
 
@@ -777,7 +780,7 @@ pub fn analyze(
                 if group.lights() == 0 { Err("compareScope has no lights".to_string()) } else { Ok(group) }
             })
             .transpose()?;
-        out["barReport"] = bar_report::report(&mut renderer, (&times, &brightness), &groups[0], compare.as_ref(), &bars)?;
+        out["barReport"] = bar_report::report(&mut renderer, (range.start_ms, range.end_ms), (&times, &brightness), &groups[0], compare.as_ref(), &bars)?;
     }
     if let Some(room) = room {
         measure_room(core, &mut renderer, &room.lamps, room.prop.as_ref());

@@ -1996,6 +1996,8 @@ fn render_analyze(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Valu
             color_distance: number("colorMatchDistance", 0.35, 0.01, 2.0)? as f32,
             gaps: crate::studio_preview::bar_report::short_gaps(boundaries, 1000.0 / fps),
             lit: input.dark.level,
+            note_min: number("noteMin", 0.2, 0.0, 1.0)?,
+            max_flashes: number("maxFlashesPerSec", crate::studio_preview::room_report::MAX_FLASHES as f64, 1.0, 10.0)? as usize,
         };
         Some((input, compare))
     } else {
@@ -2006,7 +2008,9 @@ fn render_analyze(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Valu
     };
     let room = match a.get("room") {
         Some(_) => Some(room_input(core, shared, a, start, end, &input)?),
-        None => match ["noteMarks", "noteMin", "minChangeMs", "maxFlashesPerSec", "stillMs"].into_iter().find(|k| a.get(k).is_some()) {
+        None => match ["noteMarks", "minChangeMs", "stillMs", "noteMin", "maxFlashesPerSec"].into_iter().find(|k| a.get(k).is_some()) {
+            Some("noteMin" | "maxFlashesPerSec") if a["bars"] == true => None,
+            Some(k @ ("noteMin" | "maxFlashesPerSec")) => return Err(format!("{k} needs bars:true or room")),
             Some(k) => return Err(format!("{k} needs room")),
             None => None,
         },

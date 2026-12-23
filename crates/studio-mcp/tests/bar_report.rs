@@ -174,6 +174,49 @@ fn bar_report_finds_what_each_bar_gets_wrong() {
     let silent = call!("sequence_create", json!({"lengthMs":4000}))["sequenceId"].clone();
     assert!(try_call("render_analyze", json!({"sequenceId":silent,"previewId":preview,"bars":true})).unwrap_err().contains("no audio"));
 
+    // #85: does the light move with the notes or only get brighter, flashes per second, and can you follow it. Bars 1 and
+    // 2 blink the whole tree on the beats; 3 jumps between its halves, 4 does the same upside down; 5 strobes; 6 is
+    // steady under notes; 7 and 8 stay dark.
+    let alive = call!("sequence_create", json!({"lengthMs":17000,"media":"bars.wav"}))["sequenceId"].clone();
+    call!("sequence_beat_grid", json!({"sequenceId":alive,"action":"write","beatsMs":beats}));
+    let half = |upper: bool, start: f64| {
+        json!({"op":"add","typeId":pulse,"targetRegion":{"elementId":tree,"heightPct":if upper { [51, 100] } else { [0, 49] }},"startMs":start,"durationMs":500.0,"params":{"LevelCurve":[[0,100],[100,100]],"ColorGradient":["#ff0000"]}})
+    };
+    let mut ops: Vec<Value> = (0..8).map(|i| flat(&tree, 500.0 + i as f64 * 500.0, 200.0, "#ff0000", 100.0)).collect();
+    ops.extend((0..4).map(|i| half(i % 2 == 1, 4500.0 + i as f64 * 500.0)));
+    ops.extend((0..4).map(|i| half(i % 2 == 0, 6500.0 + i as f64 * 500.0)));
+    ops.extend((0..10).map(|i| flat(&tree, 8500.0 + i as f64 * 200.0, 100.0, "#ff0000", 100.0)));
+    ops.push(flat(&tree, 10500.0, 2000.0, "#ff0000", 100.0));
+    call!("effects_batch", json!({"sequenceId":alive,"ops":ops}));
+    let result = call!("render_analyze", json!({"sequenceId":alive,"previewId":preview,"scope":tree,"bars":true}));
+    let report = &result["barReport"];
+    let bars = report["bars"].as_array().unwrap();
+    let answers = |i: usize| ["moved", "pumped", "nothing"].map(|k| bars[i]["answers"][k].as_u64().unwrap());
+    assert_eq!(answers(1), [0, 4, 0], "the same picture on every beat only pumps: {}", bars[1]);
+    assert_eq!((answers(2), answers(3)), ([4, 0, 0], [3, 0, 1]), "{report}");
+    assert_eq!(bars[3]["unanswered"], json!([0]), "bar 4 starts with the half bar 3 ended on: {}", bars[3]);
+    assert_eq!((&bars[2]["flashes"], &bars[3]["flashes"]), (&json!(1), &json!(0)), "back from the dark is a flash, one half ending as the other starts isn't: {report}");
+    assert_eq!((answers(6), &bars[6]["unanswered"]), ([0, 0, 4], &json!([0, 4, 8, 12])), "{}", bars[6]);
+    let shares: f64 = ["moved", "pumped", "nothing"].iter().map(|k| report["answers"][*k].as_f64().unwrap()).sum();
+    assert!(report["answers"]["notes"].as_u64().unwrap() >= 32 && (shares - 1.0).abs() < 0.02, "{}", report["answers"]);
+    // Five flashes a second in bar 5, two in bars 1 and 2.
+    assert_eq!(report["flashes"]["peakPerSec"], 5, "{}", report["flashes"]);
+    let over = report["flashes"]["over"].as_array().unwrap();
+    assert!(over.len() == 1 && over[0]["bars"][0] == 5, "{}", report["flashes"]);
+    let flashing = |i: usize| bars[i]["flags"].as_array().unwrap().iter().any(|f| f == "flashes");
+    assert!(flashing(4) && !flashing(0) && !flashing(1) && !flashing(2) && !flashing(3), "{report}");
+    // Bar 2 repeats bar 1, 4 mirrors 3; 3 leaps on every beat but may start with its light coming from the dark.
+    assert_eq!((&bars[1]["known"], &bars[1]["like"]["bar"], &bars[1]["look"]), (&json!(true), &json!(1), &json!(1)), "{}", bars[1]);
+    assert_eq!((&bars[3]["known"], &bars[3]["like"]["bar"], &bars[3]["like"]["mirrored"]), (&json!(true), &json!(3), &json!(true)), "{}", bars[3]);
+    assert_eq!((&bars[0]["known"], &bars[0]["like"], &bars[2]["known"]), (&json!(false), &Value::Null, &json!(false)), "{report}");
+    assert_eq!((&bars[2]["leaps"], &bars[1]["leaps"]), (&json!(3), &json!(0)), "{report}");
+    let new: Vec<&Value> = report["flow"]["newBars"].as_array().unwrap().iter().map(|b| &b["bar"]).collect();
+    assert!(new.contains(&&json!(1)) && new.contains(&&json!(3)) && !new.contains(&&json!(4)), "{}", report["flow"]);
+    assert_eq!((&result["flags"].get("flashes"), report["flags"]["flashes"].as_u64().unwrap() >= 1), (&None, true), "the report keeps its own flags");
+    let lenient = call!("render_analyze", json!({"sequenceId":alive,"previewId":preview,"scope":tree,"bars":true,"maxFlashesPerSec":5}));
+    assert_eq!(lenient["barReport"]["flags"]["flashes"], 0, "{lenient}");
+    assert!(try_call("render_analyze", json!({"sequenceId":alive,"previewId":preview,"maxFlashesPerSec":5})).unwrap_err().contains("bars:true or room"));
+
     // One row per bar, 16 frames each.
     let sheet = call!("preview_sheet", json!({"sequenceId":sequence,"previewId":preview,"startMs":500,"endMs":8500,"byBar":true,"file":"bars.png","confirm":true}));
     assert_eq!((&sheet["rows"], &sheet["columns"], &sheet["tiles"]), (&json!(4), &json!(16), &json!(64)), "{sheet}");

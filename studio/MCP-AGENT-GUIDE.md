@@ -50,7 +50,10 @@ and none of them restricts what you can still do by hand.
     what it flags: `preview_section_sheet` (key moments of every section in one image), `preview_sheet` (a contact
     sheet of a span) or `preview_video`. **Bar by bar:** `bars:true` adds `barReport`: which bars ignore the notes
     (`follow`, with the notes and the light on each step as text), one-frame dips, loud bars lit dimly, and with
-    `compareScope` whether the room lights show the tree's colour. `preview_sheet` `byBar:true` draws the same bars, one
+    `compareScope` whether the room lights show the tree's colour. Read three more numbers there: `answers` (aim for
+    mostly `moved`; mostly `pumped` is one pattern flickering in place), `flashes` (never more than 3 in a second) and
+    `flow` (few bars `known` and many `leapsPerBar` look random; `newBars` should fall where the music changes).
+    `preview_sheet` `byBar:true` draws the same bars, one
     per row.
 11. **Save: `sequence_save`** with `confirm:true`, and a `label` for milestones (`sequence_versions`,
     `sequence_version_restore`).
@@ -80,7 +83,7 @@ and none of them restricts what you can still do by hand.
 | Rebuild one section without losing hand edits | `section_rebuild`, `build_edits`, `build_tag` |
 | The whole sequence in one read, with problems | `sequence_summary` |
 | Taste checks on the rendered show | `render_analyze`, `sequence_activity` |
-| Does the light follow the music, bar by bar | `render_analyze` `bars:true`, `preview_sheet` `byBar:true` |
+| Does the light follow the music, bar by bar; does it move or only get brighter; can you follow it | `render_analyze` `bars:true`, `preview_sheet` `byBar:true` |
 | See it | `preview_section_sheet`, `preview_sheet`, `preview_video`, `preview_frame`, `effect_gallery` |
 | Port an old show | `effects_port_from_sequence`, `marks_import_from_sequence` |
 

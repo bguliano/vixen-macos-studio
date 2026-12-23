@@ -1,7 +1,7 @@
 //! render_analyze's bar report (#78): how the rendered lights follow the song, bar by bar on music_rhythm's grid. Light
 //! added per step against the notes on it, one-frame dips, loudness against brightness, and whether two targets show the
 //! same main colour. All of it comes from the schedule's colours, not a decoded video.
-use super::{activity::Group, taste, timestamp, Renderer};
+use super::{activity::Group, motion_report, taste, timestamp, Renderer};
 use crate::studio_display::cancel;
 use serde_json::{json, Value};
 
@@ -32,6 +32,10 @@ pub struct Input {
     pub gaps: Vec<(f64, f64)>,
     /// The level at which a light's colour counts.
     pub lit: f32,
+    /// The weakest note the light should answer, 0 to 1.
+    pub note_min: f64,
+    /// More whole-prop flashes in a second than this are flagged.
+    pub max_flashes: usize,
 }
 
 /// Frames sampled per step of a bar, so a step's light doesn't depend on fps.
@@ -201,8 +205,8 @@ fn measure(renderer: &mut Renderer, bar: &SongBar, scope: &Group, compare: Optio
     Ok(Measured { added, brightness: sum / f64::from(frames.max(1)), halves })
 }
 
-/// The report on `scope`, with `frames` (times and mean levels) the frames render_analyze already sampled.
-pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, compare: Option<&Group>, input: &Input) -> Result<Value, String> {
+/// The report on `scope` over `span` (ms), with `frames` (times and mean levels) the frames render_analyze already sampled.
+pub fn report(renderer: &mut Renderer, span: (f64, f64), frames: (&[f64], &[f32]), scope: &Group, compare: Option<&Group>, input: &Input) -> Result<Value, String> {
     let mut dips = frame_dips(frames.0, frames.1);
     let frame = frames.0.windows(2).next().map_or(50.0, |w| w[1] - w[0]);
     let mut colors = Vec::new();
@@ -224,6 +228,8 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
     dips.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
 
     let measured = input.bars.iter().map(|bar| measure(renderer, bar, scope, compare, input.lit)).collect::<Result<Vec<_>, _>>()?;
+    let thresholds = motion_report::Thresholds { note_min: input.note_min, max_flashes: input.max_flashes, lit: input.lit };
+    let motion = motion_report::measure(renderer, span.0, span.1, scope, &input.bars, &thresholds)?;
     let mut levels: Vec<f64> = measured.iter().map(|m| m.brightness).collect();
     levels.sort_by(f64::total_cmp);
     let bright = levels.get(levels.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.0);
@@ -236,7 +242,8 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
         .bars
         .iter()
         .zip(&measured)
-        .map(|(bar, m)| {
+        .zip(motion.bars.into_iter().zip(&motion.flashing))
+        .map(|((bar, m), (moves, &flashing))| {
             let mut flags = Vec::new();
             let score = follow(&m.added, &bar.notes);
             if let Some(score) = score {
@@ -254,6 +261,9 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
                 flags.push("loudButDim");
                 dim += 1;
             }
+            if flashing {
+                flags.push("flashes");
+            }
             let mut row = json!({
                 "bar": bar.number,
                 "startMs": round(bar.start, 0),
@@ -268,6 +278,9 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
                 "brightness": round(m.brightness, 3),
                 "dips": count,
             });
+            for (key, value) in moves {
+                row[key] = value;
+            }
             if compare.is_some() {
                 let mut off = false;
                 row["colors"] = json!(m
@@ -299,7 +312,7 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
         "followMean": mean,
         "lowestFollow": scores.iter().take(LOWEST).map(|(bar, s)| json!({"bar": bar, "follow": round(*s, 2)})).collect::<Vec<_>>(),
         "brightLevel": round(bright, 3),
-        "flags": {"lowFollow": low, "dips": dips.len(), "loudButDim": dim},
+        "flags": {"lowFollow": low, "dips": dips.len(), "loudButDim": dim, "flashes": motion.flashing.iter().filter(|f| **f).count()},
         "dips": dips.iter().take(MAX_DIPS).map(|d| {
             let mut row = json!({"timeMs": round(d.time_ms, 1), "time": timestamp(d.time_ms), "bar": bar_of(d.time_ms), "brightness": round(d.level, 3), "around": round(d.around, 3)});
             if let Some(gap) = d.gap_ms {
@@ -308,8 +321,11 @@ pub fn report(renderer: &mut Renderer, frames: (&[f64], &[f32]), scope: &Group, 
             row
         }).collect::<Vec<_>>(),
         "bars": rows,
-        "thresholds": {"followMin": input.follow_min, "loud": LOUD, "dimShare": DIM_SHARE},
+        "thresholds": {"followMin": input.follow_min, "loud": LOUD, "dimShare": DIM_SHARE, "noteMin": input.note_min, "maxFlashesPerSec": input.max_flashes},
     });
+    for (key, value) in motion.overall {
+        out[key] = value;
+    }
     if let Some(compare) = compare {
         out["compareScope"] = json!({"id": compare.id.map(|id| id.to_string()), "name": compare.name, "lights": compare.lights()});
         out["flags"]["colorMismatch"] = json!(mismatched);
