@@ -75,6 +75,7 @@ and none of them restricts what you can still do by hand.
 | Brightness that follows the song's loudness | `effects_edit` `levelFromEnergy` |
 | A Curtain, Wipe or other curve that follows the tune's height | `effect_curve_from_melody` |
 | A curve that follows a violin's or voice's slides and vibrato | `music_melody` `include:["pitch"]`, then `effect_curve_from_melody` `shape:"pitch"` |
+| A few single lamps around a main prop | `room_move`; check with `render_analyze` `room`, look with `preview_sheet` `room` |
 | What is on at a moment | `effects_find` with `range:[t, t+1]`, `match:"overlaps"` |
 | Rebuild one section without losing hand edits | `section_rebuild`, `build_edits`, `build_tag` |
 | The whole sequence in one read, with problems | `sequence_summary` |

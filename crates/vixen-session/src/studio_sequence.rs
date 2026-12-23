@@ -32,6 +32,8 @@ mod melody_curve;
 mod beat_grid;
 #[path = "studio_step_effects.rs"]
 mod step_effects;
+#[path = "studio_room_moves.rs"]
+mod room_moves;
 #[path = "studio_motifs.rs"]
 mod motifs;
 #[path = "studio_library.rs"]
@@ -731,6 +733,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
         "sequence_palette" => seq_palette::execute(&mut s, a, agent)?,
         "effects_on_marks" => return mark_effects::effects_on_marks(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_step" => return step_effects::effect_step(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
+        "room_move" => return room_moves::execute(core, &mut s, a, agent).map(|v| unlit::warn(&s, seq_palette::warn(&s, v, &[]))),
         "motif_place" => return motifs::place(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effects_find" => return passages::find(core, &s, a),
         "effects_edit" => return passages::edit(core, &mut s, a, agent),
@@ -1652,6 +1655,17 @@ fn preview_range(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, name: &st
         let whole = |k: &str, default: u32, range: std::ops::RangeInclusive<u32>| {
             a.get(k).map_or(Some(default), |v| v.as_u64().and_then(|n| u32::try_from(n).ok())).filter(|n| range.contains(n)).ok_or(format!("{k} must be a whole number in {}..{}", range.start(), range.end()))
         };
+        if a.get("room").is_some() {
+            if let Some(k) = ["byBar", "framesPerBar", "barOffsetMs", "cols", "fps", "tileWidth", "glow"].into_iter().find(|k| a.get(k).is_some()) {
+                return Err(format!("{k} doesn't apply to a room timeline"));
+            }
+            let (lamps, prop) = room_elements(core, a)?;
+            let row_ms = a.get("rowMs").map_or(Some(10_000.0), Value::as_f64).filter(|v| (1000.0..=60_000.0).contains(v)).ok_or("rowMs must be a number in 1000..60000")?;
+            return crate::studio_preview::room_sheet(core, shared, &range, &lamps, prop.as_ref(), row_ms, &path);
+        }
+        if a.get("rowMs").is_some() {
+            return Err("rowMs needs room".into());
+        }
         if a["byBar"] == true {
             if a.get("cols").is_some() || a.get("fps").is_some() {
                 return Err("byBar draws one row per bar: give framesPerBar, not cols or fps".into());
@@ -1757,6 +1771,49 @@ fn element_and_below(core: &AppCore, target: Uuid) -> Result<(String, std::colle
         .filter_map(|n| system.tree.node(n).element_id)
         .collect();
     Ok((system.tree.node(node).name.clone(), elements))
+}
+
+/// The `room` argument's lamps and prop, each with everything under it.
+fn room_elements(core: &AppCore, a: &Value) -> Result<(Vec<crate::studio_preview::room_report::Element>, Option<crate::studio_preview::room_report::Element>), String> {
+    let room = room_moves::room(core, a)?;
+    let below = |(id, _): (Uuid, String)| element_and_below(core, id).map(|(name, under)| (id, name, under));
+    Ok((room.lamps.into_iter().map(below).collect::<Result<_, _>>()?, room.prop.map(below).transpose()?))
+}
+
+/// render_analyze's room: its lamps and prop, and the notes their changes are held against.
+fn room_input(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, start: f64, end: f64, taste: &crate::studio_preview::taste::Input) -> Result<crate::studio_preview::room_report::Input, String> {
+    use crate::studio_preview::room_report;
+    let (lamps, prop) = room_elements(core, a)?;
+    let number = |k: &str, default: f64| a.get(k).and_then(Value::as_f64).unwrap_or(default);
+    let notes = match a.get("noteMarks").and_then(Value::as_array) {
+        Some(list) => {
+            let s = shared.lock();
+            let found = list.iter().map(|n| mark_effects::collection(&s, n.as_str().unwrap_or_default(), "noteMarks")).collect::<Result<Vec<_>, _>>()?;
+            let mut times: Vec<f64> = found.iter().flat_map(|c| c.marks.iter().map(|m| m.start_time.total_ms())).collect();
+            times.sort_by(f64::total_cmp);
+            Some((times, found.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")))
+        }
+        None => {
+            let media = mark_effects::sequence_audio(&shared.lock());
+            let _turn = turn(&core.studio_display.analysis_gate)?;
+            media.map(|m| rhythm::song_notes(core, &m, number("noteMin", 0.2)).map(|notes| (notes, format!("onsets of {m}")))).transpose()?
+        }
+    };
+    let boundaries = shared.lock().effects().flat_map(|e| [e.node.start.total_ms(), e.end().total_ms()]).filter(|t| *t > start && *t < end).collect();
+    Ok(room_report::Input {
+        lamps,
+        prop,
+        notes,
+        tolerance_ms: taste.tolerance_ms,
+        off_note_max: taste.off_mark_max,
+        min_change_ms: number("minChangeMs", room_report::MIN_CHANGE_MS),
+        max_flashes: a.get("maxFlashesPerSec").and_then(Value::as_u64).map_or(room_report::MAX_FLASHES, |n| n as usize),
+        still_ms: number("stillMs", 4000.0),
+        color_distance: number("colorMatchDistance", 0.35) as f32,
+        change: taste.change,
+        lit: taste.dark.level,
+        gaps: crate::studio_preview::bar_report::short_gaps(boundaries, 25.0),
+    })
 }
 
 /// sequence_activity: how much of a preview, and of chosen props, is lit across a span, and where it goes dark.
@@ -1942,12 +1999,19 @@ fn render_analyze(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Valu
         };
         Some((input, compare))
     } else {
-        if let Some(k) = ["barOffsetMs", "followMin", "compareScope", "colorMatchDistance"].into_iter().find(|k| a.get(k).is_some()) {
+        if let Some(k) = ["barOffsetMs", "followMin", "compareScope", "colorMatchDistance"].into_iter().find(|k| a.get(k).is_some() && !(*k == "colorMatchDistance" && a.get("room").is_some())) {
             return Err(format!("{k} needs bars:true"));
         }
         None
     };
-    let mut report = crate::studio_preview::analyze(core, shared, &range, scope, &elements, &input, bars)?;
+    let room = match a.get("room") {
+        Some(_) => Some(room_input(core, shared, a, start, end, &input)?),
+        None => match ["noteMarks", "noteMin", "minChangeMs", "maxFlashesPerSec", "stillMs"].into_iter().find(|k| a.get(k).is_some()) {
+            Some(k) => return Err(format!("{k} needs room")),
+            None => None,
+        },
+    };
+    let mut report = crate::studio_preview::analyze(core, shared, &range, scope, &elements, &input, bars, room)?;
     report["paletteFrom"] = json!(palette_from);
     Ok(report)
 }
@@ -2033,8 +2097,8 @@ pub fn tools() -> Vec<Value> {
         ("preview_frame","Render real preview light geometry at a sequence time to a PNG inspection frame. Omits background/fixture beams. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"timeMs":number,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","timeMs","file","confirm"],false),
         ("preview_video","Render a sequence span as a video of the preview's lights, with the sequence audio for that span as AAC, under profile Export. One call replaces a preview_frame per frame plus ffmpeg. Defaults: whole sequence, 25 fps, audio on, glow off, the app's own GPU preview renderer (antialiased lights and background artwork, as the preview window draws them; renderer cpu gives inspection frames), scale 2 (pixels per preview unit, drawn at that size, not upscaled; less when that would pass the 4096x2304 H.264 limit; or give width and/or height for the largest scale that fits), the whole preview canvas (fit an element id to frame its lights with padding preview units around them, or crop a preview rectangle), H.264 High at quality high in .mp4 or .mov (standard, high or max; or bitrateKbps). codec prores writes a ProRes 4444 .mov master. At most 4096 px a side. Up to 15 minutes. Also reports dark: the stretches of at least 1 s where under 5% of the preview's lights are at 10% or brighter (sequence_activity measures other thresholds and single props). Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"startMs":number,"endMs":number,"fps":{"type":"integer","minimum":1,"maximum":60},"withAudio":boolean,"glow":boolean,"renderer":{"type":"string","enum":["gpu","cpu"]},"scale":{"type":"number","minimum":0.1,"maximum":4},"width":{"type":"integer","minimum":16,"maximum":4096},"height":{"type":"integer","minimum":16,"maximum":4096},"fit":string,"padding":{"type":"number","minimum":0,"maximum":2000},"crop":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},"codec":{"type":"string","enum":["h264","prores"]},"quality":{"type":"string","enum":["standard","high","max"]},"bitrateKbps":{"type":"integer","minimum":500,"maximum":200000},"file":string,"confirm":boolean}),vec!["sequenceId","previewId","file","confirm"],false),
         ("sequence_activity","Measure dead air without rendering a video: the share of a preview's linked lights lit (at level or brighter, 0 to 1, a light's brightest channel as the preview draws it, so a red tree is lit) at every frame of a span, from the rendered schedule's exact intensities. Returns lit min/mean/max and dark: every stretch of at least minMs where fewer than minLit of the lights are lit (startMs, endMs, durationMs, meanLit, peakLit), plus darkMs in total. elements (element or group ids) adds the same per prop, measured on its lights in this preview; series adds the lit share of every frame. Defaults: whole sequence, 20 fps, level 0.1, minLit 0.05, minMs 1000. preview_video reports the same dark stretches for the whole preview at the defaults.",json!({"sequenceId":string,"previewId":string,"startMs":number,"endMs":number,"fps":{"type":"number","minimum":0.5,"maximum":100},"level":{"type":"number","minimum":0,"maximum":1},"minLit":{"type":"number","minimum":0,"maximum":1},"minMs":{"type":"number","minimum":0,"maximum":600000},"elements":{"type":"array","items":string,"maxItems":64},"series":boolean}),vec!["sequenceId","previewId"],true),
-        ("render_analyze",crate::studio_preview::taste::DESCRIPTION,crate::studio_preview::taste::schema(),vec!["sequenceId","previewId"],true),
-        ("preview_sheet","Render a sequence span as one PNG contact sheet under profile Export: frames every 1/fps seconds tiled left to right, top to bottom, each captioned with its m:ss.cc time. A cheap way to review 10-20 s for dead air, mush or off-beat motion. Defaults: 2 fps, 8 columns, 160 px tiles. At most 400 tiles. byBar:true draws one row per bar of the song instead (music_rhythm's bars, or the sequence's Beat Grid; barOffsetMs shifts them), framesPerBar frames each (default 16, so a tile is a 16th), headed by bar number, section and span: a row reads like a bar of music. It needs the sequence's audio, takes no cols or fps, and defaults to 96 px tiles; the PNG is at most 8192 px a side, so a whole song takes a few sheets. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"startMs":number,"endMs":number,"fps":{"type":"number","minimum":0.1,"maximum":30},"cols":{"type":"integer","minimum":1,"maximum":30},"byBar":boolean,"framesPerBar":{"type":"integer","minimum":2,"maximum":32},"barOffsetMs":{"type":"number","minimum":-2000,"maximum":2000},"tileWidth":{"type":"integer","minimum":64,"maximum":640},"glow":boolean,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","startMs","endMs","file","confirm"],false),
+        ("render_analyze",crate::studio_preview::taste::DESCRIPTION,{let mut p=crate::studio_preview::taste::schema();p["room"]=room_moves::room_schema();p},vec!["sequenceId","previewId"],true),
+        ("preview_sheet","Render a sequence span as one PNG contact sheet under profile Export: frames every 1/fps seconds tiled left to right, top to bottom, each captioned with its m:ss.cc time. A cheap way to review 10-20 s for dead air, mush or off-beat motion. Defaults: 2 fps, 8 columns, 160 px tiles. At most 400 tiles. byBar:true draws one row per bar of the song instead (music_rhythm's bars, or the sequence's Beat Grid; barOffsetMs shifts them), framesPerBar frames each (default 16, so a tile is a 16th), headed by bar number, section and span: a row reads like a bar of music. It needs the sequence's audio, takes no cols or fps, and defaults to 96 px tiles; the PNG is at most 8192 px a side, so a whole song takes a few sheets. room (as room_move takes it) draws a timeline instead: the prop's lit colours by height over time, above one strip per lamp in room order, with a tick every second and rowMs of the song per row (default 10000); the lamps needn't be in the preview, the prop must be. It takes none of the tile options. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"startMs":number,"endMs":number,"fps":{"type":"number","minimum":0.1,"maximum":30},"cols":{"type":"integer","minimum":1,"maximum":30},"byBar":boolean,"framesPerBar":{"type":"integer","minimum":2,"maximum":32},"room":room_moves::room_schema(),"rowMs":{"type":"number","minimum":1000,"maximum":60000},"barOffsetMs":{"type":"number","minimum":-2000,"maximum":2000},"tileWidth":{"type":"integer","minimum":64,"maximum":640},"glow":boolean,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","startMs","endMs","file","confirm"],false),
         ("preview_section_sheet","Render key moments of every section as one PNG under profile Export: one row per section (the marks of sectionsCollection, default Sections, as sequence_section_marks writes them), headed by the section name and its m:ss.cc span, with perSection frames evenly spaced from the section start, each captioned with its time. Review a whole show in one image instead of a preview_sheet per span. sections picks some by name or pattern (\"Chorus*\"). Defaults: 6 per section, 160 px tiles. At most 64 sections. Requires confirmed output filename.",json!({"sequenceId":string,"previewId":string,"sections":{"anyOf":[{"type":"string","minLength":1},{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":64}],"examples":["Chorus*"]},"sectionsCollection":{"type":"string","minLength":1,"maxLength":256,"examples":["Sections"]},"perSection":{"type":"integer","minimum":1,"maximum":16},"tileWidth":{"type":"integer","minimum":64,"maximum":640},"glow":boolean,"file":string,"confirm":boolean}),vec!["sequenceId","previewId","file","confirm"],false),
         ("music_analyze","Analyze actual profile media with Vixen's beat/bar tracker and per-band spectral-flux onsets; returns millisecond beats, bars, tempo, onsets with bar/16th slots and a per-bar slot-strength grid. Assumes 4/4; no playback. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps onsets within 5 ms of music_rhythm's 16th grid onto it; each moved onset gets snapMs and the result gains gridAlignment. With sequenceId, a \"Beat Grid\" written with sequence_beat_grid for that sequence's audio replaces the tracker's beats and bars (beatSource says which).",json!({"media":string,"sequenceId":string,"onsetMode":rhythm::onset_mode_schema()}),vec!["media"],true),
         ("sequence_create","Create a new in-memory sequence with optional profile audio; never plays sound. Its sequenceId changes to the file's after sequence_save (the old one keeps working).",json!({"lengthMs":number,"media":string}),vec!["lengthMs"],false),
@@ -2058,6 +2122,7 @@ pub fn tools() -> Vec<Value> {
         ("sequence_onset_marks","Detect per-band spectral-flux onsets (as music_analyze) in the sequence's audio, or media, and add them as mark collections in one undo step: one per band, named \"<prefix> - low\", \"- mid\" and \"- high\" (prefix default \"Onsets\"). Each mark's text is the hit's strength, 0..1 with two decimals, so the rhythm shows on the timeline and can be hand-edited (move, delete or add marks; retype a strength) before effects_on_marks places effects on it. bands picks which bands to add (default all three); minStrength drops weaker hits (default 0). Onset times are estimates, typically within 10 ms. onsetMode \"aligned\" (opt-in; default \"classic\") times low-band onsets to the hit's attack, drops low picks where the bass is near silent and snaps marks within 5 ms of music_rhythm's 16th grid onto it (the sequence's \"Beat Grid\" from sequence_beat_grid when it has one), and returns gridAlignment. Returns each collection's id, name, band and mark count.",json!({"sequenceId":string,"media":string,"bands":{"type":"array","items":{"type":"string","enum":["low","mid","high"]},"minItems":1,"maxItems":3},"minStrength":{"type":"number","minimum":0,"maximum":1},"prefix":string,"onsetMode":rhythm::onset_mode_schema()}),vec!["sequenceId"],false),
         ("effects_on_marks",mark_effects::DESCRIPTION,mark_effects::schema(),vec!["sequenceId","markCollection","template"],false),
         ("effect_step",step_effects::DESCRIPTION,step_effects::schema(),vec!["sequenceId","mode","segments"],false),
+        ("room_move",room_moves::DESCRIPTION,room_moves::schema(),vec!["sequenceId","room","move"],false),
         ("effect_curve_from_melody",melody_curve::DESCRIPTION,melody_curve::schema(),vec!["sequenceId","effectIds"],false),
         ("motif_place",motifs::PLACE_DESCRIPTION,motifs::place_schema(),vec!["sequenceId","markCollection","targetSets"],false),
         ("motif_list",motifs::LIST_DESCRIPTION,json!({}),vec![],true),

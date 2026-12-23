@@ -156,7 +156,7 @@ fn segments(core: &AppCore, a: &Value) -> Result<Segments, String> {
 }
 
 /// The step times, sorted and deduplicated, and how many were dropped (below minStrength, past the cut).
-fn step_times(s: &SequenceSession, a: &Value, length: f64) -> Result<(Vec<f64>, f64, usize), String> {
+pub(super) fn step_times(s: &SequenceSession, a: &Value, length: f64) -> Result<(Vec<f64>, f64, usize), String> {
     if a.get("markCollection").is_some() == a.get("stepsMs").is_some() {
         return Err("Give exactly one of markCollection or stepsMs".into());
     }

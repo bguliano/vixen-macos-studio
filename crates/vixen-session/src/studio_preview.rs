@@ -33,6 +33,9 @@ pub mod taste;
 #[path = "studio_bar_report.rs"]
 pub mod bar_report;
 
+#[path = "studio_room_report.rs"]
+pub mod room_report;
+
 const OMITTED: [&str; 3] = ["background artwork", "fixture beams", "GPU antialiasing"];
 const GPU_OMITTED: [&str; 1] = ["fixture beams"];
 
@@ -742,7 +745,7 @@ pub fn activity(
 
 /// render_analyze: dark stretches, change rate ("spazzing"), changes off the marks and colours per section, over the
 /// preview (or `scope`'s lights in it) and each of `elements`; with `bars`, how they follow the song bar by bar, and
-/// whether the lights of the element beside it show the same colours. The session lock is held only to render effects.
+/// whether the lights of the element beside it show the same colours; with `room`, what its lamps do. The session lock is held only to render effects.
 pub fn analyze(
     core: &AppCore,
     shared: &Arc<Mutex<SequenceSession>>,
@@ -751,6 +754,7 @@ pub fn analyze(
     elements: &[(Uuid, String, HashSet<Uuid>)],
     input: &taste::Input,
     bars: Option<(bar_report::Input, Option<(Uuid, String, HashSet<Uuid>)>)>,
+    room: Option<room_report::Input>,
 ) -> Result<Value, String> {
     let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
     let main = match &scope {
@@ -775,6 +779,10 @@ pub fn analyze(
             .transpose()?;
         out["barReport"] = bar_report::report(&mut renderer, (&times, &brightness), &groups[0], compare.as_ref(), &bars)?;
     }
+    if let Some(room) = room {
+        measure_room(core, &mut renderer, &room.lamps, room.prop.as_ref());
+        out["roomReport"] = room_report::report(&mut renderer, range.start_ms, range.end_ms, &room)?;
+    }
     out["previewId"] = json!(range.preview_id.to_string());
     out["startMs"] = json!(range.start_ms);
     out["endMs"] = json!(range.end_ms);
@@ -782,6 +790,32 @@ pub fn analyze(
     out["frames"] = json!(times.len());
     out["source"] = json!("rendered schedule colours of the preview's linked lights, not a decoded video");
     Ok(out)
+}
+
+/// Adds the room's lights that the preview doesn't show, so they are measured all the same.
+fn measure_room(core: &AppCore, renderer: &mut Renderer, lamps: &[room_report::Element], prop: Option<&room_report::Element>) {
+    let all = lamps.iter().chain(prop).flat_map(|e| e.2.iter().copied()).collect();
+    renderer.measure_unlinked(core, &all);
+}
+
+/// The lights among `lights` that the preview shows, each with its y in scene units.
+fn rendered_lights(renderer: &Renderer, lights: &[usize]) -> Vec<(usize, f32)> {
+    lights.iter().map(|&i| (i, &renderer.lights[i])).filter(|(_, l)| l.size > 0.0).map(|(i, l)| (i, l.y)).collect()
+}
+
+/// preview_sheet with a room (#83): the prop's height over time above one strip per lamp, in one PNG.
+pub fn room_sheet(
+    core: &AppCore,
+    shared: &Arc<Mutex<SequenceSession>>,
+    range: &Range,
+    lamps: &[room_report::Element],
+    prop: Option<&room_report::Element>,
+    row_ms: f64,
+    path: &Path,
+) -> Result<Value, String> {
+    let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
+    measure_room(core, &mut renderer, lamps, prop);
+    room_report::timeline(&mut renderer, range.start_ms, range.end_ms, lamps, prop, row_ms, path)
 }
 
 /// Tiles the range's frames into one PNG, each captioned with its sequence time, for reviewing a passage as one image.

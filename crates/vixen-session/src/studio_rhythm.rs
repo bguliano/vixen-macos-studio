@@ -1662,6 +1662,14 @@ pub(super) fn music_rhythm(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
     Ok(out)
 }
 
+/// The times of the song's onsets at least `min` strong, sorted: the notes render_analyze's room report measures against.
+pub(super) fn song_notes(core: &AppCore, media: &str, min: f64) -> Result<Vec<f64>, String> {
+    let audio = analysis_audio(core, media)?;
+    let mut notes: Vec<f64> = onsets::detect(audio.mono(), audio.sample_rate()).into_iter().filter(|o| o.strength >= min).map(|o| o.time_ms).collect();
+    notes.sort_by(f64::total_cmp);
+    Ok(notes)
+}
+
 /// The song's bars for render_analyze's bar report and preview_sheet byBar (#78), as music_rhythm reads them by default
 /// (on the sequence's Beat Grid when it has one), moved by `offset` ms, with the strongest note on each step.
 pub(super) fn song_bars(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, offset: f64) -> Result<Vec<SongBar>, String> {

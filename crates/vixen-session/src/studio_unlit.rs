@@ -99,7 +99,7 @@ fn finding(s: &SequenceSession, e: &EffectEntry) -> Option<Finding> {
 }
 
 /// The placement tools that report `unlitTargets`.
-const PLACERS: &[&str] = &["effect_add", "effect_band", "effects_batch", "effects_on_marks", "effect_step", "motif_place", "passage_copy"];
+const PLACERS: &[&str] = &["effect_add", "effect_band", "effects_batch", "effects_on_marks", "effect_step", "room_move", "motif_place", "passage_copy"];
 const NOTE: &str = " Effects it adds that can't show on their targets are listed in unlitTargets ({targetId, targetName, effect, reason, detail, lights, darkLights, effects, effectIds}; unlitCount counts every such effect): reason oneChannel (a movement or pixel effect such as Wipe, Meteors, Bars or Fire on a one-channel prop), noLocation (a Wipe on lights without a Location) or colors (colours a fixed-colour prop can't show; display_layout lists its colors). Checked without rendering; sequence_summary with previewId confirms by rendering.";
 
 /// A placement tool's description with the unlitTargets note; other tools' as they are.

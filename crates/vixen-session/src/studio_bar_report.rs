@@ -58,7 +58,7 @@ pub struct Dip {
     pub gap_ms: Option<f64>,
 }
 
-fn is_dip(before: f64, level: f64, after: f64) -> bool {
+pub fn is_dip(before: f64, level: f64, after: f64) -> bool {
     let around = before.min(after);
     around >= DIP_FLOOR && level < around / 2.0
 }
