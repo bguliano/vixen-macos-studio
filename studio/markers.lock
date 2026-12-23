@@ -315,6 +315,10 @@
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "0da66049a790bea6"
  },
+ "block:harness-text-problem": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "2d41450039e04900"
+ },
  "block:inspector-drawer-menu": {
   "file": "app/Sources/VixenSequencer/SequencerCommands.swift",
   "hash": "b03b10a50d59feb0"
@@ -1367,13 +1371,33 @@
   "file": "app/Sources/VixenKit/SubstitutionRenamerSheet.swift",
   "hash": "61ef3e15374235e8"
  },
+ "line:app/Sources/VixenKit/UITestHarness.swift:0d91be1518fdb038": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "0d91be1518fdb038"
+ },
  "line:app/Sources/VixenKit/UITestHarness.swift:a645eda2b82a40e5": {
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "a645eda2b82a40e5"
  },
+ "line:app/Sources/VixenKit/UITestHarness.swift:b78d6fe11b3aab3d": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "b78d6fe11b3aab3d"
+ },
+ "line:app/Sources/VixenKit/UITestHarness.swift:b8c7e9409d5bdfb5": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "b8c7e9409d5bdfb5"
+ },
  "line:app/Sources/VixenKit/UITestHarness.swift:e0b2a61395d4fade": {
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "e0b2a61395d4fade"
+ },
+ "line:app/Sources/VixenKit/UITestHarness.swift:e55de7d7b685bf3f": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "e55de7d7b685bf3f"
+ },
+ "line:app/Sources/VixenKit/UITestHarness.swift:ff2bb74b7c228e36": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "ff2bb74b7c228e36"
  },
  "line:app/Sources/VixenKit/WindowID.swift:99cf77b38dd11867": {
   "file": "app/Sources/VixenKit/WindowID.swift",

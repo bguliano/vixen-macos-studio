@@ -3,7 +3,8 @@
 
 Usage: check_studio_preview3d_builder.py [Vixen.app] [show folder]
 Defaults: build/Vixen.app and target/show-copy (APFS-cloned to target/studio-builder3d-<id>, never written).
-Everything goes through the window: the Add list's buttons, real clicks, drags and keys on the plan and the picture. Checks:
+Everything but the empty scene goes through the window: the Add list's buttons, real clicks, drags and keys on the plan and the
+picture. Checks:
 - from Empty: two rooms wall to wall, an archway through both walls, four bulbs under the kitchen's ceiling, a lamp on a table
   in the other room; the light shines in the picture;
 - a drag moves a thing and shows in the picture as it goes, a room takes along what's in it, a handle resizes and lines up,
@@ -24,6 +25,8 @@ import sys
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+# SwiftUI toolbar buttons act on the harness's press but report that they didn't. Any other failed click is a real one.
+REFUSED = "element would not accept a press"
 CONFIG = ["SystemData/SystemConfig.xml", "SystemData/ModuleStore.xml"]
 
 
@@ -61,7 +64,7 @@ OPEN = [
 ]
 
 INDOORS = [
-    {"action": "click", "label": "Empty"}, wait(1),
+    hook("create", "empty"), wait(1),
     {"action": "hook", "name": "studio.layout", "path": ["size", "1280", "860", "3D Preview: 3D Scene"]}, wait(0.6),
     hook("state"), *look("nothing"),
     *add("room"), *add("room"), *add("archway"),
@@ -120,7 +123,7 @@ def run(app: Path, work: Path, name: str, steps: list) -> list:
             if process.poll() is None:
                 process.kill()
     results = json.loads((out / "result.json").read_text())
-    failed = [r for r in results if not r["ok"] and r["action"] != "click"]
+    failed = [r for r in results if not r["ok"] and r.get("detail") != REFUSED]
     assert not failed, failed
     assert len(results) == len(steps), (len(results), len(steps))
     answers = []

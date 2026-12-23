@@ -169,4 +169,9 @@ name shows its offset in the binary, for `atos`. `scripts/check_studio_watchdog.
 
 Set `VIXEN_UI_TEST_TRACE=1` to log each step before and after it runs when diagnosing a stalled script. The in-process accessibility reader handles both plain and attributed text returned by SwiftUI; some offscreen icon controls are still absent from that tree, so use posted native pointer events and verify their resulting state when label lookup cannot reach them.
 
+A `click` by label falls back to Vision's text recognition for SwiftUI content. When Vision itself is down (it can fail for
+every program on a Mac), the step's detail ends with "text recognition failed" and Vision's error, which isn't a UI
+regression. Prefer a test hook where a script only needs to get somewhere, and run it with `VIXEN_UI_TEST_NO_TEXT=1`, which
+turns recognition off, to check that it doesn't depend on it.
+
 Tests must not make sound or send anything to hardware or the network. The harness sets `VIXEN_MUTE=1`, and output controllers stay stopped unless a test starts them.

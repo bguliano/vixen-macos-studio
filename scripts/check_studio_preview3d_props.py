@@ -33,7 +33,7 @@ def command(name, arguments):
 
 
 STEPS = [
-    {"action": "click", "label": "Empty"}, wait(1),
+    hook("create", "empty"), wait(1),
     {"action": "hook", "name": "studio.layout", "path": ["size", "1280", "900", "3D Preview: 3D Scene"]}, wait(0.6),
     *add("room"),
     hook("add", "prop"), wait(1), hook("picker", "picker"), hook("prop", "Star"), wait(0.6),

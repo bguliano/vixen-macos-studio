@@ -18,7 +18,7 @@ import uuid
 from check_studio_preview3d_builder import CONFIG, OPEN, ROOT, access, add, hook, items, key, look, near, run, wait
 
 STEPS = [
-    {"action": "click", "label": "Empty"}, wait(1),
+    hook("create", "empty"), wait(1),
     {"action": "hook", "name": "studio.layout", "path": ["size", "1280", "900", "3D Preview: 3D Scene"]}, wait(0.6),
     *add("room"), *add("couch"),
     hook("drop", "table", "0.6", "0.9"), wait(0.8), *add("chair"), *add("chair"), hook("items"),

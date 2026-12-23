@@ -393,7 +393,7 @@ private final class Runner {
                 return (false, "disclosure click uses a label, without coordinates or AX role")
             }
             guard let point = locateText(label, in: window, occurrence: s.index ?? 0, disclosure: true) else {
-                return (false, "no disclosure label \"\(label)\"")
+                return (false, "no disclosure label \"\(label)\"" + textProblem) // STUDIO: says when text recognition is down
             }
             clickAt(point, in: window, modifiers: [])
             try? await Task.sleep(for: .milliseconds(300))
@@ -419,7 +419,7 @@ private final class Runner {
         // SwiftUI content isn't reachable through the in-process accessibility tree, so find the visible
         // text in the window's own picture and click there.
         guard let point = locateText(label, in: window, occurrence: s.index ?? 0) else {
-            return (false, "no element labelled \"\(label)\"")
+            return (false, "no element labelled \"\(label)\"" + textProblem) // STUDIO: says when text recognition is down
         }
         clickAt(point, in: window, modifiers: [])
         try? await Task.sleep(for: .milliseconds(150))
@@ -433,7 +433,7 @@ private final class Runner {
         guard let window = currentWindow() else { return (false, "no window") }
         guard let root = window.contentView?.superview ?? window.contentView else { return (false, "no view") }
         guard let point = locateText(label, in: window, occurrence: s.index ?? 0) else {
-            return (false, "no text \"\(label)\"")
+            return (false, "no text \"\(label)\"" + textProblem) // STUDIO: says when text recognition is down
         }
         var view = root.hitTest(root.convert(point, from: nil))
         while let current = view, !(current is NSTableView) {
@@ -483,7 +483,7 @@ private final class Runner {
             _ = mouse(s)
         } else if let name = s.name {
             guard let point = locateText(name, in: window, occurrence: s.index ?? 0) else {
-                return (false, "no popup showing \"\(name)\"")
+                return (false, "no popup showing \"\(name)\"" + textProblem) // STUDIO: says when text recognition is down
             }
             clickAt(point, in: window, modifiers: [])
         } else {
@@ -510,6 +510,25 @@ private final class Runner {
         return (true, nil)
     }
 
+    // STUDIO-BEGIN harness-text-problem: Vision can fail for every program on a Mac, which isn't the same as the text not being there
+    /// Why the last `locateText` couldn't read the window, for the end of a step's detail. Empty when it could.
+    var textProblem = ""
+
+    /// Runs `request` on `image` and notes Vision's own error. `VIXEN_UI_TEST_NO_TEXT=1` fails it, to check that a script does without.
+    func recognize(_ request: VNRecognizeTextRequest, in image: CGImage) {
+        textProblem = ""
+        do {
+            if ProcessInfo.processInfo.environment["VIXEN_UI_TEST_NO_TEXT"] == "1" {
+                throw CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: "turned off by VIXEN_UI_TEST_NO_TEXT"])
+            }
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        } catch {
+            let e = error as NSError
+            textProblem = " (text recognition failed, so the window wasn't read: \(e.localizedDescription) [\(e.domain) \(e.code)])"
+        }
+    }
+    // STUDIO-END harness-text-problem
+
     /// Finds text in the window with Vision. Returns its centre in the frame view's coordinates (origin bottom left).
     func locateText(_ text: String, in window: NSWindow, occurrence: Int, disclosure: Bool = false) -> NSPoint? {
         guard let view = window.contentView?.superview ?? window.contentView else { return nil }
@@ -519,7 +538,7 @@ private final class Runner {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        recognize(request, in: image) // STUDIO: keeps Vision's error for the step's detail
         let wanted = normalize(text)
         var hits: [NSPoint] = []
         for obs in request.results ?? [] {
