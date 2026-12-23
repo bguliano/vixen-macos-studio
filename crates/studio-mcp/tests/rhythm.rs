@@ -223,6 +223,26 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
     }
     tool("sequence_undo", json!({"sequenceId":sequence}));
     assert_eq!(position(tool("effect_parameters", json!({"sequenceId":sequence,"effectId":curtain}))), before);
+    // #84: the riff's continuous pitch sits on its B4s, and shape pitch puts it on the Curtain; a correction moves one stretch.
+    let (from, to) = (start, start + span);
+    let sung = tool("music_melody", json!({"media":SANDSTORM,"rangeMs":[from,to],"include":["pitch"],"pitchRange":[64,88],"pitchEveryMs":10}));
+    let heard: Vec<f64> = sung["pitch"].as_array().unwrap().iter().filter_map(|p| p["midi"].as_f64()).collect();
+    assert!(heard.iter().filter(|m| (*m - 71.0).abs() < 0.3).count() * 2 > heard.len() && heard.len() * 10 > (span * 0.6) as usize, "{heard:?}");
+    let thinned = tool("music_melody", json!({"media":SANDSTORM,"rangeMs":[from,to],"include":["pitch"],"pitchRange":[64,88]}));
+    assert!(thinned["pitch"].as_array().unwrap().len() < sung["pitch"].as_array().unwrap().len() / 2 && riff.get("pitch").is_none());
+    let mut args = json!({"sequenceId":sequence,"effectIds":[curtain],"shape":"pitch","pitchRange":[64,88],"range":[0,100]});
+    args["corrections"] = json!([{"rangeMs":[from + 200.0, from + 800.0],"points":[{"timeMs":from + 200.0,"midi":64},{"timeMs":from + 800.0,"midi":88}]}]);
+    let written = tool("effect_curve_from_melody", args);
+    let points: Vec<(f64, f64)> = serde_json::from_value(position(tool("effect_parameters", json!({"sequenceId":sequence,"effectId":curtain})))).unwrap();
+    assert!(points.len() <= 128 && written["effects"][0]["withinPercent"].is_number(), "{written}");
+    let level = |ms: f64| {
+        let x = ms / span * 100.0;
+        let next = points.iter().position(|p| p.0 >= x).unwrap().max(1);
+        let (a, b) = (points[next - 1], points[next]);
+        a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
+    };
+    assert!((level(350.0) - 25.0).abs() < 4.0 && (level(650.0) - 75.0).abs() < 4.0, "{points:?}");
+    tool("sequence_undo", json!({"sequenceId":sequence}));
     let mut melody = |arguments: Value| tool("music_melody", arguments);
     if media.join(CANON).exists() {
         let canon = melody(json!({"media":CANON,"rangeMs":[10000,60000],"include":["chord"]}));

@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use std::{f64::consts::PI, sync::Arc};
 use vixen_analysis::fft::FftReal;
 
+#[path = "studio_pitch.rs"]
+pub(super) mod pitch;
+
 /// The lead's range: C4 to C7.
 const LOW_MIDI: i32 = 60;
 const HIGH_MIDI: i32 = 96;
@@ -281,18 +284,24 @@ fn lead_range(lead: &[Vec<Note>]) -> Option<(i32, i32)> {
     (!pitches.is_empty()).then(|| (pitches[(pitches.len() - 1) * 5 / 100], pitches[(pitches.len() - 1) * 95 / 100]))
 }
 
-fn height(midi: i32, (low, high): (i32, i32)) -> f64 {
-    round((f64::from(midi - low) / f64::from((high - low).max(1))).clamp(0.0, 1.0), 2)
+fn height(midi: i32, range: (i32, i32)) -> f64 {
+    round(share(f64::from(midi), range), 2)
+}
+
+/// Where a pitch lies in a range, 0..1.
+fn share(midi: f64, (low, high): (i32, i32)) -> f64 {
+    ((midi - f64::from(low)) / f64::from((high - low).max(1))).clamp(0.0, 1.0)
 }
 
 /// When each lead note of a sequence's song starts (ms) and its height, as music_melody lists them, without the ones only
-/// held from the bar before.
+/// held from the bar before. Notes starting in a corrected stretch give way to the correction's points.
 pub(super) fn heights(core: &AppCore, a: &Value, shared: &Arc<Mutex<SequenceSession>>) -> Result<Vec<(f64, f64)>, String> {
+    let corrections = pitch::corrections(a)?;
     let Song { run, slots, .. } = song(core, a, Some(shared), &rhythm::source(a, Some(shared))?)?;
     let bars = &run.analysis.bars;
     let lead = notes(run.audio.mono(), f64::from(run.audio.sample_rate()), bars, &slots);
     let Some(range) = lead_range(&lead) else { return Ok(Vec::new()) };
-    Ok(bars
+    let mut out: Vec<(f64, f64)> = bars
         .iter()
         .zip(&slots)
         .zip(&lead)
@@ -300,7 +309,32 @@ pub(super) fn heights(core: &AppCore, a: &Value, shared: &Arc<Mutex<SequenceSess
             let step = b.length / *count as f64;
             notes.iter().filter(|n| !n.held).map(move |n| (round(b.start + n.step as f64 * step, 0), height(n.midi, range)))
         })
-        .collect())
+        .filter(|n| !corrections.iter().any(|c| n.0 >= c.from && n.0 < c.to))
+        .collect();
+    for c in &corrections {
+        if let pitch::Fix::Points(points) = &c.fix {
+            // A point on the stretch's end gives way to a note there.
+            let free = |t: f64| out.iter().all(|n| (n.0 - t).abs() >= 1.0);
+            let added: Vec<(f64, f64)> = points.iter().filter(|p| free(p.0)).map(|p| (p.0, share(p.1, range))).collect();
+            out.extend(added);
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(out)
+}
+
+/// The lead's continuous pitch around [from, to] ms of a sequence's song as (ms, height) points for straight lines, and the
+/// times with a pitch. Heights run over pitchRange, or without one over the song's lead range as the notes' do. A rest
+/// holds the pitch before it.
+pub(super) fn pitch_heights(core: &AppCore, a: &Value, shared: &Arc<Mutex<SequenceSession>>, from: f64, to: f64) -> Result<Vec<(f64, f64)>, String> {
+    let (asked, corrections) = (pitch::asked_range(a)?, pitch::corrections(a)?);
+    let Song { run, slots, .. } = song(core, a, Some(shared), &rhythm::source(a, Some(shared))?)?;
+    let (mono, sr) = (run.audio.mono(), f64::from(run.audio.sample_rate()));
+    let all = (LOW_MIDI, HIGH_MIDI);
+    let over = asked.or_else(|| lead_range(&notes(mono, sr, &run.analysis.bars, &slots))).unwrap_or(all);
+    // A second either side, for the pitch an effect that starts or ends in a rest joins up with.
+    let track = pitch::track(mono, sr, from - 1000.0, to + 1000.0, asked.unwrap_or(all), &corrections);
+    Ok(track.iter().filter_map(|r| r.pitch.map(|p| (r.ms, share(p.0, over)))).collect())
 }
 
 /// music_melody, on `shared` when the call names a sequence.
@@ -313,12 +347,17 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
     if from >= to {
         return Err("rangeMs must be [startMs, endMs] with startMs < endMs".into());
     }
+    // The pitch track only when asked for by name: it is long.
+    let with_pitch = a.get("include").and_then(Value::as_array).is_some_and(|l| l.iter().any(|v| v == "pitch"));
+    // Without rangeMs, the song's own length decides.
+    pitch::check(a, with_pitch, from, if to == f64::MAX { from } else { to })?;
     let Song { run, sections, slots, on_grid } = song(core, a, shared, &media)?;
     let rhythm::Run { audio, duration, analysis, .. } = run;
     let include = |part: &str| a.get("include").and_then(Value::as_array).is_none_or(|l| l.iter().any(|v| v == part));
     let bars = &analysis.bars;
     let (mono, sr) = (audio.mono(), f64::from(audio.sample_rate()));
     let channels = audio.channels() as usize;
+    pitch::check(a, with_pitch, from, to.min(duration))?;
 
     // The whole song's notes, so heights don't depend on rangeMs.
     let lead = include("notes").then(|| notes(mono, sr, bars, &slots));
@@ -383,24 +422,30 @@ pub(super) fn music_melody(core: &AppCore, a: &Value, shared: Option<&Arc<Mutex<
         "bars": rows,
         "format": FORMAT,
     });
+    if with_pitch {
+        out["pitch"] = pitch::part(a, mono, sr, from, to.min(duration))?;
+    }
     if lead.is_some() {
         out["leadRange"] = json!(range.map(|(lo, hi)| json!({"lowMidi":lo,"low":name(lo),"highMidi":hi,"high":name(hi)})));
     }
     Ok(out)
 }
 
-const FORMAT: &str = "Bars, slotsPerBar and sections are music_rhythm's. lead: the bar's steps in beat groups: a note's name where it starts (C4 = middle C, midi 60; sharps only, so B flat is A#), - while it is held, . where no clear pitch sounds. notes: the same as a list, one entry per note: step (0-based) and its timeMs, midi, name, steps = how many steps of this bar it lasts, held = true when it sounds on from the bar before (no new attack), height = 0..1 from leadRange's low to its high (the 5th and 95th percentile of the song's lead notes; clamped outside). chord: the best-fitting major or minor triad over the bar and chordFit, 0..1 (0.5 = no harmony at all; null under 0.65). bands: mean level in dB, low <200 Hz, mid 200-2000 Hz, high >2000 Hz. width: the side channel's share of the power, 0 = mono, 0.5 = left and right unrelated, above = out of phase. sideDbByBeat: the side channel's level in dB on each beat of the bar. Both null in mono media.";
+const FORMAT: &str = "Bars, slotsPerBar and sections are music_rhythm's. lead: the bar's steps in beat groups: a note's name where it starts (C4 = middle C, midi 60; sharps only, so B flat is A#), - while it is held, . where no clear pitch sounds. notes: the same as a list, one entry per note: step (0-based) and its timeMs, midi, name, steps = how many steps of this bar it lasts, held = true when it sounds on from the bar before (no new attack), height = 0..1 from leadRange's low to its high (the 5th and 95th percentile of the song's lead notes; clamped outside). chord: the best-fitting major or minor triad over the bar and chordFit, 0..1 (0.5 = no harmony at all; null under 0.65). bands: mean level in dB, low <200 Hz, mid 200-2000 Hz, high >2000 Hz. width: the side channel's share of the power, 0 = mono, 0.5 = left and right unrelated, above = out of phase. sideDbByBeat: the side channel's level in dB on each beat of the bar. Both null in mono media. pitch (only with include \"pitch\"): the lead's pitch as it moves, with straight lines between the points: timeMs, midi (fractional: 69.5 is halfway from A4 to A#4; null = nothing clear sounds from here to the next point) and strength, 0..1 against the strongest moments of the range. Two points 10 ms apart on different notes are a jump, not a slide.";
 
-pub(super) const DESCRIPTION: &str = "Which notes are played and by whom, one row per bar, for choreographing a tune: reads profile media (media) or a sequence's audio (sequenceId) on the same bars, slots and sections as music_rhythm, which says when things are hit. Each row: lead, the lead note on every 16th (or 12th in triplet bars) as text, e.g. \"C5 - - - | E5 - G5 - | . . . . | C6 - - -\" (- = held, . = none), and notes, the same as a list [{step, timeMs, midi, name, steps, held, height}], height 0..1 over the song's lead range, ready for a position or level that follows the tune (effect_curve_from_melody writes it into an effect's curve); chord (a major or minor triad guess such as F#m, with chordFit) for telling verse from chorus; bands {low, mid, high} mean level in dB; width 0..1 (narrow = a lead voice in the middle, wide = a band, pads or a crowd) and sideDbByBeat, where a crowd shouting on the beat shows as a jump. The lead is the strongest pitch from C4 to C7: in a dense mix it can be a guitar, a backing part or an overtone of a lower voice (a tune sung below C4 reads an octave up), so check a passage by ear before building on it. include picks parts (default all); rangeMs [startMs,endMs] limits the rows (the analysis still covers the whole song); subdivision and trackedBeats as in music_rhythm. Reads only; no playback.";
+pub(super) const DESCRIPTION: &str = "Which notes are played and by whom, one row per bar, for choreographing a tune: reads profile media (media) or a sequence's audio (sequenceId) on the same bars, slots and sections as music_rhythm, which says when things are hit. Each row: lead, the lead note on every 16th (or 12th in triplet bars) as text, e.g. \"C5 - - - | E5 - G5 - | . . . . | C6 - - -\" (- = held, . = none), and notes, the same as a list [{step, timeMs, midi, name, steps, held, height}], height 0..1 over the song's lead range, ready for a position or level that follows the tune (effect_curve_from_melody writes it into an effect's curve); chord (a major or minor triad guess such as F#m, with chordFit) for telling verse from chorus; bands {low, mid, high} mean level in dB; width 0..1 (narrow = a lead voice in the middle, wide = a band, pads or a crowd) and sideDbByBeat, where a crowd shouting on the beat shows as a jump. The lead is the strongest pitch from C4 to C7: in a dense mix it can be a guitar, a backing part or an overtone of a lower voice (a tune sung below C4 reads an octave up), so check a passage by ear before building on it. For a voice or an instrument that slides and bends between notes, include \"pitch\" adds its continuous pitch, pitch [{timeMs, midi, strength}], read every 10 ms over rangeMs (at most 120 s) within pitchRange [low, high] MIDI notes; sounds under about 80 ms are left out, and points a straight line covers to a tenth of a semitone are too (pitchEveryMs lists it evenly instead). Where it loses the lead, corrections puts a stretch right; effect_curve_from_melody with shape pitch takes the same pitchRange and corrections. include picks parts (default all but pitch); rangeMs [startMs,endMs] limits the rows (the analysis still covers the whole song); subdivision and trackedBeats as in music_rhythm. Reads only; no playback.";
 
 pub(super) fn schema() -> Value {
     json!({
         "media": {"type":"string","minLength":1,"maxLength":256,"examples":["Darude_Sandstorm.mp3"]},
         "sequenceId": {"type":"string","minLength":1,"maxLength":256},
-        "include": {"type":"array","items":{"type":"string","enum":["notes","chord","bands","width"]},"minItems":1,"maxItems":4,"examples":[["notes"],["chord","width"]]},
+        "include": {"type":"array","items":{"type":"string","enum":["notes","chord","bands","width","pitch"]},"minItems":1,"maxItems":5,"examples":[["notes"],["chord","width"],["pitch"]]},
         "rangeMs": {"type":"array","items":{"type":"number","minimum":0,"maximum":3600000},"minItems":2,"maxItems":2,"examples":[[30000,60000]]},
         "subdivision": {"type":"string","enum":["auto","16","12"],"description":"Steps per bar, as in music_rhythm. auto (default): 16, or 12 in sections that fit triplets clearly better."},
         "trackedBeats": {"type":"boolean","description":"true ignores the sequence's Beat Grid (sequence_beat_grid) and re-tracks the beats. Default false."},
+        "pitchRange": pitch::range_schema(),
+        "pitchEveryMs": {"type":"integer","minimum":10,"maximum":1000,"multipleOf":10,"description":"List the pitch track at even times this far apart instead of only the points it needs."},
+        "corrections": pitch::corrections_schema(),
     })
 }
 
