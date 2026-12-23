@@ -2,7 +2,7 @@
 //! latest-frame mailbox as the 2D preview. A child of `renderer` so it can share those without widening vanilla's API.
 //!
 //! [`Renderer3d`] draws; [`Live3d`] runs one on a thread of its own, parked while nothing changes. A frame is at most
-//! four draw calls (sky, surfaces, props' dots, bulbs) however many lights there are. See `studio/PREVIEW-3D-DESIGN.md`.
+//! five draw calls (sky, surfaces, room models, props' dots, bulbs) however many lights there are. See `studio/PREVIEW-3D-DESIGN.md`.
 
 use super::*;
 use crate::mailbox::{Mailbox, MailboxReader};
@@ -12,8 +12,8 @@ use std::thread::{self, JoinHandle, Thread};
 
 #[path = "studio_scene3d_build.rs"]
 mod build;
-pub use build::{add, cross, dot, face, length, normalize, scale, sub, Beam, Dot, Layout, Light, Model, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_SURFACE};
-use build::{GpuLight, Link, Occluder, Surface, Vertex};
+pub use build::{add, cross, dot, face, length, normalize, scale, sub, Beam, Dot, Layout, Light, Mesh, Model, Placed, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_CORNER, MAX_LIGHTS_PER_SURFACE};
+use build::{GpuLight, Link, Occluder, Share, Surface, Vertex};
 
 const SAMPLES: u32 = 4;
 const NEAR: f32 = 0.05;
@@ -115,6 +115,10 @@ struct Loaded {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    /// Room models'.
+    mesh_vertices: wgpu::Buffer,
+    mesh_indices: wgpu::Buffer,
+    mesh_index_count: u32,
     colors: wgpu::Buffer,
     light_count: u32,
     /// After the lights, in the same buffers.
@@ -133,6 +137,7 @@ pub struct Renderer3d {
     attachments: Option<Attachments>,
     layout: wgpu::BindGroupLayout,
     surface_pipeline: wgpu::RenderPipeline,
+    mesh_pipeline: wgpu::RenderPipeline,
     bulb_pipeline: wgpu::RenderPipeline,
     dot_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
@@ -167,7 +172,8 @@ impl Loaded {
         let links = storage_buffer::<Link>(device, queue, "3d links", &model.links, STORAGE);
         let blockers = storage_buffer::<u32>(device, queue, "3d blockers", &model.blockers, STORAGE);
         let occluders = storage_buffer::<Occluder>(device, queue, "3d occluders", &model.occluders, STORAGE);
-        let buffers = [uniform, &lights, &colors, &surfaces, &links, &blockers, &occluders];
+        let shares = storage_buffer::<Share>(device, queue, "3d mesh light", &model.shares, STORAGE);
+        let buffers = [uniform, &lights, &colors, &surfaces, &links, &blockers, &occluders, &shares];
         let entries: Vec<wgpu::BindGroupEntry> =
             buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("3d scene"), layout, entries: &entries });
@@ -175,6 +181,9 @@ impl Loaded {
             vertices: storage_buffer::<Vertex>(device, queue, "3d vertices", &model.vertices, wgpu::BufferUsages::VERTEX),
             indices: storage_buffer::<u32>(device, queue, "3d indices", &model.indices, wgpu::BufferUsages::INDEX),
             index_count: model.indices.len() as u32,
+            mesh_vertices: storage_buffer::<Vertex>(device, queue, "3d mesh vertices", &model.mesh_vertices, wgpu::BufferUsages::VERTEX),
+            mesh_indices: storage_buffer::<u32>(device, queue, "3d mesh indices", &model.mesh_indices, wgpu::BufferUsages::INDEX),
+            mesh_index_count: model.mesh_indices.len() as u32,
             light_count: model.lights.len() as u32,
             dot_count: model.dots.len() as u32,
             colors,
@@ -232,7 +241,7 @@ impl Renderer3d {
             }
         });
 
-        let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..7)
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..8)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -279,11 +288,14 @@ impl Renderer3d {
         let vertex_layout = Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32, 4 => Float32x2],
         });
         // Back faces aren't drawn, which is what lets the camera see into a room from outside: a room only has inside faces.
         let surface_pipeline =
-            pipeline("3d surfaces", "surface_vs", "surface_fs", &[vertex_layout], PrimitiveTopology::TriangleList, true, CompareFunction::Less, None, Some(wgpu::Face::Back));
+            pipeline("3d surfaces", "surface_vs", "surface_fs", &[vertex_layout.clone()], PrimitiveTopology::TriangleList, true, CompareFunction::Less, None, Some(wgpu::Face::Back));
+        // A scan of a room is a shell facing in, so the same goes for it.
+        let mesh_pipeline =
+            pipeline("3d meshes", "mesh_vs", "mesh_fs", &[vertex_layout], PrimitiveTopology::TriangleList, true, CompareFunction::Less, None, Some(wgpu::Face::Back));
         let bulbs = |label, writes_depth| {
             let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
             pipeline(label, "bulb_vs", "bulb_fs", &[], PrimitiveTopology::TriangleStrip, writes_depth, CompareFunction::LessEqual, blend, None)
@@ -310,6 +322,7 @@ impl Renderer3d {
             attachments: None,
             layout,
             surface_pipeline,
+            mesh_pipeline,
             bulb_pipeline,
             dot_pipeline,
             sky_pipeline,
@@ -516,6 +529,13 @@ impl Renderer3d {
                 pass.set_vertex_buffer(0, self.loaded.vertices.slice(..));
                 pass.set_index_buffer(self.loaded.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.loaded.index_count, 0, 0..1);
+                draw_calls += 1;
+            }
+            if self.loaded.mesh_index_count > 0 {
+                pass.set_pipeline(&self.mesh_pipeline);
+                pass.set_vertex_buffer(0, self.loaded.mesh_vertices.slice(..));
+                pass.set_index_buffer(self.loaded.mesh_indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.loaded.mesh_index_count, 0, 0..1);
                 draw_calls += 1;
             }
             if self.loaded.dot_count > 0 {

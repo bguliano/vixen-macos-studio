@@ -75,6 +75,11 @@ struct StudioPreview3DWindow: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.background)
             }
+            if model.importing {
+                ProgressView("Reading the scan…")
+                    .padding(StudioMetrics.spacingL)
+                    .background(.regularMaterial, in: .rect(cornerRadius: 10))
+            }
         }
         .frame(minWidth: building ? 490 : 420, minHeight: 400)
         .safeAreaInset(edge: .bottom, spacing: 0) { notices }
@@ -180,6 +185,8 @@ struct StudioPreview3DWindow: View {
                 }
                 Menu("New Scene") { starterButtons }
                     .disabled(model.readOnly)
+                Button("Import Scanned Room…") { Task { await model.importRoom(here: false) } }
+                    .disabled(model.readOnly || model.importing)
                 Divider()
                 Button("Rename…") {
                     draft = model.scene?.name ?? ""
@@ -268,6 +275,13 @@ struct StudioPreview3DWindow: View {
                     starterButton(2)
                     starterButton(3)
                 }
+                GridRow {
+                    Button { Task { await model.importRoom(here: false) } } label: {
+                        Label("Import Scanned Room…", systemImage: "viewfinder")
+                    }
+                    .help("Start from a room you scanned with an iPhone or iPad, exported as USDZ")
+                    .gridCellColumns(2)
+                }
             }
             .disabled(model.readOnly)
         }
@@ -282,12 +296,19 @@ struct StudioPreview3DWindow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(StudioMetrics.spacingS)
                 .background(.bar)
+        } else if let news = model.news {
+            Label(news, systemImage: "checkmark.circle.fill")
+                .symbolRenderingMode(.multicolor)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(StudioMetrics.spacingS)
+                .background(.bar)
         }
     }
 
     // MARK: Test hook
 
-    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list; `prop <title>|whole` picks from the first 2D preview, once `add prop` has opened the picker, which `picker <name>` writes as a PNG; `shows` says what each panel shows; `beams` says how each spotlight points; `aim <item>` clicks it in the picture as where the chosen lights point; `command <name> <json>` runs a display command;
+    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list; `prop <title>|whole` picks from the first 2D preview, once `add prop` has opened the picker, which `picker <name>` writes as a PNG; `import <file>` imports a scan into a new scene, `import scene <file>` readies it for `add scan`; `news` is what the window says of it, and `refused <file>` why it wasn't imported; `shows` says what each panel shows; `beams` says how each spotlight points; `aim <item>` clicks it in the picture as where the chosen lights point; `command <name> <json>` runs a display command;
     /// `press <item>`, `drag <item> <dx> <dz>` and `handle left|right|back|front|turn <dx> <dz>` post real clicks and drags on the plan, in metres;
     /// `press3d <item>`, `drag3d <item> <dx> <dy>` and `raise <dy>` do in the picture, in points; `drop <piece> <x> <z>`;
     /// `view <name>|whole`; `ambient <0-1>`; `save <name>`; `undo`; `redo`; `onscreen` keeps the window visible; `appearance`; `picture <name>` writes the
@@ -353,6 +374,20 @@ struct StudioPreview3DWindow: View {
                     if model.plan?.items.count != before { return "added" }
                 }
                 return "FAIL nothing was added: \(model.notice ?? "no notice")"
+            case "import":
+                // The file the next import chooses, then the empty window's button or, with `scene`, a click on the Add list's row.
+                StudioRoomScanPanel.queued = [args.count > 2 && args[1] == "scene" ? args.dropFirst(2).joined(separator: " ") : rest]
+                guard args.count > 2, args[1] == "scene" else {
+                    await model.importRoom(here: false)
+                    return model.notice.map { "FAIL \($0)" } ?? model.news ?? "FAIL nothing said"
+                }
+                return "ready"
+            case "refused":
+                StudioRoomScanPanel.queued = [rest]
+                await model.importRoom(here: false)
+                return model.notice ?? "FAIL it was taken"
+            case "news":
+                return model.news ?? "-"
             case "picker":
                 // The open picker as a PNG: it's a window of its own, which `snapshot` doesn't see.
                 guard let view = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("Popover") })?.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds),
@@ -452,7 +487,7 @@ struct StudioPreview3DWindow: View {
             guard let plan = model.planView, let item else { return "FAIL no item" }
             canvas = plan
             // A room by its back left corner, clear of what's in it.
-            let at = item.kind == "room" ? [item.outline[0][0] + 0.35, item.outline[0][1] + 0.35] : item.at
+            let at = item.kind == "room" || item.kind == "model" ? [item.outline[0][0] + 0.35, item.outline[0][1] + 0.35] : item.at
             from = plan.place(at)
             to = plan.place([at[0] + dx, at[1] + dy])
         case "handle":
@@ -512,6 +547,14 @@ private struct StudioPreview3DAddList: View {
                         }
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows["prop"] = $0 } }
                         .id("prop")
+                    header("Your Room")
+                    Button { Task { await model.importRoom(here: true) } } label: { row("Scanned Room…", "viewfinder") }
+                        .buttonStyle(.accessoryBar)
+                        .help("Put in a room you scanned with an iPhone or iPad, exported as USDZ")
+                        .accessibilityLabel("Add a scanned room")
+                        .disabled(model.importing)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows["scan"] = $0 } }
+                        .id("scan")
                     ForEach(sections, id: \.0) { title, pieces in
                         header(title)
                         ForEach(pieces) { piece in

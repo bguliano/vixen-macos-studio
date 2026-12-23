@@ -184,6 +184,24 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     }
     call!("display_undo", json!({}));
 
+    // A room scanned with a phone (B172): RoomPlan's named boxes become a room with a doorway, in a scene of its own, in one step.
+    let part = |name: &str, [w, h, d]: [f64; 3], yaw: f64, [x, y, z]: [f64; 3]| {
+        let points: Vec<String> = (0..8).map(|i| format!("({}, {}, {})", [-w, w][i & 1] / 2.0, [-h, h][i >> 1 & 1] / 2.0, [-d, 0.0][i >> 2 & 1])).collect();
+        let (s, c) = yaw.to_radians().sin_cos();
+        format!("def Mesh \"{name}\" {{\nint[] faceVertexCounts = [4,4,4,4,4,4]\nint[] faceVertexIndices = [0,2,3,1,4,5,7,6,0,1,5,4,2,6,7,3,0,4,6,2,1,3,7,5]\npoint3f[] points = [{}]\nmatrix4d xformOp:transform = (({c},0,{},0),(0,1,0,0),({s},0,{c},0),({x},{y},{z},1))\nuniform token[] xformOpOrder = [\"xformOp:transform\"]\n}}\n", points.join(","), -s)
+    };
+    let walls = [([4.0, 2.4, 0.16], 0.0, [0.0, 0.0, -1.5]), ([3.0, 2.4, 0.16], 90.0, [-2.0, 0.0, 0.0]), ([4.0, 2.4, 0.16], 180.0, [0.0, 0.0, 1.5]), ([3.0, 2.4, 0.16], -90.0, [2.0, 0.0, 0.0])];
+    let body: String = walls.iter().enumerate().map(|(i, (size, yaw, at))| part(&format!("Wall{i}"), *size, *yaw, *at)).collect::<String>() + &part("Door0", [0.9, 2.0, 0.08], 180.0, [0.5, -0.2, 1.5]);
+    let file = root.join("Den.usda");
+    std::fs::write(&file, format!("#usda 1.0\n(\nupAxis = \"Y\"\n)\ndef Xform \"Room\" {{\n{body}}}\n")).unwrap();
+    let den = call!("preview3d_import", json!({"path": file}))["result"].clone();
+    assert_eq!((&den["kind"], &den["name"], &den["walls"], &den["openings"]), (&json!("room"), &json!("Den"), &json!(4), &json!(1)), "{den}");
+    let inside = call!("preview3d_get", json!({"sceneId": den["sceneId"]}));
+    assert_eq!((inside["problems"].clone(), inside["objects"][0]["size"].clone()), (json!([]), json!([4.0, 2.4, 3.0])));
+    assert!(try_call("preview3d_import", json!({"path": "Den.usda"})).unwrap_err().contains("absolute"));
+    call!("display_undo", json!({}));
+    assert_eq!(call!("preview3d_list", json!({}))["items"].as_array().unwrap().len(), 1);
+
     assert!(try_call("preview3d_edit", json!({"sceneId": scene, "lights": [{"brightness": 900}]})).unwrap_err().contains("brightness"));
     call!("display_undo", json!({}));
     assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 0);

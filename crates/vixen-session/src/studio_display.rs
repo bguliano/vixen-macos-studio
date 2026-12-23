@@ -242,6 +242,8 @@ impl StudioDisplay {
         if obj.keys().any(|key| !properties.contains_key(key)) {
             return Err("Unknown command argument".into());
         }
+        // Reading a scan can take seconds, so before the lock.
+        self.scene3d.prepare(command, args)?;
         let mut state = self.state.lock();
         if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
             return Err("Profile is closing".into());

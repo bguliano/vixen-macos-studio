@@ -1,7 +1,7 @@
 # Vixen Studio 3D preview: design brief
 
 Build order approved by the owner 2026-12-22. Studio only; the vanilla port never gets it. Built in stages,
-S1 to S4. This file holds the brief and the technical design, and each stage keeps it current.
+S1 to S5. This file holds the brief and the technical design, and each stage keeps it current.
 
 ## Why
 
@@ -46,8 +46,7 @@ not dots floating in 3D space.
 - **S3, 2D props in 3D (done):** place existing 2D props as flat panels that can be moved, rotated and scaled, staying in step
   with later 2D edits. Nothing is rebuilt by hand.
 - **S4, realism (done):** furniture, soft shadows, beam angles.
-- **S5, room models:** import a room model (USDZ first, as iPhone LiDAR scanning apps export it). Split from S4; its design is at the
-  end of this file.
+- **S5, room models (done):** import a room scanned with a phone, from the USDZ file that LiDAR scanning apps export. Split from S4.
 
 Each stage ships working on its own, with tests and screenshots checked by eye.
 
@@ -63,6 +62,8 @@ Each stage ships working on its own, with tests and screenshots checked by eye.
 | Stored scene to solids (rooms, openings) | `studio_scene3d_geometry.rs` |
 | What each piece of furniture is made of | `studio_scene3d_furniture.rs` |
 | 2D props: reading them, finding a panel's again, the picker's list | `studio_scene3d_props.rs` |
+| Room models: their triangles, what's in the way of what, the light at each corner | `crates/vixen-render/src/studio_scene3d_mesh.rs` |
+| Importing: reading USDZ, making it items or a model, the models' files | `studio_scene3d_usd.rs`, `studio_scene3d_import.rs`, `studio_scene3d_models.rs` |
 | Element colours, camera movement, open views | `studio_scene3d_live.rs` |
 | `preview3d_frame`, one picture for agents | `studio_scene3d_frame.rs` |
 | The window's boundary | `crates/vixen-ffi/src/studio_scene3d.rs` |
@@ -83,7 +84,7 @@ the 2D preview already uses.
 - **Extending `vixen-render`:** no new dependency, headless pictures and tests for free, colours stay in Rust. The cost is writing
   the lighting ourselves, about 200 lines of shader.
 
-S5's USDZ import doesn't change this: Apple's frameworks can read the model once, and the renderer draws its triangles.
+Room models don't change this: Apple's Model I/O reads the file once, and the renderer draws its triangles.
 
 ## Light
 
@@ -106,7 +107,7 @@ edge. Patches outside it don't list it. It's as bright along its middle as a bul
 This is an approximation for looking right, not a photometric calculation; the window and the tools say so. Not modelled: real
 bounced light, lampshades, reflections.
 
-A playing show changes light colours only: one small upload and three draw calls a frame, however many lights there are.
+A playing show changes light colours only: one small upload and at most five draw calls a frame, however many lights there are.
 A patch keeps its 96 strongest lights; a scene draws at most 4,096.
 
 A prop's lights are drawn as dots, in exactly their 2D colours, and light nothing one by one: hundreds of them would cost far more
@@ -131,6 +132,7 @@ every edit. Read when something first asks for a scene, never while a show opens
 - Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`, `panel` (a 2D prop, below), and furniture: `couch`, `armchair`, `chair`, `table`, `round_table`, `bed`, `shelves`, `cabinet`, `tv`. Each piece of furniture is one item, its front toward z, drawn as a few solids; resized, its legs and arms keep their thickness. Items with the same `group` are chosen and moved together. A room is only a shorthand for six
   slabs (`without` leaves some out). An `opening` cuts every room, wall, floor and ceiling it overlaps, so one doorway goes
   through both rooms' walls. Nothing requires a room, a ceiling or a house: the House and Yard starter has none.
+- `model` is a scanned room, which only an import makes: `"model": { "file": "…", "triangles": 148832 }`. See Room models.
 - A light with `beam` (5 to 170 degrees, the whole width) is a spotlight. `turn` is which way it points, as an object turns, and `tilt` how
   high: -90 straight down, 0 level, 90 straight up. Without `beam` it shines all round.
 - An item this version can't draw is left out of the picture and listed under `problems`; it and every unknown field are
@@ -174,6 +176,8 @@ the window and by agents. They never publish the display, so they work with Live
 first and changes nothing if one item is wrong. Reading: `preview3d_list`, `preview3d_get`, `preview3d_frame`. The window's
 Edit ▸ Undo takes back only 3D steps, and only while one is the newest.
 
+`preview3d_import` reads a scanned room into a scene of its own or beside what's in one, as one step.
+
 `preview3d_add` puts in a ready-made piece where it makes sense, and `preview3d_arrange` moves, resizes, turns, copies, removes,
 groups and links. All of what makes building easy is in Rust, in functions of the scene: during a drag the view shows a copy of the
 stored scene arranged so far (`Studio3dView.arranging`), and letting go runs the same arrangement as the one edit, so what was
@@ -183,7 +187,7 @@ shown is what's kept. The rules:
   3 inches or 5 cm. Rooms line up by the outside of their walls, so they stand wall to wall, and only with rooms, walls and floors; furniture by the inside; only bulbs line up with bulbs. ⌘ turns it off.
 - **Doors, windows and archways** go to the nearest wall within 1.5 m, turned with it and between its ends, and stay in it when it
   moves. On a building, which is a solid box, they're panels on its face.
-- **A room takes along** everything in it, and a wall its doors, when moved, turned or copied. ⌥ leaves it behind. Deleting a room
+- **A room, or a scan of one, takes along** everything in it, and a wall its doors, when moved, turned or copied. ⌥ leaves it behind. Deleting a room
   deletes the doors that are then in no wall.
 - **Panels** go flat against a wall or a building's side within 40 cm, turned to face out from it, go with it, and come off when
   pulled away. They keep their proportions when resized. Props of one preview come in at one scale.
@@ -203,6 +207,10 @@ holds the saved cameras. The inspector links each light to an element.
 
 2D Prop… at the top of the Add list finds a prop of any 2D preview, or takes a whole one. A panel's inspector says which prop it shows and
 changes it; Leans back lays it on a floor (90°) or hangs it under a ceiling (−90°).
+
+Import Scanned Room… in the Scene menu, or in the window while there are no scenes, makes a scene of a scan; Scanned Room… in the Add list puts it in this
+one. A line at the bottom says what came in and what was left out. On the plan a scan shows its walls and furniture as lines, cut at the height of a seat
+and of a window.
 
 Edit Scene shows the Add list and the plan from above, over the picture. In the plan a press chooses and drags; a click again on
 the same spot chooses what's under it, a double click one of a group, ⇧-click adds. White handles resize, the round one turns, an
@@ -230,18 +238,45 @@ Before soft shadows and furniture the frames took 2.8, 1.9, 1.3, 3.7 and 6.0 ms.
 With 1,000 lights most patches are past their 96-light limit, so their faintest lights are left out. The 20,000 lights of the 40 props take
 0.10 ms of the engine's time a frame, only while a 3D view shows them, and finding them all again after a display change 5 ms.
 
-# S5: importing a room model (design, not built)
+A scan of one room (149,000 triangles, 3 bulbs), in a development build: importing it 0.12 s, its light 75 ms on a thread of its own, a step of a drag
+1.8 ms, a frame 0.9 ms (`look_at_scans` in `studio_scene3d_import_tests.rs`, given a folder of files).
 
-- **Reading.** Apple's Model I/O reads USDZ, and is reachable from Rust, so the window and the tools share one importer. Read once, at import.
-- **Two kinds of file.** Apple's RoomPlan exports walls, doors, windows and furniture as named, mostly box-shaped parts ("Wall0", "Door0",
-  "Storage0"). Those become ordinary walls, openings and furniture of the scene, so everything above works on them and they can be edited. Check this
-  against real exports first. A scan mesh becomes one `model` item: triangles with a colour at each corner, taken from its textures.
-- **Storage.** A model's triangles go in a compact file of their own beside the scenes file, named by content; the item only refers to it. A
-  missing one is a problem on that item, as a missing 2D prop is. The original is never needed again.
-- **Light on a mesh** is worked out at its corners, with long triangles split to about 10 cm: what can be seen from where depends only on the
-  layout, so it's found once with a tree of the triangles on the CPU, and playing costs no more rays.
-- **A mesh's shadow on everything else** is found the same way at the corners of patches made smaller (about 25 cm), and spread between them.
-  Tracing a scan's triangles for each pixel would be far too slow.
-- **While dragging** the mesh keeps its last light until the drag ends. An unchanged layout isn't worked out again on every display change.
-- **Fitting it in.** Scans come in metres, sometimes turned and with the floor off zero: stand it on the floor, square its longest walls to the plan,
-  and cap its triangles, saying so.
+# Room models
+
+**Reading.** Model I/O reads the file, from Rust (`studio_scene3d_usd.rs`), so the window and the tools share one importer. It's loaded at the first
+import, never at launch or when a show opens. Reading happens before the display's lock is taken. The file isn't needed again.
+
+**RoomPlan files** are known by their parts' names. Checked against three real exports:
+
+- Names are a word and a number (`Wall0`, `Television0`), often in a group of the same name, under `Mesh_grp`, `Parametric_grp` or `Model_grp`. One file
+  can have the same room under all three, so a thing of the same sort in the same place is taken once.
+- Metres, y up, turned any way, the floor off zero. A wall's inside face is at its z 0 and it goes back from there. +z is the front of furniture, as ours is.
+- Doors and windows are boxes in their wall. Each becomes an `opening`, so light goes through it.
+
+Everything is turned square to the plan by the walls and put on the floor. Four walls that shut in a rectangle become a `room`, which has a
+ceiling and is seen into from outside; any others stay walls, with floors cut to the shape that was scanned, and no ceiling, as RoomPlan has none. Storage becomes a
+cabinet or shelves, and what there's no furniture for (a refrigerator, a bathtub) a box of that name. Stairs are left out. A curved wall is made straight.
+
+**Any other file** is a scan, and becomes one `model`:
+
+- Long sides are cut to between 3 and 10 cm, whichever makes about 110,000 triangles, so paint and light have corners to be at. A scan with more than
+  200,000 has near points joined until it's under that, and the import says so.
+- Paint at each corner comes from the scan's pictures, looked up inside each triangle so nothing runs in from past its edge. Where two colours meet at a crease the
+  point is kept twice.
+- It's squared by its upright faces, and stands on its lowest big level surface. Bumps under 15 cm past the floor and ceiling are flattened.
+- Model I/O doesn't pass on the file's unit. A room over 100 across is taken to be in centimetres, over 10,000 in millimetres, and the import says so.
+
+**Files.** Triangles go in `Studio 3D Models/<name>.model` beside the scenes file, about 1 MB each, named by content and never changed, so copies and undone
+steps share one. Nothing deletes them: Undo, or a scenes file put back from a backup, may want them. One that's missing or damaged is a problem of its item;
+importing the scan again mends it.
+
+**Light on a model** is worked out at its corners on the CPU, on threads that give way to everything else: up to 16 lights a corner, each tested against the
+solids and a tree of the triangles. The GPU adds them up in the vertex shader, so playing costs no rays. What's within 18 cm of a light doesn't block it, since
+a bulb usually goes in the middle of the scanned lamp it stands for.
+
+**A model's shadow** on everything else is found at the corners of patches, 25 cm or a little more, and spread between them.
+
+**While something is dragged** a model keeps the light it had, and what it shades is worked out more coarsely. After any change the view does the same at once, and
+the full light follows from a thread of its own. A display change that leaves the layout alone works nothing out.
+
+**Not done:** a scan's surface isn't something doors, panels or furniture go to, as they do to a room's walls.

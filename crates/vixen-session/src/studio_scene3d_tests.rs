@@ -2,9 +2,9 @@ use super::*;
 use vixen_core::{Color, CombinedState, LightingValue};
 use vixen_render::scene3d::{Camera, Live3d, Model, Renderer3d};
 
-struct Profile {
-    core: Arc<AppCore>,
-    root: PathBuf,
+pub(super) struct Profile {
+    pub core: Arc<AppCore>,
+    pub root: PathBuf,
 }
 impl Drop for Profile {
     fn drop(&mut self) {
@@ -12,20 +12,20 @@ impl Drop for Profile {
     }
 }
 impl Profile {
-    fn new() -> Profile {
+    pub fn new() -> Profile {
         let root = std::env::temp_dir().join(format!("studio-scene3d-{}", Uuid::new_v4()));
         Profile { core: Arc::new(AppCore::open(root.clone(), true).unwrap()), root }
     }
-    fn run(&self, command: &str, args: Value) -> Value {
+    pub fn run(&self, command: &str, args: Value) -> Value {
         self.try_run(command, args).unwrap()
     }
-    fn try_run(&self, command: &str, args: Value) -> Result<Value, String> {
+    pub fn try_run(&self, command: &str, args: Value) -> Result<Value, String> {
         self.core.studio_display.execute(&self.core, command, &args, false)
     }
-    fn scene(&self, starter: &str) -> String {
+    pub fn scene(&self, starter: &str) -> String {
         self.run("preview3d_create", json!({"starter": starter}))["result"]["sceneId"].as_str().unwrap().to_string()
     }
-    fn get(&self, id: &str) -> Value {
+    pub fn get(&self, id: &str) -> Value {
         describe(&self.core, id).unwrap()
     }
     fn element(&self, name: &str) -> String {
@@ -34,7 +34,7 @@ impl Profile {
 }
 
 /// A test that draws skips on a machine without a GPU, unless told it has one.
-fn gpu() -> bool {
+pub(super) fn gpu() -> bool {
     match Renderer3d::headless(8, 8) {
         Ok(_) => true,
         Err(e) if std::env::var_os("VIXEN_RENDER_REQUIRE_GPU").is_some() => panic!("{e}"),

@@ -10,10 +10,12 @@ use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 use vixen_core::{CombinedState, ElementTree};
 use vixen_engine::schedule::ElementMap;
-use vixen_render::scene3d::{add, encoded_rgb, length, linear_rgb, normalize, scale, sub, Camera, Live3d, Model, Renderer3d, Vec3};
+use vixen_render::scene3d::{add, encoded_rgb, length, linear_rgb, normalize, scale, sub, Camera, Layout, Live3d, Model, Renderer3d, Vec3};
 
 /// Elements one light can average. A group past this uses its first ones.
 const MAX_SOURCES: usize = 4096;
+/// The most lines the plan draws of one room scan.
+const MOST_LINES: usize = 4000;
 
 /// What a scene's lights show, resolved once so a frame only looks up states.
 #[derive(Default)]
@@ -265,10 +267,34 @@ struct Showing {
     draft: Option<Value>,
 }
 
+/// What a view's renderer has.
+#[derive(Default)]
+struct Drawn {
+    layout: Arc<Layout>,
+    /// Whose each of its meshes is.
+    models: Vec<String>,
+    model: Arc<Model>,
+    light: Light,
+    /// Counts changes, so what was worked out for an older one is thrown away.
+    turn: u64,
+}
+
+/// How far along the light on room models is, which can take a good part of a second. Till then they show what they had.
+#[derive(Copy, Clone, Default, PartialEq)]
+enum Light {
+    #[default]
+    Done,
+    /// Being worked out.
+    Coming,
+    /// Left for when a drag ends.
+    Waiting,
+}
+
 /// One open 3D view. Dropping it stops its renderer and takes it off the frame stream.
 pub struct View {
     core: Arc<AppCore>,
     renderer: Arc<Live3d>,
+    drawn: Arc<Mutex<Drawn>>,
     target: u64,
     showing: Mutex<Showing>,
 }
@@ -278,7 +304,7 @@ impl View {
         let renderer = Arc::new(renderer);
         let target = core.playback.previews().studio_scene3d.add(renderer.clone());
         let orbit = Orbit::from_camera(&Camera::default());
-        let view = Arc::new(View { renderer, target, showing: Mutex::new(Showing { scene: None, orbit, height: 600.0, draft: None }), core });
+        let view = Arc::new(View { renderer, drawn: Default::default(), target, showing: Mutex::new(Showing { scene: None, orbit, height: 600.0, draft: None }), core });
         view.core.studio_display.scene3d.add_view(&view);
         view
     }
@@ -312,8 +338,52 @@ impl View {
     pub(crate) fn refresh(&self, core: &AppCore) {
         let compiled = Compiled::with(&self.scene(core), Some(&Props { core }));
         let sources = Sources::of(&compiled, &core.system.read().tree, core.playback.elements());
-        self.renderer.set_model(Arc::new(Model::build(&compiled.layout)));
+        self.draw(compiled);
         core.playback.previews().studio_scene3d.set_sources(self.target, sources);
+    }
+
+    /// Hands the renderer a layout, unless it has it. The light on room models follows from a thread of its own.
+    fn draw(&self, compiled: Compiled) {
+        let dragging = self.showing.lock().draft.is_some();
+        let mut drawn = self.drawn.lock();
+        drawn.models = compiled.models;
+        if *drawn.layout == compiled.layout {
+            // The room light's slider may have been tried out since.
+            self.renderer.set_ambient(compiled.layout.ambient);
+            if drawn.light != Light::Waiting || dragging {
+                return;
+            }
+        } else {
+            drawn.turn += 1;
+            drawn.layout = Arc::new(compiled.layout);
+            let plain = drawn.layout.meshes.is_empty();
+            drawn.model = Arc::new(if plain { Model::build(&drawn.layout) } else { Model::build_quickly(&drawn.layout, &drawn.model) });
+            drawn.light = if plain { Light::Done } else { Light::Waiting };
+            self.renderer.set_model(drawn.model.clone());
+        }
+        if drawn.light == Light::Waiting && !dragging {
+            drawn.light = Light::Coming;
+            let (layout, turn, shared, renderer) = (drawn.layout.clone(), drawn.turn, self.drawn.clone(), Arc::downgrade(&self.renderer));
+            let work = move || {
+                // SAFETY: only affects the calling thread.
+                unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+                let Some(model) = Model::build_unless(&layout, &|| shared.lock().turn != turn) else { return };
+                let mut drawn = shared.lock();
+                if let Some(renderer) = renderer.upgrade().filter(|_| drawn.turn == turn) {
+                    drawn.model = Arc::new(model);
+                    drawn.light = Light::Done;
+                    renderer.set_model(drawn.model.clone());
+                }
+            };
+            if std::thread::Builder::new().name("studio-3d-light".into()).spawn(work).is_err() {
+                drawn.light = Light::Waiting;
+            }
+        }
+    }
+
+    /// Whether the light on room models is all there.
+    pub fn settled(&self) -> bool {
+        self.drawn.lock().light == Light::Done
     }
 
     /// The scene as it shows now, a drag included. Null when there's none.
@@ -327,9 +397,16 @@ impl View {
 
     // ----- building
 
-    /// The plan of what's showing (`builder::plan`).
+    /// The plan of what's showing (`builder::plan`), and each room scan's `section`: its walls and furniture as lines `[x, z, x, z]`.
     pub fn plan(&self) -> Value {
-        builder::plan(&self.scene(&self.core))
+        let mut plan = builder::plan(&self.scene(&self.core));
+        let drawn = self.drawn.lock();
+        for item in plan["items"].as_array_mut().into_iter().flatten().filter(|i| i["kind"] == "model") {
+            let Some(at) = drawn.models.iter().position(|id| item["id"] == id.as_str()) else { continue };
+            let lines = drawn.layout.meshes[at].section(MOST_LINES);
+            item["section"] = json!(lines.iter().map(|l| l.map(|v| (f64::from(v) * 100.0).round() / 100.0)).collect::<Vec<_>>());
+        }
+        plan
     }
 
     /// Shows the scene as one `preview3d_arrange` would leave it, without changing it. Always from the stored scene, so a drag
@@ -366,7 +443,13 @@ impl View {
     pub fn pick(&self, x: f32, y: f32, width: f32) -> Value {
         let lens = self.lens(width);
         // A small bulb takes a click 9 points off.
-        builder::pick_ray(&self.scene(&self.core), lens.eye, lens.ray(x, y), |t| t * lens.unit * 9.0)
+        let (scene, ray) = (self.scene(&self.core), lens.ray(x, y));
+        let drawn = self.drawn.lock();
+        let model = |id: &str| {
+            let at = drawn.models.iter().position(|m| m == id)?;
+            Some(drawn.layout.meshes[at].seen(lens.eye.map(|v| v as f32), ray.map(|v| v as f32)).map(f64::from))
+        };
+        builder::pick_ray(&scene, lens.eye, ray, |t| t * lens.unit * 9.0, model)
     }
 
     /// The boxes round `ids` and their beams as lines in the picture, and the knob that raises them: `{lines: [[x, y, x, y]], knob: [x, y],
@@ -483,6 +566,8 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         self.core.playback.previews().studio_scene3d.remove(self.target);
+        // Whatever is still being worked out stops.
+        self.drawn.lock().turn += 1;
     }
 }
 

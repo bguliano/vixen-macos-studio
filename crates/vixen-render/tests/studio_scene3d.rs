@@ -1,5 +1,5 @@
 //! The 3D renderer, drawn offscreen and read back.
-use vixen_render::scene3d::{encoded_rgb, normalize, Beam, face, linear_rgb, Camera, Dot, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
+use vixen_render::scene3d::{encoded_rgb, normalize, Beam, face, linear_rgb, Camera, Dot, Layout, Light, Live3d, Mesh, Model, Placed, Renderer3d, Shape, Solid};
 use vixen_render::{rgba, RenderError};
 
 const W: u32 = 320;
@@ -212,4 +212,63 @@ fn a_live_renderer_draws_only_when_something_changed() {
     live.publish_colors(&[0]);
     assert!(Shot(live.read_pixels()).at(&ABOVE, [1.0, 0.0, 0.0])[0] < 3);
     assert_eq!(live.stats().last_error, None);
+}
+
+/// A level sheet of small triangles, `half` metres to each side, facing up or down, as part of a room model.
+fn sheet(half: f32, y: f32, up: bool) -> Placed {
+    const CELLS: u32 = 40;
+    let points: Vec<[f32; 3]> = (0..=CELLS).flat_map(|j| (0..=CELLS).map(move |i| [(i as f32 / CELLS as f32 * 2.0 - 1.0) * half, 0.0, (j as f32 / CELLS as f32 * 2.0 - 1.0) * half])).collect();
+    let mut triangles = Vec::new();
+    for a in (0..CELLS).flat_map(|j| (0..CELLS).map(move |i| j * (CELLS + 1) + i)) {
+        let b = a + CELLS + 1;
+        for [p, q, r] in [[a, b, a + 1], [a + 1, b, b + 1]] {
+            triangles.push(if up { [p, q, r] } else { [p, r, q] });
+        }
+    }
+    let colors = vec![encoded_rgb([0.8; 3]); points.len()];
+    let mesh = Mesh::new(format!("{half} {y} {up}"), points, colors, triangles).unwrap();
+    Placed { mesh: mesh.into(), at: [0.0, y, 0.0], axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], by: [1.0; 3] }
+}
+
+#[test]
+fn a_room_model_is_lit_as_a_solid_is_and_shades_and_is_shaded() {
+    let Some(mut r) = renderer() else { return };
+    let light = || vec![bulb([0.0, 3.0, 0.0])];
+    let table = block(Shape::Box, [0.0, 1.0, 0.0], [0.6, 0.05, 0.6]);
+    let solid = Layout { solids: vec![floor(), table], lights: light(), ..Layout::default() };
+    let scanned_floor = Layout { solids: vec![table], meshes: vec![sheet(6.0, 0.0, true)], lights: light(), ..Layout::default() };
+    // Facing down, so it isn't seen from above, but still in the light's way.
+    let scanned_table = Layout { solids: vec![floor()], meshes: vec![sheet(0.6, 1.0, false)], lights: light(), ..Layout::default() };
+    let [a, b, c] = [&solid, &scanned_floor, &scanned_table].map(|l| shoot(&mut r, l, &[WHITE]));
+    // In the open beside the table, and further off.
+    for p in [[2.5, 0.0, 0.0], [-3.0, 0.0, 1.0], [0.0, 0.0, 3.0]] {
+        let (solid, mesh, other) = (a.at(&ABOVE, p), b.at(&ABOVE, p), c.at(&ABOVE, p));
+        assert!(solid[0] > 40 && (0..3).all(|i| (solid[i] - mesh[i]).abs() <= 6 && (solid[i] - other[i]).abs() <= 3), "{p:?}: {solid:?} {mesh:?} {other:?}");
+    }
+    // Under it, by the edge nearest the camera, where the table doesn't hide it.
+    let under = [0.0, 0.0, 0.7];
+    for (shot, what) in [(&a, "solid"), (&b, "scanned floor"), (&c, "scanned table")] {
+        assert!(shot.at(&ABOVE, under)[0] < 45, "{what}: {:?}", shot.at(&ABOVE, under));
+    }
+}
+
+#[test]
+fn a_room_model_keeps_its_light_while_something_is_dragged() {
+    let Some(mut r) = renderer() else { return };
+    let layout = |x: f32, more: &[Light]| Layout { meshes: vec![sheet(6.0, 0.0, true)], lights: [&[bulb([x, 2.0, 0.0])], more].concat(), ..Layout::default() };
+    let full = Model::build(&layout(-2.0, &[]));
+    let at = |r: &mut Renderer3d, model: &Model, colors: &[u32]| {
+        r.set_model(model);
+        r.set_camera(ABOVE);
+        r.set_light_colors(colors);
+        r.render().unwrap();
+        Shot(r.read_pixels()).at(&ABOVE, [-2.0, 0.0, 0.8])[0]
+    };
+    let lit = at(&mut r, &full, &[WHITE]);
+    assert_eq!(at(&mut r, &Model::build_quickly(&layout(3.0, &[]), &full), &[WHITE]), lit, "as it was");
+    // A light added before it in the list takes its place there, not its light.
+    let quick = Model::build_quickly(&Layout { lights: vec![bulb([4.0, 2.0, 4.0]), bulb([-2.0, 2.0, 0.0])], ..layout(0.0, &[]) }, &full);
+    assert_eq!((at(&mut r, &quick, &[0, WHITE]), at(&mut r, &quick, &[WHITE, 0])), (lit, 0));
+    assert!(at(&mut r, &Model::build(&layout(3.0, &[])), &[WHITE]) < lit - 30);
+    assert!(Model::build_unless(&layout(3.0, &[]), &|| true).is_none());
 }

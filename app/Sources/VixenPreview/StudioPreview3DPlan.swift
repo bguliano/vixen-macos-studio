@@ -466,6 +466,19 @@ final class StudioPreview3DPlan: NSView {
                     path(inside, round: false, yaw: 0).fill()
                 }
                 words = item.name
+            case "model":
+                // What the scan has at the height of a seat and of a window, or its outline when its file is gone.
+                NSColor(white: 1, alpha: 0.07).setFill()
+                outline.fill()
+                let lines = NSBezierPath()
+                for line in item.section ?? [] where line.count == 4 {
+                    lines.move(to: point([line[0], line[1]]))
+                    lines.line(to: point([line[2], line[3]]))
+                }
+                NSColor(white: 0.78, alpha: 1).setStroke()
+                lines.lineWidth = 1.5
+                lines.stroke()
+                words = item.name
             case "opening":
                 Self.paper.setFill()
                 outline.fill()
@@ -515,7 +528,7 @@ final class StudioPreview3DPlan: NSView {
             }
             if let words, CGFloat(words.count) * 6.4 < wide.width - 6, wide.height > 16 {
                 // Near the front of a room, over whatever's there.
-                if item.kind == "room" {
+                if item.kind == "room" || item.kind == "model" {
                     rooms.append((words, NSPoint(x: wide.midX, y: max(wide.maxY - 18, wide.midY))))
                 } else {
                     label(words, at: NSPoint(x: wide.midX, y: wide.midY), color: NSColor(white: 1, alpha: 0.85))

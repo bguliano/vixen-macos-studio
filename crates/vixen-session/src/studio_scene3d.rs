@@ -22,12 +22,18 @@ pub mod frame;
 pub mod furniture;
 #[path = "studio_scene3d_geometry.rs"]
 pub mod geometry;
+#[path = "studio_scene3d_import.rs"]
+pub mod import;
 #[path = "studio_scene3d_live.rs"]
 pub mod live;
+#[path = "studio_scene3d_models.rs"]
+pub mod models;
 #[path = "studio_scene3d_props.rs"]
 pub mod props;
 #[path = "studio_scene3d_starters.rs"]
 pub mod starters;
+#[path = "studio_scene3d_usd.rs"]
+mod usd;
 
 pub const FILE_NAME: &str = "Studio 3D Scenes.json";
 const FORMAT: &str = "vixen-studio-3d";
@@ -35,15 +41,15 @@ const VERSION: u64 = 1;
 const MAX_SCENES: usize = 50;
 const MAX_ITEMS: usize = 5000;
 
-pub const OBJECT_KINDS: [&str; 21] = [
+pub const OBJECT_KINDS: [&str; 22] = [
     "room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere", "roof", "tree", "panel", "couch", "armchair", "chair", "table", "round_table", "bed", "shelves",
-    "cabinet", "tv",
+    "cabinet", "tv", "model",
 ];
 pub const ROOM_PARTS: [&str; 6] = ["left", "right", "back", "front", "floor", "ceiling"];
 /// The three lists of a scene, with what one of each is called.
 const LISTS: [(&str, &str); 3] = [("objects", "object"), ("lights", "light"), ("cameras", "camera")];
 
-pub const COMMANDS: [&str; 6] = ["preview3d_create", "preview3d_settings", "preview3d_edit", "preview3d_delete", "preview3d_add", "preview3d_arrange"];
+pub const COMMANDS: [&str; 7] = ["preview3d_create", "preview3d_settings", "preview3d_edit", "preview3d_delete", "preview3d_add", "preview3d_arrange", "preview3d_import"];
 
 pub fn is_command(command: &str) -> bool {
     COMMANDS.contains(&command)
@@ -56,6 +62,7 @@ pub fn label(command: &str, args: &Value) -> &'static str {
         "preview3d_create" => "Add 3D Scene",
         "preview3d_delete" => "Delete 3D Scene",
         "preview3d_settings" => "Change 3D Scene",
+        "preview3d_import" => "Import Scanned Room",
         "preview3d_add" | "preview3d_arrange" => builder::label(command, args),
         _ if given("cameras") && !given("objects") && !given("lights") => "Save 3D View",
         _ if given("lights")
@@ -111,6 +118,12 @@ impl Library {
         self.scenes().iter().find(|s| s["id"] == id)
     }
 
+    /// `base`, or with a number when a scene has that name.
+    fn free_name(&self, base: &str) -> String {
+        let taken = |name: &str| self.scenes().iter().any(|s| s["name"] == name);
+        if taken(base) { (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).unwrap() } else { base.to_string() }
+    }
+
     fn scenes_mut(&mut self) -> &mut Vec<Value> {
         self.document["scenes"].as_array_mut().expect("checked when parsed")
     }
@@ -124,6 +137,9 @@ pub struct Store {
     /// file never knows of 2D edits the show then forgets.
     behind: std::sync::atomic::AtomicBool,
     props: Mutex<props::Cache>,
+    pub(crate) models: Mutex<models::Cache>,
+    /// A file [`prepare`](Self::prepare) has read for the import that's just about to come.
+    prepared: Mutex<Option<(PathBuf, import::Imported)>>,
     views: Mutex<Vec<Weak<live::View>>>,
     listeners: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
 }
@@ -146,6 +162,16 @@ impl Store {
                 Arc::new(self.caught_up(core, &library, &Default::default()).unwrap_or(library))
             })
             .clone()
+    }
+
+    /// The slow part of an import, reading the file, which needs nothing of the show and so holds nothing up.
+    pub fn prepare(&self, command: &str, args: &Value) -> Result<(), String> {
+        if command == "preview3d_import" {
+            let path = import_path(args)?;
+            let read = read_room(&path)?;
+            *self.prepared.lock() = Some((path, read));
+        }
+        Ok(())
     }
 
     fn caught_up(&self, core: &AppCore, library: &Library, before: &props::Cache) -> Option<Library> {
@@ -278,6 +304,9 @@ pub(crate) fn check_item(list: &str, item: &Value) -> Result<(), String> {
                 optional(key, &|v| v.as_str().and_then(parse_color).map(|_| ()).ok_or(format!("{key} must be a colour like #C8B89A")))?;
             }
             optional("brightness", &|v| number(v, "brightness", 0.0, 50.0))?;
+            if kind == "model" && !item["model"]["file"].as_str().is_some_and(models::is_name) {
+                return Err("a room model comes from preview3d_import".into());
+            }
             if kind == "panel" && !item["prop"]["previewId"].is_string() {
                 return Err("a panel needs prop: the previewId and propId of a prop of a 2D preview".into());
             }
@@ -338,6 +367,10 @@ pub(crate) fn edit(core: &AppCore, library: &Library, command: &str, args: &Valu
         return Err(library.problem.clone().unwrap_or("These 3D scenes can't be changed".into()));
     }
     let mut next = Library { document: library.document.clone(), problem: None, read_only: false };
+    if command == "preview3d_import" {
+        let result = import_room(core, &mut next, args)?;
+        return Ok((result, Some(next)));
+    }
     if command == "preview3d_create" {
         if next.scenes().len() >= MAX_SCENES {
             return Err(format!("A show can have {MAX_SCENES} 3D scenes"));
@@ -345,8 +378,7 @@ pub(crate) fn edit(core: &AppCore, library: &Library, command: &str, args: &Valu
         let starter = args["starter"].as_str().unwrap_or("two_rooms");
         let mut scene = starters::scene(starter).ok_or(format!("starter must be one of {}", starters::NAMES.join(", ")))?;
         let base = if args.get("name").is_some() { text(args, "name")? } else { scene["name"].as_str().unwrap_or("3D Scene").to_string() };
-        let taken = |name: &str| next.scenes().iter().any(|s| s["name"] == name);
-        let name = if args.get("name").is_some() || !taken(&base) { base } else { (2..).map(|n| format!("{base} {n}")).find(|n| !taken(n)).unwrap() };
+        let name = if args.get("name").is_some() { base } else { next.free_name(&base) };
         let id = Uuid::new_v4().to_string();
         scene["id"] = json!(id);
         scene["name"] = json!(name);
@@ -392,6 +424,59 @@ pub(crate) fn edit(core: &AppCore, library: &Library, command: &str, args: &Valu
         return Ok((result, None));
     }
     Ok((result, Some(next)))
+}
+
+fn import_path(args: &Value) -> Result<PathBuf, String> {
+    let path = PathBuf::from(args["path"].as_str().unwrap_or(""));
+    if path.is_absolute() { Ok(path) } else { Err("path must be absolute".into()) }
+}
+
+fn read_room(path: &std::path::Path) -> Result<import::Imported, String> {
+    let name = path.file_stem().map(|n| n.to_string_lossy().trim().chars().take(100).collect::<String>()).filter(|n| !n.is_empty()).unwrap_or("Scanned Room".into());
+    import::import(&usd::read(path)?, &name).map_err(|why| format!("Couldn't import {name}: {why}"))
+}
+
+/// Puts a scanned room in a scene, beside what's there, or in a new one of its own.
+fn import_room(core: &AppCore, next: &mut Library, args: &Value) -> Result<Value, String> {
+    let path = import_path(args)?;
+    let ready = core.studio_display.scene3d.prepared.lock().take().filter(|p| p.0 == path);
+    let import::Imported { mut objects, mesh, notes, inside } = ready.map_or_else(|| read_room(&path), |p| Ok(p.1))?;
+    let index = match args.get("sceneId") {
+        Some(id) => next.scenes().iter().position(|s| s["id"] == *id).ok_or("3D scene not found; preview3d_list gives the ids")?,
+        None => {
+            if next.scenes().len() >= MAX_SCENES {
+                return Err(format!("A show can have {MAX_SCENES} 3D scenes"));
+            }
+            let mut scene = starters::scene("empty").ok_or("no empty scene to start from")?;
+            let stem = path.file_stem().map_or("Scanned Room".into(), |n| n.to_string_lossy().chars().take(100).collect::<String>());
+            let [eye, target] = inside.map(|p| p.map(|v| (f64::from(v) * 100.0).round() / 100.0));
+            scene["id"] = json!(Uuid::new_v4().to_string());
+            scene["name"] = json!(next.free_name(&stem));
+            scene["cameras"] = json!([{"id": Uuid::new_v4().to_string(), "name": "Inside", "position": eye, "target": target, "fieldOfView": 72.0}]);
+            next.scenes_mut().push(scene);
+            next.scenes().len() - 1
+        }
+    };
+    if let Some(mesh) = &mesh {
+        let saved = models::save(core, mesh)?;
+        for item in objects.iter_mut().filter(|o| o["kind"] == "model") {
+            item["model"]["file"] = json!(saved.name());
+        }
+    }
+    let count = |kinds: &[&str]| objects.iter().filter(|o| o["kind"].as_str().is_some_and(|k| kinds.contains(&k))).count();
+    let mut result = json!({
+        "kind": if mesh.is_some() { "scan" } else { "room" }, "walls": count(&["wall"]) + 4 * count(&["room"]), "openings": count(&["opening"]),
+        "furniture": objects.len() - count(&["room", "wall", "floor", "opening", "model"]), "notes": notes,
+    });
+    if let Some(mesh) = &mesh {
+        result["triangles"] = json!(mesh.triangles().len());
+    }
+    let scene = &mut next.scenes_mut()[index];
+    let ids = builder::add_room(scene, objects)?;
+    result["sceneId"] = scene["id"].clone();
+    result["name"] = scene["name"].clone();
+    result["ids"] = ids["ids"].clone();
+    Ok(result)
 }
 
 fn edit_items(core: &AppCore, scene: &mut Value, args: &Value, result: &mut Value) -> Result<(), String> {
@@ -577,7 +662,8 @@ pub fn tools() -> Vec<Value> {
     vec![
         ("preview3d_create","Add a scene to the 3D preview, a second way of watching the show in which lights shine on walls, floors and yards; the 2D previews stay as they are. starter: two_rooms (default; four kitchen ceiling bulbs, a living room lamp, an archway between), one_room, house (outside at night, with a yard) or empty. Its lights aren't linked: link them to elements with preview3d_edit. Scenes are kept in a file of Studio's own, which regular Vixen ignores. Metres, y up.",json!({"name":string,"starter":{"type":"string","enum":starters::NAMES},"units":{"type":"string","enum":["feet","metres"]}}),vec![],false),
         ("preview3d_settings","Change a 3D scene: its name, units (what the window shows lengths in; tools always use metres), ambient (the light there is with every bulb off, 0 dark to 1 bright) or sky (none or night).",json!({"sceneId":string,"name":string,"units":{"type":"string","enum":["feet","metres"]},"ambient":{"type":"number","minimum":0,"maximum":1},"sky":{"type":"string","enum":["none","night"]}}),vec!["sceneId"],false),
-        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, roof (a gable, its ridge along x), tree, furniture (couch, armchair, chair, table, round_table, bed, shelves, cabinet, tv; its front is +z), and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; panel, a prop of a 2D preview as a flat picture made of its live lights (its middle is its position, rotation x -90 lays it on the floor), which follows later changes to the prop's shape, lights and links; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. A light with a beam is a spotlight; preview3d_arrange's aim points it at a place. A bigger radius softens the shadows it casts. Lengths in metres, position the middle of an object's base. Items with the same group are picked and moved together in the window. Everything is checked first; one bad item changes nothing. preview3d_add and preview3d_arrange place, snap and line things up for you.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
+        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, roof (a gable, its ridge along x), tree, furniture (couch, armchair, chair, table, round_table, bed, shelves, cabinet, tv; its front is +z), model (a scanned room, only from preview3d_import), and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; panel, a prop of a 2D preview as a flat picture made of its live lights (its middle is its position, rotation x -90 lays it on the floor), which follows later changes to the prop's shape, lights and links; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. A light with a beam is a spotlight; preview3d_arrange's aim points it at a place. A bigger radius softens the shadows it casts. Lengths in metres, position the middle of an object's base. Items with the same group are picked and moved together in the window. Everything is checked first; one bad item changes nothing. preview3d_add and preview3d_arrange place, snap and line things up for you.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
+        ("preview3d_import","Import a room scanned with an iPhone or iPad (LiDAR) from a USDZ file, into a new 3D scene or, with sceneId, beside what's in that one, in one undo step. path is an absolute path to a .usdz (or .usd, .usda, .usdc) anywhere on disk; it's only read, once, and not needed afterwards. A RoomPlan export becomes ordinary items to edit: a room when four walls shut in a rectangle, else walls and floors, with openings for its doors and windows, and furniture. Any other scan becomes one model item: its triangles, painted from its pictures, lit by the scene's lights and casting shadows; it moves, turns and resizes as a whole. Everything is squared to the plan with its floor at 0. The result gives kind (room or scan), the ids, how many walls, openings, furniture or triangles, and notes on anything that was changed or left out. Lights aren't part of a scan: add them and link them after.",json!({"path":{"type":"string","minLength":1,"maxLength":1024,"examples":["/Users/me/Downloads/Living Room.usdz"]},"sceneId":string}),vec!["path"],false),
         ("preview3d_delete","Delete a 3D scene. Undo brings it back. Requires explicit confirmation.",json!({"sceneId":string,"confirm":{"type":"boolean"}}),vec!["sceneId","confirm"],true),
     ]
     .into_iter()

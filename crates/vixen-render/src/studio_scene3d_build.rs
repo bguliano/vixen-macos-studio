@@ -5,6 +5,13 @@
 //! Metres, y up, right-handed.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
+
+#[path = "studio_scene3d_mesh.rs"]
+mod mesh;
+pub(crate) use mesh::Share;
+pub use mesh::{Mesh, Placed, MAX_LIGHTS_PER_CORNER};
+use mesh::{Around, Lit};
 
 pub type Vec3 = [f32; 3];
 
@@ -16,6 +23,8 @@ const SOFT_PER_SURFACE: usize = 8;
 pub const MAX_LIGHTS: usize = 4096;
 /// Below this share of full scale a light's contribution can't be seen, which sets how far it reaches.
 const FAINTEST: f32 = 0.004;
+/// How big patches are where a room model's shadow can fall, which is found at their corners.
+const SHADED_PATCH: f32 = 0.25;
 /// Slack for solids that only touch, in metres.
 const TOUCH: f32 = 0.001;
 
@@ -101,6 +110,56 @@ impl Solid {
         length(std::array::from_fn(|i| (dot(d, self.axes[i]).abs() - self.half[i]).max(0.0)))
     }
 
+    /// Whether a line from one place to another goes through it.
+    fn crosses(&self, a: Vec3, b: Vec3) -> bool {
+        let (p, end) = (self.unit(a), self.unit(b));
+        let d = sub(end, p);
+        let (mut near, mut far) = (0.0f32, 1.0f32);
+        // Between two values of `from` + `by` * t, or never.
+        let mut within = |from: f32, by: f32, low: f32, high: f32| {
+            if by.abs() < 1e-9 {
+                if from <= low || from >= high {
+                    far = -1.0;
+                }
+                return;
+            }
+            let (t, u) = ((low - from) / by, (high - from) / by);
+            near = near.max(t.min(u));
+            far = far.min(t.max(u));
+        };
+        let round = match self.shape {
+            Shape::Box => {
+                (0..3).for_each(|i| within(p[i], d[i], -1.0, 1.0));
+                None
+            }
+            Shape::Roof => {
+                within(p[0], d[0], -1.0, 1.0);
+                within(p[1], d[1], -1.0, f32::MAX);
+                within(p[1] + 2.0 * p[2], d[1] + 2.0 * d[2], f32::MIN, 1.0);
+                within(p[1] - 2.0 * p[2], d[1] - 2.0 * d[2], f32::MIN, 1.0);
+                None
+            }
+            Shape::Cylinder => {
+                within(p[1], d[1], -1.0, 1.0);
+                Some(([p[0], 0.0, p[2]], [d[0], 0.0, d[2]]))
+            }
+            Shape::Sphere => Some((p, d)),
+        };
+        if let Some((p, d)) = round {
+            let (a, b, c) = (dot(d, d), dot(p, d), dot(p, p) - 1.0);
+            let inside = b * b - a * c;
+            if a < 1e-12 {
+                return c < 0.0 && near < far;
+            }
+            if inside <= 0.0 {
+                return false;
+            }
+            near = near.max((-b - inside.sqrt()) / a);
+            far = far.min((-b + inside.sqrt()) / a);
+        }
+        far - near > 1e-5
+    }
+
     fn contains(&self, p: Vec3) -> bool {
         let u = self.unit(p);
         match self.shape {
@@ -177,6 +236,8 @@ pub struct Dot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     pub solids: Vec<Solid>,
+    /// Room models.
+    pub meshes: Vec<Placed>,
     pub lights: Vec<Light>,
     /// Their colours come after the lights'.
     pub dots: Vec<Dot>,
@@ -192,8 +253,14 @@ pub(crate) struct Vertex {
     pub position: Vec3,
     pub normal: Vec3,
     pub color: Vec3,
+    /// Its patch, or on a mesh its run in `shares`: where it starts, and in the top [`COUNT_BITS`] how many.
     pub surface: u32,
+    /// Where on its patch it is, 0 to 1 each way.
+    pub at: [f32; 2],
 }
+
+pub(crate) const COUNT_BITS: u32 = 5;
+const STARTS: u32 = 32 - COUNT_BITS;
 
 /// A patch's run in `links`.
 #[repr(C)]
@@ -212,6 +279,8 @@ pub(crate) struct Link {
     pub count: u32,
     /// 1 when its shadows have soft edges here.
     pub soft: u32,
+    /// How much of the light the meshes let through to the patch's corners, a byte each, going round.
+    pub open: u32,
 }
 
 /// Takes a world point into a solid's own space: three rows of a 3 x 4 matrix. The last row's `w` slot isn't needed, so the
@@ -256,6 +325,11 @@ pub struct Model {
     pub(crate) occluders: Vec<Occluder>,
     pub(crate) lights: Vec<GpuLight>,
     pub(crate) dots: Vec<GpuLight>,
+    pub(crate) mesh_vertices: Vec<Vertex>,
+    pub(crate) mesh_indices: Vec<u32>,
+    pub(crate) shares: Vec<Share>,
+    /// What `shares` was made of, for the next model of the same scene to keep while its own is worked out.
+    lit: Vec<(Arc<Mesh>, Arc<Lit>)>,
     pub(crate) ambient: f32,
     pub(crate) night_sky: bool,
     /// How many times a patch had more than [`MAX_LIGHTS_PER_SURFACE`] lights and left one out.
@@ -264,7 +338,7 @@ pub struct Model {
 
 impl Model {
     pub fn triangles(&self) -> usize {
-        self.indices.len() / 3
+        (self.indices.len() + self.mesh_indices.len()) / 3
     }
     pub fn light_count(&self) -> usize {
         self.lights.len()
@@ -277,6 +351,21 @@ impl Model {
     }
 
     pub fn build(layout: &Layout) -> Model {
+        Model::make(layout, Meshes::Light(&|| false)).unwrap_or_default()
+    }
+
+    /// As [`build`](Self::build), but gives up once `stop` says so. Lighting a big room model takes a good part of a second.
+    pub fn build_unless(layout: &Layout, stop: &(dyn Fn() -> bool + Sync)) -> Option<Model> {
+        Model::make(layout, Meshes::Light(stop))
+    }
+
+    /// At once, for a drag or until the full one is ready: room models keep the light they had in `before`, and what they
+    /// shade is worked out more coarsely.
+    pub fn build_quickly(layout: &Layout, before: &Model) -> Model {
+        Model::make(layout, Meshes::Keep(before)).unwrap_or_default()
+    }
+
+    fn make(layout: &Layout, meshes: Meshes) -> Option<Model> {
         let mut model = Model { ambient: layout.ambient.clamp(0.0, 1.0), night_sky: layout.night_sky, ..Model::default() };
         let lights = &layout.lights[..layout.lights.len().min(MAX_LIGHTS)];
         model.lights = lights
@@ -300,6 +389,7 @@ impl Model {
             .map(|d| GpuLight { position: d.position, radius: d.radius.max(0.001), softness: 0.04, edge: ALL_ROUND, ..bytemuck::Zeroable::zeroed() })
             .collect();
         model.occluders = layout.solids.iter().map(occluder).collect();
+        let shade = Shade { meshes: &layout.meshes, bounds: layout.meshes.iter().map(|m| Blocking::new(&m.bounds())).collect(), quick: matches!(meshes, Meshes::Keep(_)) };
         let blocking: Vec<Blocking> = layout.solids.iter().map(Blocking::new).collect();
         // A bulb inside a solid, such as a recessed one, isn't shut in by it.
         let inside: Vec<Vec<u32>> = lights
@@ -310,54 +400,106 @@ impl Model {
             match solid.shape {
                 Shape::Box => {
                     for quad in box_quads(solid) {
-                        model.quad(&quad, solid.color, lights, &blocking, &inside);
+                        model.quad(&quad, solid.color, lights, &blocking, &inside, &shade);
                     }
                 }
                 Shape::Roof => {
                     for quad in roof_quads(solid) {
-                        model.quad(&quad, solid.color, lights, &blocking, &inside);
+                        model.quad(&quad, solid.color, lights, &blocking, &inside, &shade);
                     }
                     for side in [-1.0, 1.0] {
-                        model.gable(solid, side, lights, &blocking, &inside);
+                        model.gable(solid, side, lights, &blocking, &inside, &shade);
                     }
                 }
-                Shape::Cylinder | Shape::Sphere => model.round(index, solid, lights, &blocking, &inside),
+                Shape::Cylinder | Shape::Sphere => model.round(index, solid, lights, &blocking, &inside, &shade),
             }
         }
-        model
+        if !layout.meshes.is_empty() {
+            model.add_meshes(layout, lights, &inside, meshes)?;
+        }
+        Some(model)
+    }
+
+    fn add_meshes(&mut self, layout: &Layout, lights: &[Light], inside: &[Vec<u32>], meshes: Meshes) -> Option<()> {
+        for (nth, placed) in layout.meshes.iter().enumerate() {
+            let (corners, indices) = placed.corners();
+            let lit = match &meshes {
+                Meshes::Light(stop) => Arc::new(Around { lights, gpu: &self.lights, solids: &layout.solids, inside, meshes: &layout.meshes }.light(&corners, stop)?),
+                Meshes::Keep(before) => before.kept(nth, placed, &self.lights),
+            };
+            let base = self.mesh_vertices.len() as u32;
+            let mut start = self.shares.len();
+            let full = start + lit.shares.len() >= 1 << STARTS;
+            for (i, (position, normal, color)) in corners.into_iter().enumerate() {
+                let count = if full { 0 } else { lit.counts.get(i).copied().unwrap_or(0) };
+                self.mesh_vertices.push(Vertex { position, normal, color, surface: start as u32 | u32::from(count) << STARTS, at: [0.0; 2] });
+                start += usize::from(count);
+            }
+            self.mesh_indices.extend(indices.iter().map(|i| base + i));
+            if !full {
+                self.shares.extend_from_slice(&lit.shares);
+            }
+            self.lit.push((placed.mesh.clone(), lit));
+        }
+        Some(())
+    }
+
+    /// The light the `nth` mesh had here, for a model with these lights. Each light goes by its place in the list while there are as
+    /// many, else by where it is.
+    fn kept(&self, nth: usize, placed: &Placed, lights: &[GpuLight]) -> Arc<Lit> {
+        let Some((_, lit)) = self.lit.get(nth).filter(|l| l.0 == placed.mesh).or_else(|| self.lit.iter().find(|l| l.0 == placed.mesh)) else {
+            return Arc::default();
+        };
+        if self.lights.len() == lights.len() {
+            return lit.clone();
+        }
+        let now: Vec<Option<u32>> = self.lights.iter().map(|was| lights.iter().position(|l| l.position == was.position).map(|i| i as u32)).collect();
+        let mut kept = Lit::default();
+        let mut start = 0;
+        for count in &lit.counts {
+            let own = &lit.shares[start..start + usize::from(*count)];
+            start += usize::from(*count);
+            let before = kept.shares.len();
+            kept.shares.extend(own.iter().filter_map(|s| now[s.light as usize].map(|light| Share { light, ..*s })));
+            kept.counts.push((kept.shares.len() - before) as u8);
+        }
+        Arc::new(kept)
     }
 
     /// One flat face, in patches, so a long wall's light lists stay local.
-    fn quad(&mut self, quad: &Quad, color: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) {
+    fn quad(&mut self, quad: &Quad, color: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>], shade: &Shade) {
         let (w, h) = (length(quad.u), length(quad.v));
         if w < 1e-5 || h < 1e-5 {
             return;
         }
-        let patch = (w.max(h) / 24.0).max(2.0);
+        let whole = [quad.origin, add(quad.origin, quad.u), add(quad.origin, add(quad.u, quad.v)), add(quad.origin, quad.v)];
+        // Small ones where a room model's shadow can fall, for all of the face or none of it, so they always meet.
+        let patch = if shade.falls_on(&whole, quad.normal, lights) { shade.patch(w.max(h)) } else { (w.max(h) / 24.0).max(2.0) };
         let (nu, nv) = ((w / patch).ceil().max(1.0) as u32, (h / patch).ceil().max(1.0) as u32);
         for j in 0..nv {
             for i in 0..nu {
                 let at = |a: u32, b: u32| add(quad.origin, add(scale(quad.u, a as f32 / nu as f32), scale(quad.v, b as f32 / nv as f32)));
                 let corners = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
-                let surface = self.flat_surface(&corners, quad.normal, lights, blocking, inside);
+                let surface = self.flat_surface(&corners, quad.normal, lights, blocking, inside, shade);
                 let base = self.vertices.len() as u32;
-                self.vertices.extend(corners.map(|position| Vertex { position, normal: quad.normal, color, surface }));
+                self.vertices.extend(std::array::from_fn::<_, 4, _>(|i| Vertex { position: corners[i], normal: quad.normal, color, surface, at: ROUND[i] }));
                 self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
             }
         }
     }
 
     /// A roof's triangular end, one patch.
-    fn gable(&mut self, solid: &Solid, side: f32, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) {
+    fn gable(&mut self, solid: &Solid, side: f32, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>], shade: &Shade) {
         let at = |y: f32, z: f32| [side, y, z].iter().enumerate().fold(solid.center, |p, (a, u)| add(p, scale(solid.axes[a], u * solid.half[a])));
         let normal = scale(solid.axes[0], side);
-        let surface = self.flat_surface(&[at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0)], normal, lights, blocking, inside);
+        let surface = self.flat_surface(&[at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0)], normal, lights, blocking, inside, shade);
         let base = self.vertices.len() as u32;
-        self.vertices.extend([at(-1.0, -side), at(1.0, 0.0), at(-1.0, side)].map(|position| Vertex { position, normal, color: solid.color, surface }));
+        let corners = [(-1.0, -side), (1.0, 0.0), (-1.0, side)];
+        self.vertices.extend(corners.map(|(y, z)| Vertex { position: at(y, z), normal, color: solid.color, surface, at: [(z + 1.0) / 2.0, (y + 1.0) / 2.0] }));
         self.indices.extend([base, base + 1, base + 2]);
     }
 
-    fn flat_surface(&mut self, corners: &[Vec3; 4], normal: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) -> u32 {
+    fn flat_surface(&mut self, corners: &[Vec3; 4], normal: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>], shade: &Shade) -> u32 {
         let mut near: Vec<(f32, u32)> = Vec::new();
         let middle = scale(add(corners[0], corners[2]), 0.5);
         let around = length(sub(corners[0], middle)).max(length(sub(corners[1], middle)));
@@ -381,7 +523,12 @@ impl Model {
                     self.blockers.push(i as u32);
                 }
             }
-            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE) });
+            let open = u32::from_le_bytes(corners.map(|c| if shade.shades(add(c, scale(normal, 0.01)), position) { 0 } else { 255 }));
+            if open == 0 {
+                self.blockers.truncate(blockers as usize);
+                continue;
+            }
+            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE), open });
         }
         self.surfaces.push(Surface { first, count: self.links.len() as u32 - first });
         self.surfaces.len() as u32 - 1
@@ -395,7 +542,7 @@ impl Model {
     }
 
     /// A cylinder or sphere: one patch, whose lights and blockers come from its bounds.
-    fn round(&mut self, index: usize, solid: &Solid, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) {
+    fn round(&mut self, index: usize, solid: &Solid, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>], shade: &Shade) {
         let own = Blocking::new(solid);
         let radius = length(solid.half);
         let near = lights
@@ -421,7 +568,9 @@ impl Model {
                     self.blockers.push(i as u32);
                 }
             }
-            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE) });
+            // The same all over: how much of the side toward the light a mesh leaves in it.
+            let open = shade.round(solid, position);
+            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE), open: u32::from_le_bytes([open; 4]) });
         }
         self.surfaces.push(Surface { first, count: self.links.len() as u32 - first });
         let surface = self.surfaces.len() as u32 - 1;
@@ -432,7 +581,7 @@ impl Model {
                 position = add(position, scale(solid.axes[a], unit[a] * solid.half[a]));
                 n = add(n, scale(solid.axes[a], normal[a] / solid.half[a].max(1e-6)));
             }
-            Vertex { position, normal: normalize(n), color: solid.color, surface }
+            Vertex { position, normal: normalize(n), color: solid.color, surface, at: [0.0; 2] }
         };
         const AROUND: u32 = 32;
         let ring = |i: u32| {
@@ -481,6 +630,60 @@ impl Model {
                 self.indices.extend(if y > 0.0 { [center, b, a] } else { [center, a, b] });
             }
         }
+    }
+}
+
+/// The corners of a patch in the order they're kept.
+const ROUND: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+
+/// How room models are lit.
+enum Meshes<'a> {
+    Light(&'a (dyn Fn() -> bool + Sync)),
+    Keep(&'a Model),
+}
+
+/// The shadows of room models on everything else.
+struct Shade<'a> {
+    meshes: &'a [Placed],
+    bounds: Vec<Blocking>,
+    quick: bool,
+}
+
+impl Shade<'_> {
+    fn falls_on(&self, corners: &[Vec3; 4], normal: Vec3, lights: &[Light]) -> bool {
+        !self.meshes.is_empty()
+            && lights.iter().any(|l| {
+                dot(sub(l.position, corners[0]), normal) > 0.0 && distance_to_rect(l.position, corners) < l.reach() && {
+                    let cone = Cone::new(l.position, 0.0, corners, normal);
+                    self.bounds.iter().any(|b| cone.may_hit(b))
+                }
+            })
+    }
+
+    /// How big patches of a face this long are.
+    fn patch(&self, long: f32) -> f32 {
+        if self.quick { (long / 16.0).max(SHADED_PATCH * 2.0) } else { (long / 64.0).max(SHADED_PATCH) }
+    }
+
+    fn shades(&self, from: Vec3, light: Vec3) -> bool {
+        self.meshes.iter().any(|m| m.shades(from, light))
+    }
+
+    fn round(&self, solid: &Solid, light: Vec3) -> u8 {
+        if self.meshes.is_empty() {
+            return 255;
+        }
+        let to = normalize(sub(light, solid.center));
+        let side = normalize(cross(to, if to[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+        let up = cross(side, to);
+        // Just outside it, on the side toward the light.
+        let place = |way: Vec3| {
+            let unit: Vec3 = std::array::from_fn(|a| dot(way, solid.axes[a]) / solid.half[a].max(1e-6));
+            add(solid.center, scale(way, 1.02 / length(unit).max(1e-6)))
+        };
+        let ways = [(0.0, 0.0), (0.7, 0.0), (-0.7, 0.0), (0.0, 0.7), (0.0, -0.7)].map(|(x, y)| normalize(add(to, add(scale(side, x), scale(up, y)))));
+        let open = ways.iter().filter(|w| !self.shades(place(**w), light)).count();
+        (open * 255 / ways.len()) as u8
     }
 }
 
@@ -713,6 +916,33 @@ mod tests {
         let model = Model::build(&Layout { solids: vec![ball, above], lights: vec![bulb([0.0, 4.0, 0.0])], ..Layout::default() });
         let link = model.links[model.surfaces[0].first as usize];
         assert_eq!(&model.blockers[link.first as usize..(link.first + link.count) as usize], [1]);
+    }
+
+    #[test]
+    fn a_line_crosses_a_solid_when_a_point_of_it_is_inside() {
+        let turned = [normalize([1.0, 0.0, 1.0]), [0.0, 1.0, 0.0], normalize([-1.0, 0.0, 1.0])];
+        let mut seed = 3u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / 8_388_608.0 - 1.0
+        };
+        for shape in [Shape::Box, Shape::Cylinder, Shape::Sphere, Shape::Roof] {
+            let solid = Solid { shape, axes: turned, ..slab([0.2, 0.1, 0.0], [0.7, 0.4, 0.5]) };
+            let mut hits = 0;
+            for _ in 0..500 {
+                let (a, b): (Vec3, Vec3) = (std::array::from_fn(|_| random() * 1.5), std::array::from_fn(|_| random() * 1.5));
+                let inside = (0..=400).filter(|i| solid.contains(add(a, scale(sub(b, a), *i as f32 / 400.0)))).count();
+                // One step or none is a graze, which the steps can miss.
+                if inside > 1 {
+                    hits += 1;
+                    assert!(solid.crosses(a, b), "{shape:?} {a:?} {b:?}");
+                } else if inside == 0 {
+                    let near = (0..=400).any(|i| Solid { half: scale(solid.half, 1.02), ..solid }.contains(add(a, scale(sub(b, a), i as f32 / 400.0))));
+                    assert!(near || !solid.crosses(a, b), "{shape:?} {a:?} {b:?}");
+                }
+            }
+            assert!(hits > 50, "{shape:?} {hits}");
+        }
     }
 
     #[test]

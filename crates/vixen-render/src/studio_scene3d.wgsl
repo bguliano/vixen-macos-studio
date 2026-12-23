@@ -32,7 +32,8 @@ struct LightColor {
     encoded: vec4<f32>,  // exactly what the 2D preview shows, over black
 };
 struct Surface { first: u32, count: u32 };
-struct Link { light: u32, first: u32, count: u32, soft: u32 };
+struct Link { light: u32, first: u32, count: u32, soft: u32, open: u32 };
+struct Share { light: u32, strength: f32 };
 struct Occluder { x: vec4<f32>, y: vec4<f32>, z: vec4<f32>, shape: vec4<u32> };
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -42,6 +43,7 @@ struct Occluder { x: vec4<f32>, y: vec4<f32>, z: vec4<f32>, shape: vec4<u32> };
 @group(0) @binding(4) var<storage, read> links: array<Link>;
 @group(0) @binding(5) var<storage, read> blockers: array<u32>;
 @group(0) @binding(6) var<storage, read> occluders: array<Occluder>;
+@group(0) @binding(7) var<storage, read> shares: array<Share>;
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
     let v = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -59,16 +61,18 @@ struct SurfaceOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
     @location(3) @interpolate(flat) surface: u32,
+    @location(4) at: vec2<f32>,  // on its patch, 0 to 1
 };
 
 @vertex
-fn surface_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) surface: u32) -> SurfaceOut {
+fn surface_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) surface: u32, @location(4) at: vec2<f32>) -> SurfaceOut {
     var out: SurfaceOut;
     out.clip = scene.view_proj * vec4<f32>(position, 1.0);
     out.world = position;
     out.normal = normal;
     out.color = color;
     out.surface = surface;
+    out.at = at;
     return out;
 }
 
@@ -235,13 +239,46 @@ fn surface_fs(in: SurfaceOut) -> @location(0) vec4<f32> {
             beam = smoothstep(source.edge, mix(source.edge, 1.0, 0.5), along);
             if (beam <= 0.0) { continue; }
         }
-        let open = seen(link, p, source, in.clip.xy);
+        // What room models leave of it, found at the patch's corners.
+        var through = 1.0;
+        if (link.open != 0xffffffffu) {
+            let corners = unpack4x8unorm(link.open);
+            through = mix(mix(corners.x, corners.y, in.at.x), mix(corners.w, corners.z, in.at.x), in.at.y);
+            if (through <= 0.0) { continue; }
+        }
+        let open = through * seen(link, p, source, in.clip.xy);
         if (open <= 0.0) { continue; }
         let edge = d2 / (source.reach * source.reach);
         let fade = (1.0 - edge * edge) * (1.0 - edge * edge);
         light += color * (source.brightness * facing * fade * beam * open / (d2 + source.softness));
     }
     let shown = 1.0 - exp(-in.color * light * scene.exposure);
+    return vec4<f32>(encode(shown) + dither(in.clip.xy), 1.0);
+}
+
+struct MeshOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) light: vec3<f32>,
+    @location(1) color: vec3<f32>,
+};
+
+// A room model: how much of each light gets to each of its corners is worked out with the layout (studio_scene3d_mesh.rs).
+@vertex
+fn mesh_vs(@location(0) position: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) color: vec3<f32>, @location(3) run: u32) -> MeshOut {
+    var out: MeshOut;
+    out.clip = scene.view_proj * vec4<f32>(position, 1.0);
+    out.color = color;
+    out.light = vec3<f32>(scene.ambient) * (0.85 + 0.15 * normal.y);
+    let first = run & 0x07ffffffu;
+    for (var i = first; i < first + (run >> 27u); i++) {
+        out.light += colors[shares[i].light].linear.rgb * shares[i].strength;
+    }
+    return out;
+}
+
+@fragment
+fn mesh_fs(in: MeshOut) -> @location(0) vec4<f32> {
+    let shown = 1.0 - exp(-in.color * in.light * scene.exposure);
     return vec4<f32>(encode(shown) + dither(in.clip.xy), 1.0);
 }
 

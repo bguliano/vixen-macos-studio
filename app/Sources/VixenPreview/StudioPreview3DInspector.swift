@@ -224,6 +224,15 @@ private struct StudioPreview3DObjectSections: View {
                 Text("Its lights, shape and links are the 2D preview's, and follow what you change there. Where it is in this scene is up to you.")
             }
         }
+        if object.kind == "model" {
+            Section {
+                LabeledContent("Triangles", value: object.model?.triangles.map { $0.formatted() } ?? "Unknown")
+            } header: {
+                Text("Room Scan")
+            } footer: {
+                Text("One piece, as it was scanned. Your lights shine on it and it casts shadows. It keeps its proportions when it's resized, and takes along what's in it when it's moved.")
+            }
+        }
         if let size = object.size, size.count == 3 {
             Section(object.kind == "room" ? "Size Inside" : "Size") {
                 length("Width", size, 0)
@@ -248,7 +257,7 @@ private struct StudioPreview3DObjectSections: View {
                 }
             }
         }
-        if object.kind != "opening", object.kind != "panel" {
+        if object.kind != "opening", object.kind != "panel", object.kind != "model" {
             Section("Colour") {
                 StudioPreview3DPaint(title: object.kind == "room" ? "Walls" : object.kind == "tree" ? "Leaves" : "Colour", hex: object.color ?? "#A8A29A") { await change(["color": $0]) }
                 if object.kind == "room" {

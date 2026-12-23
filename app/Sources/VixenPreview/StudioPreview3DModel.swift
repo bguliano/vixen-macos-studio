@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import UniformTypeIdentifiers
 import VixenBridge
 import VixenKit
 
@@ -33,6 +34,11 @@ struct Studio3DScene: Decodable, Equatable, Sendable {
         /// A panel's: how strongly it shines, and the 2D prop it shows, or nil once that's gone.
         let brightness: Double?
         let shows: Shows?
+        /// A room scan's triangles, which are in a file of their own.
+        let model: Scan?
+    }
+    struct Scan: Decodable, Equatable, Sendable {
+        let triangles: Int?
     }
     struct Shows: Decodable, Equatable, Sendable {
         let title: String
@@ -87,6 +93,8 @@ struct Studio3DPlan: Decodable, Equatable, Sendable {
         /// Where a spotlight shines, and which way when that isn't straight up or down.
         let beam: [[Double]]?
         let points: [Double]?
+        /// A room scan's walls and furniture, as lines `[x, z, x, z]`.
+        let section: [[Double]]?
         let round: Bool
         let text: String
         let label: String
@@ -187,6 +195,43 @@ private struct Studio3DFailure: Error, Sendable {
     }
 }
 
+/// What came of importing a scanned room.
+private struct Studio3DImport: Decodable {
+    let kind: String
+    let sceneId: String
+    let ids: [String]
+    let walls: Int
+    let openings: Int
+    let furniture: Int
+    let notes: [String]
+
+    /// What's there now, and what's next.
+    var summary: String {
+        func many(_ n: Int, _ one: String, _ more: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(more)" }
+        let what = kind == "scan" ? "The scan is in the scene as one piece."
+            : "Imported \(many(walls, "wall", "walls")), \(many(openings, "door or window", "doors and windows")) and \(many(furniture, "piece of furniture", "pieces of furniture"))."
+        return ([what] + notes + ["Next, add your lights and link them."]).joined(separator: " ")
+    }
+}
+
+/// Asks for a scan. A UI test puts its answer in `queued` instead.
+@MainActor
+enum StudioRoomScanPanel {
+    static var queued: [String] = []
+
+    static func choose(for window: NSWindow?) async -> String? {
+        if UITestHarness.isActive { return queued.isEmpty ? nil : queued.removeFirst() }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a room you scanned with an iPhone or iPad. In the scanning app, export it as USDZ."
+        panel.prompt = "Import"
+        panel.allowedContentTypes = ["usdz", "usd", "usda", "usdc"].compactMap { UTType(filenameExtension: $0) }
+        let response = if let window { await panel.beginSheetModal(for: window) } else { panel.runModal() }
+        return response == .OK ? panel.url?.path : nil
+    }
+}
+
 /// The 3D Preview window's state. Every edit is a `preview3d_*` command, the one agents use, so an agent's changes show here at
 /// once and both are on the profile's shared undo history.
 @MainActor @Observable
@@ -207,6 +252,10 @@ final class StudioPreview3DModel {
     /// Why the scenes file couldn't be used, or what went wrong last.
     private(set) var fileProblem: String?
     private(set) var notice: String?
+    /// How an import went, until the next edit.
+    private(set) var news: String?
+    /// A scan is being read.
+    private(set) var importing = false
     private(set) var undoLabel: String?
     private(set) var redoLabel: String?
     private(set) var working = false
@@ -411,6 +460,7 @@ final class StudioPreview3DModel {
     @discardableResult
     func run(_ command: String, _ arguments: [String: Any]) async -> [String: Any]? {
         guard let core, let json = Self.json(arguments) else { return nil }
+        news = nil
         await begin()
         let outcome: Result<String, Studio3DFailure> = await Task.detached {
             do { return .success(try core.studioDisplayCommand(command: command, argumentsJson: json)) } catch { return .failure(Studio3DFailure(error)) }
@@ -434,6 +484,30 @@ final class StudioPreview3DModel {
             choose(scene: id)
             editing = true
             allOn = true
+        }
+    }
+
+    /// A room scanned with a phone, from a file: in a scene of its own, or beside what's in this one.
+    func importRoom(here: Bool) async {
+        guard !importing, let path = await StudioRoomScanPanel.choose(for: canvas?.window) else { return }
+        var arguments: [String: Any] = ["path": path]
+        if here, let id = scene?.id { arguments["sceneId"] = id }
+        importing = true
+        defer { importing = false }
+        guard let result = await run("preview3d_import", arguments), let data = try? JSONSerialization.data(withJSONObject: result),
+              let made = try? JSONDecoder().decode(Studio3DImport.self, from: data) else { return }
+        choose(scene: made.sceneId)
+        editing = true
+        // Lights that aren't linked yet are seen this way.
+        if arguments["sceneId"] == nil { allOn = true }
+        await reloaded()
+        news = made.summary
+        planView?.reveal(made.ids)
+        if arguments["sceneId"] != nil {
+            selection = Set(made.ids)
+            show(made.ids)
+        } else {
+            goTo(view: nil)
         }
     }
 

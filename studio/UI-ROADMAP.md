@@ -117,7 +117,10 @@ command, edits are live with Undo, and each change is verified with harness runs
    **Furniture, soft shadows and spotlights (B167, stage S4).** *Done:* the Add list has furniture (`studio_scene3d_furniture.rs`) that stands
    against walls, up to tables and on cabinets; shadows have soft edges, softer for a bigger bulb; a light can shine in a beam, aimed
    by a click in the picture, by its handle on the plan or in the inspector. MCP: `preview3d_arrange` with action `aim`, a light's `beam`, `turn` and
-   `tilt`. Harness: `scripts/check_studio_preview3d_realism.py`. Importing a scanned room (S5) follows.
+   `tilt`. Harness: `scripts/check_studio_preview3d_realism.py`.
+   **Scanned rooms (B172, stage S5).** *Done:* Import Scanned Room… reads the USDZ file an iPhone scanning app exports (`studio_scene3d_import.rs`). A
+   RoomPlan file becomes a room or walls, with openings and furniture to edit; any other scan one piece that the show's lights shine on and that casts
+   shadows. MCP: `preview3d_import`. Harness: `scripts/check_studio_preview3d_import.py`.
 2. **Schedule section becomes a real pane.** Shows and schedules inline, next-run time, enable toggles, live edits with
    Undo. The Scheduler window is retired; copy fixed.
    *Done:* the show window's Schedule section (`StudioSchedulePane.swift`, `studio_schedule.rs`): the scheduler's switch

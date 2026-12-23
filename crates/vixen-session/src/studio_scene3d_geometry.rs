@@ -1,9 +1,9 @@
 //! A stored 3D scene as solids and lights: rooms become slabs, and openings are cut out of every wall-like slab they overlap.
-use super::{check_item, furniture, props::{Prop, Props, LIGHT_EACH}};
+use super::{check_item, furniture, models, props::{Prop, Props, LIGHT_EACH}};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
-use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Beam, Camera, Dot, Layout, Light, Shape, Solid, Vec3, MAX_LIGHTS};
+use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Beam, Camera, Dot, Layout, Light, Placed, Shape, Solid, Vec3, MAX_LIGHTS};
 
 /// How thick a room's walls, floor and ceiling are, outside its inside size.
 pub const WALL: f32 = 0.12;
@@ -19,6 +19,8 @@ pub struct Compiled {
     pub links: Vec<Option<Uuid>>,
     /// For each dot of `layout`: its element, which of the element's colours it shows when it's only one, and the glow it's part of.
     pub dots: Vec<(Option<Uuid>, Option<u16>, Option<u32>)>,
+    /// Whose each of `layout`'s meshes is.
+    pub models: Vec<String>,
     pub cameras: Vec<(String, Camera)>,
     /// `{id, problem}` for each item that was left out or does nothing.
     pub problems: Vec<Value>,
@@ -68,7 +70,7 @@ struct Panel<'a> {
 }
 
 impl Compiled {
-    /// Without what panels show.
+    /// Without what panels show and room models.
     pub fn new(scene: &Value) -> Compiled {
         Compiled::with(scene, None)
     }
@@ -95,6 +97,7 @@ impl Compiled {
         let mut slabs = Vec::new();
         let mut openings = Vec::new();
         let mut panels: Vec<Panel> = Vec::new();
+        let (mut meshes, mut models_shown) = (Vec::new(), Vec::new());
         let mut lost = Vec::new();
         let mut around: Option<(Vec3, Vec3)> = None;
         let mut include = |low: Vec3, high: Vec3| {
@@ -153,6 +156,15 @@ impl Compiled {
                     Some(None) => lost.push(json!({"id": item["id"], "problem": "The 2D prop this showed is gone from its preview. Choose another for it, or delete it."})),
                     None => {}
                 },
+                "model" => match props.map(|p| models::load(p.core, item["model"]["file"].as_str().unwrap_or(""))) {
+                    Some(Ok(mesh)) => {
+                        let (made, wanted) = (mesh.size(), scale(half, 2.0));
+                        meshes.push(Placed { by: std::array::from_fn(|a| if made[a] > 1e-3 { wanted[a] / made[a] } else { 1.0 }), mesh, at: base, axes });
+                        models_shown.push(item["id"].as_str().unwrap_or("").to_string());
+                    }
+                    Some(Err(why)) => lost.push(json!({"id": item["id"], "problem": why})),
+                    None => {}
+                },
                 "sphere" => solids.push(place([0.0, half[1], 0.0], half, paint, 0, Shape::Sphere)),
                 _ => match furniture::parts(kind, half, paint) {
                     Some(parts) => solids.extend(parts.into_iter().map(|(at, half, paint, shape)| place(at, half, paint, face::ALL, shape))),
@@ -204,7 +216,7 @@ impl Compiled {
             })
             .collect();
         let ambient = scene["ambient"].as_f64().filter(|a| a.is_finite()).unwrap_or(0.15).clamp(0.0, 1.0) as f32;
-        Compiled { dots: shown, layout: Layout { solids, lights, dots, ambient, night_sky: scene["sky"] == "night" }, links, cameras, problems, unused, bounds: around }
+        Compiled { dots: shown, layout: Layout { solids, meshes, lights, dots, ambient, night_sky: scene["sky"] == "night" }, links, models: models_shown, cameras, problems, unused, bounds: around }
     }
 
     /// How many colours a frame has.

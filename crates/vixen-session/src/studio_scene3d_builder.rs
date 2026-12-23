@@ -323,6 +323,10 @@ impl Item {
     fn top(&self) -> bool {
         furniture::of(&self.kind).is_some_and(|f| f.top)
     }
+    /// A room, or a scan of one: things are in it.
+    fn roomy(&self) -> bool {
+        self.kind == "room" || self.kind == "model" && self.level && self.size[0].min(self.size[2]) >= BUILDING && self.size[1] >= 1.8
+    }
     fn building(&self) -> bool {
         self.kind == "box" && self.level && self.size.iter().all(|s| *s >= BUILDING)
     }
@@ -447,12 +451,12 @@ fn angle(degrees: f64) -> f64 {
 /// What goes along when `ids` move: everything in a room, the doors and windows in a wall, and the panels on a wall or building.
 fn along(all: &[Item], ids: &BTreeSet<String>) -> BTreeSet<String> {
     let mut out = ids.clone();
-    for owner in all.iter().filter(|i| ids.contains(&i.id) && i.is(&["room", "wall"]) || i.building()) {
-        let slack = if owner.kind == "room" { 0.02 } else { 0.1 };
+    for owner in all.iter().filter(|i| ids.contains(&i.id) && (i.kind == "wall" || i.roomy()) || i.building()) {
+        let slack = if owner.roomy() { 0.02 } else { 0.1 };
         let [low, high] = owner.heights();
         for item in all {
             let fits = match owner.kind.as_str() {
-                "room" => !item.is(&["room", "ground"]),
+                "room" | "model" => !item.is(&["room", "model", "ground"]),
                 "wall" => item.is(&["opening", "panel"]),
                 _ => item.kind == "panel",
             };
@@ -724,6 +728,14 @@ fn resize(scene: &mut Value, all: &[Item], item: &Item, args: &Value, by: [f64; 
         next.at[0] += d[0] * grow / 2.0 * sign;
         next.at[2] += d[1] * grow / 2.0 * sign;
     }
+    if item.kind == "model" {
+        // A scan keeps its proportions.
+        let by = [0, 1, 2].map(|a| next.size[a] / item.size[a]).into_iter().max_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs())).unwrap_or(1.0);
+        next.size = item.size.map(|s| s * by);
+        if next.size.iter().any(|s| *s < 0.005) {
+            return Err("That's too small".into());
+        }
+    }
     if item.kind == "panel" {
         // A picture keeps its shape: whichever way it was pulled, the other goes with it.
         let by = [0, 1].map(|a| next.size[a] / item.size[a]);
@@ -921,7 +933,7 @@ fn collide(a: &Item, b: &Item) -> bool {
 fn furnish(all: &[Item], item: &Item, wall: bool, near: Option<&Item>, dropped: Option<[f64; 2]>, step: f64) -> Option<Item> {
     let faces = faces(all);
     let rooms = || all.iter().filter(|i| i.kind == "room" && i.level);
-    let blocks = |i: &Item| !i.is(&["room", "ground", "floor", "ceiling", "roof", "light", "panel", "wall"]);
+    let blocks = |i: &Item| !i.is(&["room", "model", "ground", "floor", "ceiling", "roof", "light", "panel", "wall"]);
     let clear = |new: &Item| !all.iter().any(|i| blocks(i) && collide(new, i));
     let mut item = item.clone();
     if let Some(p) = dropped {
@@ -979,7 +991,7 @@ pub fn add(scene: &mut Value, args: &Value) -> Result<Value, String> {
     let units = scene["units"].as_str().unwrap_or("feet").to_string();
     let near = args["near"].as_str().map(|id| all.iter().find(|i| i.id == id).ok_or(format!("Nothing in this scene has the id {id}"))).transpose()?;
     let dropped = args["at"].as_array().map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)]);
-    let rooms = || all.iter().filter(|i| i.kind == "room" && i.level);
+    let rooms = || all.iter().filter(|i| i.roomy() && i.level);
     let room_at = |p: [f64; 2]| rooms().find(|r| r.covers(p, false, 0.0));
     let base = near.map_or_else(|| rooms().next().map_or([0.0, 0.0], Item::plan), Item::plan);
     let step = grid(&units);
@@ -1211,8 +1223,12 @@ pub fn add(scene: &mut Value, args: &Value) -> Result<Value, String> {
 
 /// Puts what was made in the scene, each with an id and a name of its own, and in a group when there are several. `{ids}`.
 fn put(scene: &mut Value, all: &[Item], objects: Vec<Value>, lights: Vec<Value>, what: &str) -> Result<Value, String> {
-    let mut taken: BTreeSet<String> = all.iter().map(|i| i.name.clone()).collect();
     let group = (objects.len() + lights.len() > 1).then(|| Uuid::new_v4().to_string());
+    put_each(scene, all, objects, lights, what, group)
+}
+
+fn put_each(scene: &mut Value, all: &[Item], objects: Vec<Value>, lights: Vec<Value>, what: &str, group: Option<String>) -> Result<Value, String> {
+    let mut taken: BTreeSet<String> = all.iter().map(|i| i.name.clone()).collect();
     let mut ids = Vec::new();
     for (list, made) in [("objects", objects), ("lights", lights)] {
         if !scene[list].is_array() {
@@ -1238,6 +1254,23 @@ fn put(scene: &mut Value, all: &[Item], objects: Vec<Value>, lights: Vec<Value>,
         }
     }
     Ok(json!({"ids": ids}))
+}
+
+/// Puts an imported room in, beside what's there. Its parts aren't a group: they're walls and furniture like any others.
+pub(super) fn add_room(scene: &mut Value, mut objects: Vec<Value>) -> Result<Value, String> {
+    let all = items(scene);
+    // Not in the scene yet, so they've no ids; the plan only needs their places.
+    let own: Vec<Value> = objects.iter().cloned().map(|mut o| { o["id"] = json!("new"); o }).collect();
+    let (new, there) = (reach_of(items(&json!({"objects": own})).iter(), true), reach_of(all.iter().filter(|i| i.kind != "ground"), true));
+    if let (Some(new), Some(there)) = (new, there) {
+        let middle = |r: [f64; 2]| (r[0] + r[1]) / 2.0;
+        let by = [there[0][1] + 1.0 - new[0][0], 0.0, middle(there[1]) - middle(new[1])];
+        for item in &mut objects {
+            let at = numbers(&item["position"]);
+            item["position"] = json!(std::array::from_fn::<f64, 3, _>(|i| at[i] + by[i]));
+        }
+    }
+    put_each(scene, &all, objects, Vec::new(), "scanned room", None)
 }
 
 fn panel(prop: &Prop, scale: f64) -> Value {
@@ -1365,6 +1398,7 @@ fn kind_words(item: &Item) -> &str {
         "panel" => "2D prop",
         "tv" => "TV",
         "round_table" => "round table",
+        "model" => "room scan",
         other => other,
     }
 }
@@ -1404,7 +1438,7 @@ fn layered(all: &[Item]) -> Vec<&Item> {
     let layer = |i: &Item| match i.kind.as_str() {
         "ground" => 0,
         "floor" => 1,
-        "room" => 2,
+        "room" | "model" => 2,
         "ceiling" | "roof" => 4,
         "opening" => 5,
         "light" => 6,
@@ -1419,7 +1453,7 @@ fn layered(all: &[Item]) -> Vec<&Item> {
 /// doesn't get there.
 fn beam_end(all: &[Item], light: &Item) -> Option<Vec<[f64; 3]>> {
     let (aim, wide) = light.beam?;
-    let room = all.iter().find(|r| r.kind == "room" && r.level && r.covers(light.plan(), false, 0.0) && (r.heights()[0]..=r.heights()[1]).contains(&light.at[1]));
+    let room = all.iter().find(|r| r.roomy() && r.level && r.covers(light.plan(), false, 0.0) && (r.heights()[0]..=r.heights()[1]).contains(&light.at[1]));
     let axis = aim.map(|v| v as f32);
     let side = normalize(cross(axis, if axis[1].abs() > 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
     let up = cross(side, axis);
@@ -1528,8 +1562,9 @@ pub fn pick_plan(scene: &Value, at: [f64; 2], slack: f64, under: Option<&str>) -
 // ----- the 3D picture
 
 /// What a ray from the camera meets first: `{id, ids, point}`, or null. The near walls of a room, which aren't drawn, don't
-/// count, and neither does a door in one.
-pub fn pick_ray(scene: &Value, eye: [f64; 3], ray: [f64; 3], slack: impl Fn(f64) -> f64) -> Value {
+/// count, and neither does a door in one. `model` says how far off the ray meets the surface of a room scan, if it does; for one that
+/// can't be shown it's None, and its box stands for it.
+pub fn pick_ray(scene: &Value, eye: [f64; 3], ray: [f64; 3], slack: impl Fn(f64) -> f64, model: impl Fn(&str) -> Option<Option<f64>>) -> Value {
     let all = items(scene);
     let at = |t: f64| -> [f64; 3] { std::array::from_fn(|i| eye[i] + ray[i] * t) };
     let mut found: Vec<(f64, &Item)> = Vec::new();
@@ -1546,10 +1581,14 @@ pub fn pick_ray(scene: &Value, eye: [f64; 3], ray: [f64; 3], slack: impl Fn(f64)
             }
             continue;
         }
+        if let Some(met) = Some(item).filter(|i| i.kind == "model").and_then(|i| model(&i.id)) {
+            found.extend(met.map(|t| (t, item)));
+            continue;
+        }
         let Some((near, far)) = crossing(scene, item, eye, ray) else { continue };
         match item.kind.as_str() {
             // Seen from outside, a room is its far walls and floor.
-            "room" => {
+            "room" | "model" => {
                 walls.push(far);
                 found.push((far, item));
             }
@@ -1646,7 +1685,7 @@ pub fn tools(string: &Value, point: impl Fn(&str) -> Value) -> Vec<(&'static str
     let pieces: Vec<&str> = PIECES.iter().map(|p| p.id).chain([PROP]).collect();
     vec![
         ("preview3d_add","Add a ready-made piece to a 3D scene, placed as the 3D window's Add list places it: a room goes wall to wall beside the last one, a doorway, window or archway into the nearest wall (an archway between two rooms when there are two), a ceiling bulb just under the ceiling, a lamp on the table it's dropped on, a roof on its building, a couch, bed, shelves, cabinet or tv with its back to a free stretch of the room's wall, a tv on the table or cabinet given as near, a chair up to the table given as near, a spotlight straight down from the ceiling or up at the building given as near, a light_row of ten along the eaves of the roof given as near. at ([x, z] in metres) is where to drop it; without it, it goes by near (an object's id) or in the middle, clear of its own kind. Pieces of several items (house, lamp, light_row) come grouped. piece prop with previewId and propId (from preview_props) puts a prop of a 2D preview in as a flat panel of its live lights, hung on a wall of the room, on the building given as near, or standing in the open; without propId every prop of the preview comes, laid out as there and grouped. Panels follow later 2D changes to the prop's shape, lights and links; where it is in the scene is the scene's own. Returns the new ids.",json!({"sceneId":string,"previewId":string,"propId":{"type":"integer","minimum":0},"piece":{"type":"string","enum":pieces},"at":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"near":string}),vec!["sceneId","piece"],false),
-        ("preview3d_arrange","Move, resize, turn, duplicate, remove, group, ungroup, link or aim items of a 3D scene as dragging them in the 3D window does, in one undo step. A room takes along everything in it (alone:true leaves it), a wall its doors; doors stay in a wall that moves, and lights hanging from a ceiling follow its height. move: by ([x, y, z] metres). resize (one object): edges (left -x, right, back -z, front, top, in the object's own directions) with by, the far side staying put, or size about its middle; a panel keeps its proportions. turn: degrees, about the middle. duplicate: by, or beside the original. snap is how near, in metres, an edge or middle has to be to another's to line up with it, else things go to 3 inches or 5 cm, turns to 15 degrees, a door to the nearest wall, and a panel onto a wall within 0.4 m; leave it out for exact. link: elementId, empty to unlink; several lights and a group of elements link one to one in order, so a row of lights follows a light string. aim: points lights at the place at ([x, y, z] metres), giving one that shone all round a 45 degree beam; turn and a room's turning swing beams too. preview3d_edit sets exact fields.",json!({"sceneId":string,"ids":ids,"action":{"type":"string","enum":ACTIONS},"by":point("metres; x right, y up, z toward the front"),"edges":{"type":"array","items":{"type":"string","enum":EDGES},"maxItems":3},"size":point("width, height, depth"),"degrees":{"type":"number","minimum":-360,"maximum":360},"snap":{"type":"number","minimum":0,"maximum":10},"alone":{"type":"boolean"},"at":point("metres; where aim points"),"elementId":{"type":"string","maxLength":64}}),vec!["sceneId","ids","action"],false),
+        ("preview3d_arrange","Move, resize, turn, duplicate, remove, group, ungroup, link or aim items of a 3D scene as dragging them in the 3D window does, in one undo step. A room, or a scan of one, takes along everything in it (alone:true leaves it), a wall its doors; doors stay in a wall that moves, and lights hanging from a ceiling follow its height. move: by ([x, y, z] metres). resize (one object): edges (left -x, right, back -z, front, top, in the object's own directions) with by, the far side staying put, or size about its middle; a panel and a model keep their proportions. turn: degrees, about the middle. duplicate: by, or beside the original. snap is how near, in metres, an edge or middle has to be to another's to line up with it, else things go to 3 inches or 5 cm, turns to 15 degrees, a door to the nearest wall, and a panel onto a wall within 0.4 m; leave it out for exact. link: elementId, empty to unlink; several lights and a group of elements link one to one in order, so a row of lights follows a light string. aim: points lights at the place at ([x, y, z] metres), giving one that shone all round a 45 degree beam; turn and a room's turning swing beams too. preview3d_edit sets exact fields.",json!({"sceneId":string,"ids":ids,"action":{"type":"string","enum":ACTIONS},"by":point("metres; x right, y up, z toward the front"),"edges":{"type":"array","items":{"type":"string","enum":EDGES},"maxItems":3},"size":point("width, height, depth"),"degrees":{"type":"number","minimum":-360,"maximum":360},"snap":{"type":"number","minimum":0,"maximum":10},"alone":{"type":"boolean"},"at":point("metres; where aim points"),"elementId":{"type":"string","maxLength":64}}),vec!["sceneId","ids","action"],false),
     ]
 }
 

@@ -378,7 +378,7 @@ fn picking_finds_what_is_seen() {
     let aim = |eye: [f64; 3], to: [f64; 3]| {
         let d: [f64; 3] = std::array::from_fn(|i| to[i] - eye[i]);
         let long = d.iter().map(|v| v * v).sum::<f64>().sqrt();
-        pick_ray(&s, eye, d.map(|v| v / long), |_| 0.05)
+        pick_ray(&s, eye, d.map(|v| v / long), |_| 0.05, |_| None)
     };
     // From outside and above, through the ceiling and near walls that aren't drawn.
     let eye = [-2.0, 7.0, 8.0];
