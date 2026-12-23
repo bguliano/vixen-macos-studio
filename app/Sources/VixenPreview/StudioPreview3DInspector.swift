@@ -132,13 +132,14 @@ private struct StudioPreview3DItemForm: View {
                     StudioPreview3DLength(title: "Bulb size", metres: (lights[0].radius ?? 0.05) * 2, units: model.units, least: 0.01, most: 4) { size in
                         await model.change(lights: lights.map { ["id": $0.id, "radius": size / 2] })
                     }
+                    StudioPreview3DBeam(lights: lights, model: model)
                     if lights.count == 1, objects.isEmpty, let at = lights[0].position {
                         StudioPreview3DPosition(position: at, units: model.units, height: "Height") { at in await model.change(lights: [["id": lights[0].id, "position": at]]) }
                     }
                 } header: {
                     Text(lights.count == 1 ? "Light" : "\(lights.count) Lights")
                 } footer: {
-                    if lights.count > 1 { Text("Linked to a group, these lights take its elements one each, in order.") }
+                    Text((lights.count > 1 ? "Linked to a group, these lights take its elements one each, in order. " : "") + "A bigger bulb gives softer shadows.")
                 }
             }
             Section {
@@ -341,6 +342,7 @@ private struct StudioPreview3DPosition: View {
 private struct StudioPreview3DDegrees: View {
     var title = "Turned"
     let degrees: Double
+    var range = -720.0...720.0
     let change: (Double) async -> Void
     @State private var draft = 0.0
     @FocusState private var typing: Bool
@@ -364,7 +366,7 @@ private struct StudioPreview3DDegrees: View {
 
     private func commit() {
         guard draft != degrees else { return }
-        guard abs(draft - degrees) <= 360 else {
+        guard abs(draft - degrees) <= 360, range.contains(draft) else {
             NSSound.beep()
             draft = degrees
             return
@@ -423,6 +425,61 @@ private struct StudioPreview3DBrightness: View {
         }
         .help(help)
         .onChange(of: stored, initial: true) { level = stored.squareRoot() }
+    }
+}
+
+/// Whether lights shine all round or one way, how wide, and where to. Several take the same.
+private struct StudioPreview3DBeam: View {
+    let lights: [Studio3DScene.Light]
+    let model: StudioPreview3DModel
+
+    var body: some View {
+        let light = lights[0]
+        Picker("Shines", selection: Binding(get: { light.beam != nil }, set: { on in Task { await change(["beam": on ? 45 : 0]) } })) {
+            Text("All Round").tag(false)
+            Text("In a Beam").tag(true)
+        }
+        .help("A bulb shines all round; a spotlight, downlight or floodlight in a beam")
+        if let beam = light.beam {
+            StudioPreview3DDegrees(title: "Beam width", degrees: beam, range: 5...170) { await change(["beam": $0]) }
+                .help("From 5°, a narrow spot, to 170°, a wide flood")
+            // Its own identity: with the lights' alone it would be the brightness slider's too, and one is drawn as the other.
+            StudioPreview3DTilt(stored: light.tilt ?? -90) { await change(["tilt": $0]) }
+                .id(["tilt"] + lights.map(\.id))
+            // Straight up or down, a turn changes nothing.
+            if abs(light.tilt ?? -90) < 89.5 {
+                StudioPreview3DDegrees(degrees: light.turn ?? 0) { await change(["turn": $0]) }
+            }
+            Button(model.aiming == nil ? "Point At…" : "Click in the Picture…") { model.aiming = model.aiming == nil ? lights.map(\.id) : nil }
+                .help("Then click in the picture where the light should shine")
+        }
+    }
+
+    private func change(_ fields: [String: Any]) async {
+        await model.change(lights: lights.map { fields.merging(["id": $0.id]) { a, _ in a } })
+    }
+}
+
+/// From straight down to straight up.
+private struct StudioPreview3DTilt: View {
+    let stored: Double
+    let change: (Double) async -> Void
+    @State private var tilt = -90.0
+
+    var body: some View {
+        Slider(value: $tilt, in: -90...90) {
+            Text("Points")
+        } minimumValueLabel: {
+            Image(systemName: "arrow.down").accessibilityLabel("Down")
+        } maximumValueLabel: {
+            Image(systemName: "arrow.up").accessibilityLabel("Up")
+        } onEditingChanged: { editing in
+            guard !editing, abs(tilt - stored) > 0.4 else { return }
+            Task { await change(tilt.rounded()) }
+        }
+        .accessibilityValue("\(Int(tilt.rounded())) degrees")
+        .help("Left points down, the middle level, right up")
+        .onChange(of: stored, initial: true) { tilt = stored }
     }
 }
 

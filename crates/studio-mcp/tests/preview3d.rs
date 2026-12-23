@@ -24,6 +24,9 @@ impl Drop for ProfileDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+fn room_named(scene: &Value, name: &str) -> Value {
+    scene["objects"].as_array().unwrap().iter().find(|o| o["name"] == name).unwrap()["id"].clone()
+}
 /// The 3D preview through the bridge (B164): an agent makes a scene, links a bulb, and preview3d_frame shows a sequence's
 /// colours in it; the edits are its own undo steps and Vixen's configuration files never change.
 #[test]
@@ -136,10 +139,33 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     }
     assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["objects"], got["objects"]);
 
+    let linked = call!("preview3d_get", json!({"sceneId": scene}))["lights"].clone();
+    // A spotlight at a couch (B167): brighter where it points than anywhere it doesn't.
+    let couch = add(&mut try_call, json!({"sceneId": scene, "piece": "couch", "near": room_named(&got, "Kitchen")}));
+    let spot = add(&mut try_call, json!({"sceneId": scene, "piece": "spotlight", "near": room_named(&got, "Kitchen")}));
+    let seen = call!("preview3d_get", json!({"sceneId": scene}));
+    let at = seen["objects"].as_array().unwrap().iter().find(|o| o["id"] == couch[0]).unwrap()["position"].clone();
+    call!("preview3d_edit", json!({"sceneId": scene, "remove": bulbs.as_array().unwrap().iter().map(|b| b["id"].clone()).collect::<Vec<_>>()}));
+    call!("preview3d_settings", json!({"sceneId": scene, "ambient": 0}));
+    let mut lit = |aim: Value| {
+        try_call("preview3d_arrange", json!({"sceneId": scene, "ids": spot, "action": "aim", "at": aim})).unwrap();
+        try_call("preview3d_frame", json!({"sceneId": scene, "cameraId": camera, "width": 480, "height": 300, "file": "spot.png", "confirm": true})).unwrap()["brightnessPct"].as_f64().unwrap()
+    };
+    let (away, onto) = (lit(json!([-2.2, 9.0, 0.0])), lit(json!([-2.2, 0.0, 0.0])));
+    lit(at);
+    if let Some(keep) = std::env::var_os("STUDIO_KEEP_FRAMES").map(std::path::PathBuf::from) {
+        std::fs::copy(root.join("Export/spot.png"), keep.join("spot.png")).unwrap();
+    }
+    assert!(onto > away * 2.0 && onto > 0.2, "{onto} against {away}");
+    for _ in 0..7 {
+        call!("display_undo", json!({}));
+    }
+    assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["lights"], linked);
+
     // The show's own 2D props on the kitchen wall (B166): each light in its colour at that moment, and a glow on the room.
     let props = call!("preview_props", json!({"limit": 500}));
     let prop = props["items"].as_array().unwrap().iter().find(|p| p["kind"] == "Star").expect("the sample show's star").clone();
-    let kitchen = got["objects"].as_array().unwrap().iter().find(|o| o["name"] == "Kitchen").unwrap()["id"].clone();
+    let kitchen = room_named(&got, "Kitchen");
     let panel = call!("preview3d_add", json!({"sceneId": scene, "piece": "prop", "previewId": prop["previewId"], "propId": prop["propId"], "near": kitchen}))["result"]["ids"][0].clone();
     let seen = call!("preview3d_get", json!({"sceneId": scene}));
     let hung = seen["objects"].as_array().unwrap().iter().find(|o| o["id"] == panel).unwrap().clone();

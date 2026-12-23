@@ -1,5 +1,5 @@
 //! The 3D renderer, drawn offscreen and read back.
-use vixen_render::scene3d::{encoded_rgb, face, linear_rgb, Camera, Dot, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
+use vixen_render::scene3d::{encoded_rgb, normalize, Beam, face, linear_rgb, Camera, Dot, Layout, Light, Live3d, Model, Renderer3d, Shape, Solid};
 use vixen_render::{rgba, RenderError};
 
 const W: u32 = 320;
@@ -75,6 +75,39 @@ fn each_shape_casts_a_shadow_of_its_own_outline() {
         assert!(shot.at(&ABOVE, [1.4, 0.0, 0.0])[0] > 40, "{shape:?}");
         assert_eq!(shot.at(&ABOVE, [0.85, 0.0, 0.85])[0] < 3, shape == Shape::Box, "{shape:?}");
     }
+}
+
+/// A bigger bulb blurs its shadows' edges about where a small one has them sharp, and nothing else changes.
+#[test]
+fn a_wide_bulb_softens_only_the_edges_of_shadows() {
+    let Some(mut r) = renderer() else { return };
+    for shape in [Shape::Box, Shape::Cylinder, Shape::Sphere, Shape::Roof] {
+        let mut across = |radius: f32| {
+            let layout = Layout { solids: vec![floor(), block(shape, [0.0, 1.0, 0.0], [0.5, 0.1, 0.5])], lights: vec![Light::bulb([0.0, 2.0, 0.0], radius, 1.0)], ..Layout::default() };
+            let shot = shoot(&mut r, &layout, &[WHITE]);
+            // Averaged along the edge, as the eye does.
+            [0.75f32, 0.95, 1.2, 1.7].map(|x| (-6..=6).map(|z| shot.at(&ABOVE, [x, 0.0, z as f32 * 0.03])[0]).sum::<i32>() / 13)
+        };
+        let (sharp, soft) = (across(0.005), across(0.25));
+        assert!(sharp[1] < 3 && soft[1] > 8, "light gets in under the edge, {shape:?}: {sharp:?} {soft:?}");
+        assert!(soft[2] + 3 < sharp[2], "and is lost outside it, {shape:?}: {sharp:?} {soft:?}");
+        assert!(soft[0] < soft[1] && soft[1] < soft[2] && (soft[3] - sharp[3]).abs() <= 2, "{shape:?}: {sharp:?} {soft:?}");
+    }
+}
+
+#[test]
+fn a_beam_lights_only_where_it_points() {
+    let Some(mut r) = renderer() else { return };
+    let mut spot = |aim: [f32; 3], half: f32| {
+        let light = Light { beam: Some(Beam { aim: normalize(aim), half }), ..bulb([0.0, 2.0, 0.0]) };
+        shoot(&mut r, &Layout { solids: vec![floor()], lights: vec![light], ..Layout::default() }, &[WHITE])
+    };
+    // 30 degrees each way from 2 m up reaches 1.15 m out.
+    let down = spot([0.0, -1.0, 0.0], 30f32.to_radians());
+    assert!(down.at(&ABOVE, [0.35, 0.0, 0.0])[0] > 60 && down.at(&ABOVE, [1.05, 0.0, 0.0])[0] < down.at(&ABOVE, [0.6, 0.0, 0.0])[0]);
+    assert!(down.at(&ABOVE, [1.25, 0.0, 0.0])[0] < 3);
+    let aside = spot([1.0, -1.0, 0.0], 15f32.to_radians());
+    assert!(aside.at(&ABOVE, [2.0, 0.0, 0.0])[0] > 30 && aside.at(&ABOVE, [0.4, 0.0, 0.0])[0] < 3 && aside.at(&ABOVE, [-2.0, 0.0, 0.0])[0] < 3);
 }
 
 /// Light going over a roof's back slope reaches the ground a box of the same size would shade, and its ridge still shades.

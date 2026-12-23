@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle, Thread};
 
 #[path = "studio_scene3d_build.rs"]
 mod build;
-pub use build::{add, cross, dot, face, length, normalize, scale, sub, Dot, Layout, Light, Model, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_SURFACE};
+pub use build::{add, cross, dot, face, length, normalize, scale, sub, Beam, Dot, Layout, Light, Model, Shape, Solid, Vec3, MAX_LIGHTS, MAX_LIGHTS_PER_SURFACE};
 use build::{GpuLight, Link, Occluder, Surface, Vertex};
 
 const SAMPLES: u32 = 4;

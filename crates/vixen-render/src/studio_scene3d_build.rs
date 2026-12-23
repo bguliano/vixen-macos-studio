@@ -10,6 +10,8 @@ pub type Vec3 = [f32; 3];
 
 /// Lights kept per patch, strongest first. Past this a patch's faintest lights are left out ([`Model::lights_left_out`]).
 pub const MAX_LIGHTS_PER_SURFACE: usize = 96;
+/// Of those, how many have soft edges to their shadows. Among more, nobody can tell one faint light's edge.
+const SOFT_PER_SURFACE: usize = 8;
 /// The most lights a scene can have; more are ignored.
 pub const MAX_LIGHTS: usize = 4096;
 /// Below this share of full scale a light's contribution can't be seen, which sets how far it reaches.
@@ -93,6 +95,12 @@ impl Solid {
         std::array::from_fn(|i| dot(d, self.axes[i]) / self.half[i].max(1e-6))
     }
 
+    /// How far a point is from the box round it.
+    fn distance(&self, p: Vec3) -> f32 {
+        let d = sub(p, self.center);
+        length(std::array::from_fn(|i| (dot(d, self.axes[i]).abs() - self.half[i]).max(0.0)))
+    }
+
     fn contains(&self, p: Vec3) -> bool {
         let u = self.unit(p);
         match self.shape {
@@ -113,22 +121,48 @@ pub struct Light {
     pub brightness: f32,
     /// How wide what shines is, which evens its light out close by.
     pub spread: f32,
+    /// Shines one way only.
+    pub beam: Option<Beam>,
+}
+
+/// Which way a spotlight points and how wide it shines.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Beam {
+    /// Unit length.
+    pub aim: Vec3,
+    /// From its middle to where its light ends, in radians.
+    pub half: f32,
 }
 
 impl Light {
     /// A bulb.
     pub fn bulb(position: Vec3, radius: f32, brightness: f32) -> Light {
-        Light { position, radius, brightness, spread: 0.0 }
+        Light { position, radius, brightness, spread: 0.0, beam: None }
     }
 
     /// The light many [`Dot`]s give off together.
     pub fn glow(position: Vec3, brightness: f32, spread: f32) -> Light {
-        Light { position, radius: 0.0, brightness, spread }
+        Light { position, radius: 0.0, brightness, spread, beam: None }
     }
 
     /// How far it can visibly light anything.
     pub fn reach(&self) -> f32 {
         (self.brightness.max(0.0) / FAINTEST).sqrt().clamp(0.0, 60.0)
+    }
+
+    /// Whether its beam can touch a ball.
+    fn shines_on(&self, center: Vec3, radius: f32) -> bool {
+        let Some(beam) = self.beam else { return true };
+        let to = sub(center, self.position);
+        let distance = length(to);
+        distance <= radius || (dot(to, beam.aim) / distance).clamp(-1.0, 1.0).acos() <= beam.half + (radius / distance).asin()
+    }
+
+    /// How wide it is to what it shines on, which is what softens a shadow's edge. Never so wide that it comes near the ceiling or
+    /// stand beside it, which would be in the way of its own edge everywhere. A glow has none: there can be nine to a panel.
+    fn width(&self, solids: &[Solid]) -> f32 {
+        let clear = solids.iter().filter(|s| !s.contains(self.position)).map(|s| s.distance(self.position)).fold(f32::MAX, f32::min);
+        self.radius.min(clear * 0.5)
     }
 }
 
@@ -176,6 +210,8 @@ pub(crate) struct Link {
     pub light: u32,
     pub first: u32,
     pub count: u32,
+    /// 1 when its shadows have soft edges here.
+    pub soft: u32,
 }
 
 /// Takes a world point into a solid's own space: three rows of a 3 x 4 matrix. The last row's `w` slot isn't needed, so the
@@ -199,7 +235,15 @@ pub(crate) struct GpuLight {
     pub softness: f32,
     /// How strong the halo round it is drawn: 1 for a bulb, 0 for a dot.
     pub halo: f32,
+    pub aim: Vec3,
+    /// The cosine of half its beam, or under -1 when it shines all round.
+    pub edge: f32,
+    /// [`Light::width`].
+    pub width: f32,
+    pub pad: [f32; 3],
 }
+
+const ALL_ROUND: f32 = -2.0;
 
 /// A layout, ready to draw.
 #[derive(Clone, Debug, Default)]
@@ -244,9 +288,17 @@ impl Model {
                 reach: l.reach(),
                 softness: (l.spread * l.spread).max(0.04),
                 halo: 1.0,
+                aim: l.beam.map_or([0.0; 3], |b| b.aim),
+                edge: l.beam.map_or(ALL_ROUND, |b| b.half.cos()),
+                width: l.width(&layout.solids),
+                pad: [0.0; 3],
             })
             .collect();
-        model.dots = layout.dots.iter().map(|d| GpuLight { position: d.position, radius: d.radius.max(0.001), brightness: 0.0, reach: 0.0, softness: 0.04, halo: 0.0 }).collect();
+        model.dots = layout
+            .dots
+            .iter()
+            .map(|d| GpuLight { position: d.position, radius: d.radius.max(0.001), softness: 0.04, edge: ALL_ROUND, ..bytemuck::Zeroable::zeroed() })
+            .collect();
         model.occluders = layout.solids.iter().map(occluder).collect();
         let blocking: Vec<Blocking> = layout.solids.iter().map(Blocking::new).collect();
         // A bulb inside a solid, such as a recessed one, isn't shut in by it.
@@ -307,9 +359,11 @@ impl Model {
 
     fn flat_surface(&mut self, corners: &[Vec3; 4], normal: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) -> u32 {
         let mut near: Vec<(f32, u32)> = Vec::new();
+        let middle = scale(add(corners[0], corners[2]), 0.5);
+        let around = length(sub(corners[0], middle)).max(length(sub(corners[1], middle)));
         for (index, light) in lights.iter().enumerate() {
             let height = dot(sub(light.position, corners[0]), normal);
-            if height <= -light.radius {
+            if height <= -light.radius || !light.shines_on(middle, around) {
                 continue;
             }
             let distance = distance_to_rect(light.position, corners);
@@ -318,16 +372,16 @@ impl Model {
             }
         }
         let first = self.links.len() as u32;
-        for light in self.strongest(near) {
+        for (nth, light) in self.strongest(near).into_iter().enumerate() {
             let position = lights[light as usize].position;
-            let cone = Cone::new(position, corners, normal);
+            let cone = Cone::new(position, self.lights[light as usize].width, corners, normal);
             let blockers = self.blockers.len() as u32;
             for (i, solid) in blocking.iter().enumerate() {
                 if cone.may_hit(solid) && !inside[light as usize].contains(&(i as u32)) {
                     self.blockers.push(i as u32);
                 }
             }
-            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers });
+            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE) });
         }
         self.surfaces.push(Surface { first, count: self.links.len() as u32 - first });
         self.surfaces.len() as u32 - 1
@@ -349,15 +403,16 @@ impl Model {
             .enumerate()
             .filter_map(|(index, light)| {
                 let distance = (length(sub(light.position, solid.center)) - radius).max(0.0);
-                (distance < light.reach()).then_some((light.brightness / (distance * distance + 0.01), index as u32))
+                (distance < light.reach() && light.shines_on(solid.center, radius)).then_some((light.brightness / (distance * distance + 0.01), index as u32))
             })
             .collect();
         let first = self.links.len() as u32;
-        for light in self.strongest(near) {
+        for (nth, light) in self.strongest(near).into_iter().enumerate() {
             let position = lights[light as usize].position;
             let blockers = self.blockers.len() as u32;
-            let low: Vec3 = std::array::from_fn(|i| own.low[i].min(position[i]) + TOUCH);
-            let high: Vec3 = std::array::from_fn(|i| own.high[i].max(position[i]) - TOUCH);
+            let width = self.lights[light as usize].width;
+            let low: Vec3 = std::array::from_fn(|i| own.low[i].min(position[i] - width) + TOUCH);
+            let high: Vec3 = std::array::from_fn(|i| own.high[i].max(position[i] + width) - TOUCH);
             for (i, other) in blocking.iter().enumerate() {
                 let apart = (0..3).any(|a| other.low[a] > high[a] || other.high[a] < low[a]);
                 // Its own far side is dark because it faces away. Testing it against itself would speckle it, since its flat
@@ -366,7 +421,7 @@ impl Model {
                     self.blockers.push(i as u32);
                 }
             }
-            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers });
+            self.links.push(Link { light, first: blockers, count: self.blockers.len() as u32 - blockers, soft: u32::from(nth < SOFT_PER_SURFACE) });
         }
         self.surfaces.push(Surface { first, count: self.links.len() as u32 - first });
         let surface = self.surfaces.len() as u32 - 1;
@@ -501,7 +556,7 @@ impl Blocking {
     }
 }
 
-/// The space between a light and a patch: every ray from one to the other is inside it.
+/// The space between a light, `width` round its middle, and a patch: every ray from one to the other is inside it.
 struct Cone {
     /// Outward planes: a solid wholly outside one of them can't be in the way.
     planes: [(Vec3, f32); 6],
@@ -510,11 +565,11 @@ struct Cone {
 }
 
 impl Cone {
-    fn new(light: Vec3, corners: &[Vec3; 4], normal: Vec3) -> Cone {
+    fn new(light: Vec3, width: f32, corners: &[Vec3; 4], normal: Vec3) -> Cone {
         let middle = scale(add(add(corners[0], corners[1]), add(corners[2], corners[3])), 0.25);
         let mut planes = [([0.0; 3], 0.0); 6];
         planes[0] = (scale(normal, -1.0), -dot(normal, corners[0]));
-        planes[1] = (normal, dot(normal, light).max(dot(normal, corners[0])));
+        planes[1] = (normal, (dot(normal, light) + width).max(dot(normal, corners[0])));
         for i in 0..4 {
             let side = cross(sub(corners[i], light), sub(corners[(i + 1) % 4], light));
             // A light in the patch's own plane has no side planes; an empty one rules nothing out.
@@ -526,9 +581,21 @@ impl Cone {
             if dot(n, sub(middle, light)) > 0.0 {
                 n = scale(n, -1.0);
             }
-            planes[i + 2] = (n, dot(n, light));
+            // Turned about the patch's edge until it only touches the light's ball.
+            let along = normalize(sub(corners[(i + 1) % 4], corners[i]));
+            let out = sub(light, corners[i]);
+            let out = sub(out, scale(along, dot(out, along)));
+            let sine = width / length(out).max(1e-6);
+            if sine >= 1.0 {
+                continue;
+            }
+            n = sub(scale(n, (1.0 - sine * sine).sqrt()), scale(normalize(out), sine));
+            let edge = dot(n, corners[i]);
+            if corners.iter().all(|c| dot(n, *c) <= edge + TOUCH) {
+                planes[i + 2] = (n, edge);
+            }
         }
-        let points = [light, corners[0], corners[1], corners[2], corners[3]];
+        let points = [sub(light, [width; 3]), add(light, [width; 3]), corners[0], corners[1], corners[2], corners[3]];
         Cone {
             planes,
             low: std::array::from_fn(|i| points.iter().map(|c| c[i]).fold(f32::MAX, f32::min)),
@@ -600,6 +667,34 @@ mod tests {
         let model = Model::build(&Layout { solids: vec![floor], lights: vec![bulb([0.0, -2.0, 0.0]), bulb([0.0, 200.0, 0.0]), bulb([0.0, 2.0, 0.0])], ..Layout::default() });
         assert_eq!(model.surfaces[0].count, 1);
         assert_eq!(model.links[0].light, 2);
+    }
+
+    #[test]
+    fn a_beam_is_only_listed_where_it_shines() {
+        let floor = Solid { faces: face::TOP, ..slab([0.0, -0.05, 0.0], [1.0, 0.05, 1.0]) };
+        let count = |aim: Vec3| {
+            let light = Light { beam: Some(Beam { aim, half: 0.35 }), ..bulb([0.0, 2.0, 0.0]) };
+            Model::build(&Layout { solids: vec![floor], lights: vec![light], ..Layout::default() }).surfaces[0].count
+        };
+        assert_eq!((count([0.0, -1.0, 0.0]), count([1.0, 0.0, 0.0]), count([0.0, 1.0, 0.0])), (1, 0, 0));
+        // Aimed past the middle of the patch, its edge still catches it.
+        assert_eq!(count(normalize([1.0, -1.0, 0.0])), 1);
+    }
+
+    #[test]
+    fn a_wide_light_counts_what_only_shades_part_of_it_and_is_never_wider_than_its_place() {
+        let floor = Solid { faces: face::TOP, ..slab([0.0, -0.05, 0.0], [1.0, 0.05, 1.0]) };
+        // Just outside every ray from the bulb's middle to the floor, and inside some from its side.
+        let beside = slab([0.5, 1.5, 0.0], [0.2, 0.05, 0.2]);
+        let shaded = |radius: f32, more: &[Solid]| {
+            let solids = [&[floor, beside], more].concat();
+            let model = Model::build(&Layout { solids, lights: vec![Light::bulb([0.0, 2.0, 0.0], radius, 1.0)], ..Layout::default() });
+            (model.links[model.surfaces[0].first as usize].count, model.lights[0].width)
+        };
+        assert_eq!(shaded(0.01, &[]).0, 0);
+        assert_eq!(shaded(0.5, &[]).0, 1);
+        let under = slab([0.0, 2.2, 0.0], [2.0, 0.1, 2.0]);
+        assert!((shaded(0.5, &[under]).1 - 0.05).abs() < 1e-4);
     }
 
     #[test]

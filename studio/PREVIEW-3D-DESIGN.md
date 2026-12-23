@@ -45,8 +45,9 @@ not dots floating in 3D space.
   Proof: build both a two-room and an outdoor scene using only the UI, save, reopen. S1 + S2 are the first step.
 - **S3, 2D props in 3D (done):** place existing 2D props as flat panels that can be moved, rotated and scaled, staying in step
   with later 2D edits. Nothing is rebuilt by hand.
-- **S4, realism:** import a room model (USDZ first, as iPhone LiDAR scanning apps export it), furniture, shadows, beam
-  angles. Split it into more backlog items if it is too large.
+- **S4, realism (done):** furniture, soft shadows, beam angles.
+- **S5, room models:** import a room model (USDZ first, as iPhone LiDAR scanning apps export it). Split from S4; its design is at the
+  end of this file.
 
 Each stage ships working on its own, with tests and screenshots checked by eye.
 
@@ -60,6 +61,7 @@ Each stage ships working on its own, with tests and screenshots checked by eye.
 | Scenes, their file, commands and queries | `crates/vixen-session/src/studio_scene3d.rs`, `studio_scene3d_starters.rs` |
 | Building: ready-made pieces, snapping, moving, the plan, picking, lengths in words | `studio_scene3d_builder.rs` |
 | Stored scene to solids (rooms, openings) | `studio_scene3d_geometry.rs` |
+| What each piece of furniture is made of | `studio_scene3d_furniture.rs` |
 | 2D props: reading them, finding a panel's again, the picker's list | `studio_scene3d_props.rs` |
 | Element colours, camera movement, open views | `studio_scene3d_live.rs` |
 | `preview3d_frame`, one picture for agents | `studio_scene3d_frame.rs` |
@@ -81,7 +83,7 @@ the 2D preview already uses.
 - **Extending `vixen-render`:** no new dependency, headless pictures and tests for free, colours stay in Rust. The cost is writing
   the lighting ourselves, about 200 lines of shader.
 
-S4's USDZ import doesn't change this: Apple's frameworks can read the model once, and the renderer draws its triangles.
+S5's USDZ import doesn't change this: Apple's frameworks can read the model once, and the renderer draws its triangles.
 
 ## Light
 
@@ -91,8 +93,18 @@ each against its few solids, so shadows are exact and light goes through an open
 space, then is tone mapped. A small wrap past the horizon stands in for light bouncing around a room. A bulb itself is drawn in
 exactly its 2D preview colour.
 
+**Soft shadows.** A bulb is as wide as it's drawn, so the edge of its shadow is soft, more so further from what casts it. One test of
+the ray to its middle against each solid grown by its width, and one shrunk, settle most pixels as wholly lit or wholly in
+shadow. Only those between take ten rays to points over the bulb, past only the solids whose edge it is, turned at each pixel so the
+steps don't show. A thin wall is judged by its middle plane, since shrunk there'd be none of it left. A bulb close to a ceiling or its stand
+counts as narrower, at most half the distance, or that would be in the way of its own edge everywhere. The eight strongest lights of a patch
+have soft edges, the rest sharp ones; so do the glows of 2D props.
+
+**Beams.** A light with a `beam` shines only within that many degrees, brightest within the inner part and fading to nothing at the
+edge. Patches outside it don't list it. It's as bright along its middle as a bulb of the same brightness.
+
 This is an approximation for looking right, not a photometric calculation; the window and the tools say so. Not modelled: real
-bounced light, soft shadows, beam angles (S4).
+bounced light, lampshades, reflections.
 
 A playing show changes light colours only: one small upload and three draw calls a frame, however many lights there are.
 A patch keeps its 96 strongest lights; a scene draws at most 4,096.
@@ -116,9 +128,11 @@ every edit. Read when something first asks for a scene, never while a show opens
 
 - Metres and degrees, y up. `units` is only what the window shows. An object's position is the middle of its base (the walking
   surface, for a floor or ground).
-- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`, `panel` (a 2D prop, below). Items with the same `group` are chosen and moved together. A room is only a shorthand for six
+- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`, `panel` (a 2D prop, below), and furniture: `couch`, `armchair`, `chair`, `table`, `round_table`, `bed`, `shelves`, `cabinet`, `tv`. Each piece of furniture is one item, its front toward z, drawn as a few solids; resized, its legs and arms keep their thickness. Items with the same `group` are chosen and moved together. A room is only a shorthand for six
   slabs (`without` leaves some out). An `opening` cuts every room, wall, floor and ceiling it overlaps, so one doorway goes
   through both rooms' walls. Nothing requires a room, a ceiling or a house: the House and Yard starter has none.
+- A light with `beam` (5 to 170 degrees, the whole width) is a spotlight. `turn` is which way it points, as an object turns, and `tilt` how
+  high: -90 straight down, 0 level, 90 straight up. Without `beam` it shines all round.
 - An item this version can't draw is left out of the picture and listed under `problems`; it and every unknown field are
   written back unchanged. A damaged file reads as no scenes and is kept as `Studio 3D Scenes (damaged N).json` at the next
   edit. A newer version's file is shown but never written.
@@ -173,7 +187,11 @@ shown is what's kept. The rules:
   deletes the doors that are then in no wall.
 - **Panels** go flat against a wall or a building's side within 40 cm, turned to face out from it, go with it, and come off when
   pulled away. They keep their proportions when resized. Props of one preview come in at one scale.
-- **Ceiling lights** follow a room's height.
+- **Ceiling lights** follow a room's height, and spotlights turn with their room.
+- **Furniture** that belongs against a wall is added with its back to a free stretch of the room's, clear of doors; dropped near a wall it turns
+  its back to it. A chair goes up to the chosen table, or the one the chosen chair is at, on the next free side. A TV goes on the chosen table or
+  cabinet, and lamps stand on either.
+- **Spotlights** go in the ceiling pointing down, or on the ground pointing up at the chosen building. Aimed at a place, a bulb becomes one.
 - **Added without a place:** beside what's chosen, or in the middle, clear of its own kind; a 2D prop on the first free stretch of the room's walls, on the front of the chosen building, or standing in front of everything; a whole preview laid out as it is in 2D, grouped; a room beside the last one; an archway
   between two rooms; a roof on a bare building; a row of lights along the chosen roof's eaves.
 
@@ -191,7 +209,8 @@ the same spot chooses what's under it, a double click one of a group, ⇧-click 
 empty part (or ground that isn't chosen) slides the plan, scrolling zooms and 0 shows all. Arrow keys move what's chosen by one grid
 step, ⇧-arrows by four, ⌘D copies, ⌫ deletes, Tab steps, Esc lets go. In the picture a click chooses, dragging what's chosen moves it
 over the floor, and its knob raises it. All Lights On shows every light in warm white whatever the show does, so there's something to
-see before anything is linked; a new scene starts with it, and linking a light turns it off. The inspector takes typed lengths (5' 6", 66 in, 1.7 m), whatever units the scene shows.
+see before anything is linked; a new scene starts with it, and linking a light turns it off. A spotlight's beam shows on the plan, as far as the room's walls, and in the picture while it's chosen. Its round handle turns it, and Point At… in the inspector aims it at
+the next thing clicked in the picture. The inspector takes typed lengths (5' 6", 66 in, 1.7 m), whatever units the scene shows.
 
 ## Measured
 
@@ -200,12 +219,29 @@ On the development Mac mini, release build, 2560 × 1600 with 4× antialiasing, 
 
 | Scene | Layout change | Frame, GPU included | Render thread CPU |
 |---|---|---|---|
-| Two Rooms starter, 5 lights | 1.0 ms | 2.8 ms | 0.06 ms |
-| House and Yard starter, 17 lights | 0.3 ms | 1.9 ms | 0.05 ms |
-| 10 rooms, 40 bulbs | 1.7 ms | 1.3 ms | 0.05 ms |
-| 10 rooms, 1,000 lights | 6.9 ms | 3.6 ms | 0.06 ms |
-| 10 rooms, 40 2D props of 500 lights (development build) | 11.6 ms | 6.0 ms | 0.33 ms |
+| Two Rooms starter, 5 lights | 0.3 ms | 7.0 ms | 0.05 ms |
+| House and Yard starter, 17 lights | 0.3 ms | 3.9 ms | 0.05 ms |
+| 10 rooms, 40 bulbs | 2.1 ms | 2.9 ms | 0.05 ms |
+| 10 rooms, 1,000 lights | 8.8 ms | 7.4 ms | 0.06 ms |
+| 10 rooms, 40 2D props of 500 lights | 11.7 ms | 9.9 ms | 0.27 ms |
+
+Before soft shadows and furniture the frames took 2.8, 1.9, 1.3, 3.7 and 6.0 ms.
 
 With 1,000 lights most patches are past their 96-light limit, so their faintest lights are left out. The 20,000 lights of the 40 props take
 0.10 ms of the engine's time a frame, only while a 3D view shows them, and finding them all again after a display change 5 ms.
 
+# S5: importing a room model (design, not built)
+
+- **Reading.** Apple's Model I/O reads USDZ, and is reachable from Rust, so the window and the tools share one importer. Read once, at import.
+- **Two kinds of file.** Apple's RoomPlan exports walls, doors, windows and furniture as named, mostly box-shaped parts ("Wall0", "Door0",
+  "Storage0"). Those become ordinary walls, openings and furniture of the scene, so everything above works on them and they can be edited. Check this
+  against real exports first. A scan mesh becomes one `model` item: triangles with a colour at each corner, taken from its textures.
+- **Storage.** A model's triangles go in a compact file of their own beside the scenes file, named by content; the item only refers to it. A
+  missing one is a problem on that item, as a missing 2D prop is. The original is never needed again.
+- **Light on a mesh** is worked out at its corners, with long triangles split to about 10 cm: what can be seen from where depends only on the
+  layout, so it's found once with a tree of the triangles on the CPU, and playing costs no more rays.
+- **A mesh's shadow on everything else** is found the same way at the corners of patches made smaller (about 25 cm), and spread between them.
+  Tracing a scan's triangles for each pixel would be far too slow.
+- **While dragging** the mesh keeps its last light until the drag ends. An unchanged layout isn't worked out again on every display change.
+- **Fitting it in.** Scans come in metres, sometimes turned and with the floor off zero: stand it on the floor, square its longest walls to the plan,
+  and cap its triangles, saying so.

@@ -103,14 +103,19 @@ final class StudioPreview3DPlan: NSView {
         let edges: [String]?
     }
 
-    /// The one object chosen, which has handles. Lights are moved, not resized.
+    /// The one thing chosen, which has handles. A spotlight can be turned; other lights are only moved.
     private var single: Studio3DPlan.Item? {
         guard let model, model.selection.count == 1, !model.readOnly else { return nil }
-        return model.plan?.items.first { model.selection.contains($0.id) && $0.kind != "light" }
+        return model.plan?.items.first { model.selection.contains($0.id) && ($0.kind != "light" || $0.points != nil) }
     }
 
     func handles() -> [Handle] {
         guard let item = single else { return [] }
+        if item.kind == "light" {
+            guard let way = item.points else { return [] }
+            let at = point(item.at)
+            return [Handle(point: NSPoint(x: at.x + way[0] * 34, y: at.y + way[1] * 34), edges: nil)]
+        }
         let c = item.outline.map(point)
         func middle(_ a: Int, _ b: Int) -> NSPoint { NSPoint(x: (c[a].x + c[b].x) / 2, y: (c[a].y + c[b].y) / 2) }
         let wide = hypot(c[1].x - c[0].x, c[1].y - c[0].y)
@@ -447,7 +452,7 @@ final class StudioPreview3DPlan: NSView {
             let chosen = model.selection.contains(item.id)
             let outline = path(item.outline, round: item.round, yaw: item.yaw)
             let wide = outline.bounds
-            guard wide.insetBy(dx: -12, dy: -12).intersects(bounds) else { continue }
+            guard wide.insetBy(dx: -12, dy: -12).intersects(bounds) || item.beam != nil else { continue }
             var words: String?
             switch item.kind {
             case "ground":
@@ -477,6 +482,11 @@ final class StudioPreview3DPlan: NSView {
                 if !chosen, CGFloat(item.name.count) * 6 < max(wide.width, wide.height) { names.append((item.name, NSPoint(x: wide.midX, y: wide.midY + (wide.height < 16 ? 11 : 0)))) }
             case "light":
                 let c = point(item.at)
+                if let beam = item.beam, beam.count > 2 {
+                    let shine = path(beam, round: false, yaw: 0)
+                    Self.bulb.withAlphaComponent(chosen ? 0.2 : 0.09).setFill()
+                    shine.fill()
+                }
                 Self.bulb.withAlphaComponent(0.22).setFill()
                 NSBezierPath(ovalIn: NSRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18)).fill()
                 Self.bulb.setFill()

@@ -369,12 +369,13 @@ impl View {
         builder::pick_ray(&self.scene(&self.core), lens.eye, lens.ray(x, y), |t| t * lens.unit * 9.0)
     }
 
-    /// The boxes round `ids` as lines in the picture, and the knob that raises them: `{lines: [[x, y, x, y]], knob: [x, y],
+    /// The boxes round `ids` and their beams as lines in the picture, and the knob that raises them: `{lines: [[x, y, x, y]], knob: [x, y],
     /// stem: [x, y]}`, in points.
     pub fn outlines(&self, ids: &[String], width: f32) -> Value {
         let lens = self.lens(width);
-        let (lines, top) = builder::edges(&self.scene(&self.core), ids);
-        let lines: Vec<Value> = lines.into_iter().filter_map(|[a, b]| lens.line(a, b)).map(|l| json!(l)).collect();
+        let scene = self.scene(&self.core);
+        let (lines, top) = builder::edges(&scene, ids);
+        let lines: Vec<Value> = lines.into_iter().chain(builder::beams(&scene, ids)).filter_map(|[a, b]| lens.line(a, b)).map(|l| json!(l)).collect();
         let stem = top.and_then(|t| lens.point(t));
         json!({"lines": lines, "knob": stem.map(|[x, y]| [x, y - 34.0]), "stem": stem})
     }

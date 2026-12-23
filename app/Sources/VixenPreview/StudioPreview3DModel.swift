@@ -49,6 +49,10 @@ struct Studio3DScene: Decodable, Equatable, Sendable {
         let brightness: Double?
         let elementId: String?
         let elementName: String?
+        /// A spotlight's whole width, and which way it points, in degrees. No beam shines all round.
+        let beam: Double?
+        let turn: Double?
+        let tilt: Double?
     }
     struct SavedView: Decodable, Identifiable, Equatable, Sendable {
         let id: String
@@ -80,6 +84,9 @@ struct Studio3DPlan: Decodable, Equatable, Sendable {
         let yaw: Double
         let outline: [[Double]]
         let inside: [[Double]]?
+        /// Where a spotlight shines, and which way when that isn't straight up or down.
+        let beam: [[Double]]?
+        let points: [Double]?
         let round: Bool
         let text: String
         let label: String
@@ -216,6 +223,7 @@ final class StudioPreview3DModel {
     var editing = UserDefaults.standard.bool(forKey: StudioPreview3DModel.editingKey) {
         didSet {
             UserDefaults.standard.set(editing, forKey: Self.editingKey)
+            if !editing { aiming = nil }
             canvas?.overlayChanged()
         }
     }
@@ -230,6 +238,12 @@ final class StudioPreview3DModel {
     @ObservationIgnored var inspectorScheme = "-"
     /// Where the Add list's rows are, for the test hook.
     @ObservationIgnored var addRows: [String: CGRect] = [:]
+    /// A row of the Add list the test hook wants in sight before it clicks it.
+    var addRow: String?
+    /// The next click in the picture is where these lights point.
+    var aiming: [String]? {
+        didSet { canvas?.aimingChanged() }
+    }
     /// The picker of 2D props is open.
     var pickingProp = false
     /// Counts what the listener heard, so an open picker reads the 2D props again.
@@ -463,6 +477,7 @@ final class StudioPreview3DModel {
     @ObservationIgnored private(set) var dragging = false
 
     private func selectionChanged() {
+        if let aiming, Set(aiming) != Set(selectedLights.map(\.id)) { self.aiming = nil }
         canvas?.overlayChanged()
         planView?.needsDisplay = true
     }
@@ -565,6 +580,13 @@ final class StudioPreview3DModel {
             if done == nil { view?.arranged(keep: false) }
             scheduleReload()
         }
+    }
+
+    /// Points the lights being aimed at what was clicked in the picture. A click on nothing leaves them waiting.
+    func aim(at pick: Studio3DPick?) async {
+        guard let lights = aiming, let point = pick?.point else { return NSSound.beep() }
+        aiming = nil
+        await arrange("aim", lights, ["at": point])
     }
 
     func duplicateSelection() async {

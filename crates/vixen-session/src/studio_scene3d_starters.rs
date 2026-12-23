@@ -23,7 +23,7 @@ pub fn scene(starter: &str) -> Option<Value> {
         "one_room" => {
             let mut room = object("Room", "room", [0.0, 0.0, 0.0], [4.6, 2.5, 4.0], "#D8CFC0");
             room["floorColor"] = json!("#8A6B4A");
-            let objects = vec![room, object("Table", "box", [0.6, 0.0, -0.4], [1.4, 0.74, 0.8], "#7A5638")];
+            let objects = vec![room, object("Table", "table", [0.6, 0.0, -0.4], [1.4, 0.74, 0.8], "#7A5638"), object("Chair", "chair", [0.3, 0.0, -0.93], [0.45, 0.9, 0.5], "#8A6440")];
             let lights = vec![light("Ceiling Light", [0.0, 2.3, 0.0], 0.07, 1.0)];
             ("Room", 0.16, "none", objects, lights, vec![camera("From the corner", [-2.0, 1.6, 1.75], [0.8, 0.9, -1.0], 70.0)])
         }
@@ -45,11 +45,10 @@ fn two_rooms() -> Vec<Value> {
         kitchen,
         living,
         object("Archway", "opening", [0.0, 0.0, 0.5], [0.4, 2.1, 1.8], "#D8CBB5"),
-        object("Counter", "box", [-2.4, 0.0, -1.89], [3.4, 0.92, 0.62], "#B9B2A6"),
-        object("Island", "box", [-2.4, 0.0, 0.5], [1.7, 0.92, 0.8], "#8C97A0"),
-        object("Couch Seat", "box", [2.6, 0.0, -1.55], [2.1, 0.44, 0.95], "#5E7486"),
-        object("Couch Back", "box", [2.6, 0.44, -1.94], [2.1, 0.42, 0.18], "#5E7486"),
-        object("Side Table", "box", [4.3, 0.0, -1.6], [0.5, 0.55, 0.5], "#6E4E34"),
+        object("Counter", "cabinet", [-2.4, 0.0, -1.89], [3.4, 0.92, 0.62], "#B9B2A6"),
+        object("Island", "cabinet", [-2.4, 0.0, 0.5], [1.7, 0.92, 0.8], "#8C97A0"),
+        object("Couch", "couch", [2.6, 0.0, -1.7], [2.1, 0.85, 0.95], "#5E7486"),
+        object("Side Table", "table", [4.3, 0.0, -1.6], [0.5, 0.55, 0.5], "#6E4E34"),
         object("Lamp Stand", "cylinder", [4.3, 0.55, -1.6], [0.07, 0.34, 0.07], "#C9B27A"),
         object("Rug", "box", [2.7, 0.0, 0.2], [2.6, 0.015, 1.7], "#A65A4B"),
     ]

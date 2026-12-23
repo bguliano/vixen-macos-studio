@@ -134,6 +134,98 @@ fn outdoors_needs_no_room() {
 }
 
 #[test]
+fn furniture_goes_where_it_would_stand() {
+    let mut s = scene("empty");
+    let room = put(&mut s, "room", json!({})).remove(0);
+    put(&mut s, "doorway", json!({"near": room}));
+    let mut placed = Vec::new();
+    for piece in ["couch", "bed", "shelves", "cabinet"] {
+        let id = put(&mut s, piece, json!({"near": room})).remove(0);
+        let item = get(&s, &id);
+        // Its back is to the wall it's nearest, and it stands in nothing.
+        let out = across(item.yaw)[1];
+        let back = [item.at[0] - out[0] * item.size[2] / 2.0, item.at[2] - out[1] * item.size[2] / 2.0];
+        let all = items(&s);
+        assert!(faces(&all).iter().any(|f| f.nearest(back).1 < 0.01 && angle(f.yaw - item.yaw).abs() < 0.1), "{piece}: {item:?}");
+        assert!(all.iter().filter(|i| i.id != id && i.kind != "room").all(|i| !collide(&item, i)), "{piece}: {item:?}");
+        assert_eq!(item.at[1], 0.0);
+        placed.push(id);
+    }
+    // A TV goes on the cabinet, and what's on it goes along in the room.
+    let tv = put(&mut s, "tv", json!({"near": placed[3]})).remove(0);
+    let (on, tv) = (get(&s, &placed[3]), get(&s, &tv));
+    assert!((tv.at[1] - 0.9).abs() < 1e-9 && tv.plan() == on.plan() && tv.yaw == on.yaw);
+
+    // Six chairs round a turned table, each facing it, one after the other though the last chair is what's chosen.
+    let mut s = scene("empty");
+    let mut near = put(&mut s, "table", json!({})).remove(0);
+    act(&mut s, &[near.clone()], "turn", json!({"degrees": 30}));
+    let table = get(&s, &near);
+    let mut chairs = Vec::new();
+    for _ in 0..6 {
+        near = put(&mut s, "chair", json!({"near": near})).remove(0);
+        let chair = get(&s, &near);
+        let front = across(chair.yaw)[1];
+        assert!((table.at[0] - chair.at[0]) * front[0] + (table.at[2] - chair.at[2]) * front[1] > 0.3, "{chair:?}");
+        assert!(chairs.iter().all(|c: &Item| (c.at[0] - chair.at[0]).hypot(c.at[2] - chair.at[2]) > 0.4), "{chair:?}");
+        chairs.push(chair);
+    }
+    // A lamp stands on the table, and a couch dropped by a wall turns its back to it.
+    let lamp = put(&mut s, "lamp", json!({"near": table.id}));
+    assert!((get(&s, &lamp[0]).at[1] - table.heights()[1]).abs() < 1e-9);
+    let mut s = scene("empty");
+    put(&mut s, "room", json!({"at": [0, 0]}));
+    let couch = put(&mut s, "couch", json!({"at": [1.3, 0.2]})).remove(0);
+    assert_eq!(get(&s, &couch).yaw, -90.0);
+    let middle = put(&mut s, "couch", json!({"at": [0, 0]})).remove(0);
+    assert_eq!((get(&s, &middle).yaw, get(&s, &middle).plan()), (0.0, [0.0, 0.0]));
+}
+
+#[test]
+fn spotlights_aim_turn_with_their_room_and_show_where_they_shine() {
+    let mut s = scene("empty");
+    let room = put(&mut s, "room", json!({"at": [0, 0]})).remove(0);
+    let spot = put(&mut s, "spotlight", json!({"at": [0, 0]})).remove(0);
+    let shown = |s: &Value, id: &str| plan(s)["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap().clone();
+    let light = |s: &Value, id: &str| s["lights"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap().clone();
+    // Straight down from 2.4 m a 45 degree beam is a metre across each way, and points nowhere on the plan.
+    let down = shown(&s, &spot);
+    let wide = down["beam"].as_array().unwrap().iter().map(|p| p[0].as_f64().unwrap().hypot(p[1].as_f64().unwrap())).fold(0.0, f64::max);
+    assert!((wide - 2.42 * 22.5f64.to_radians().tan()).abs() < 0.02 && down["points"].is_null(), "{down}");
+    assert!(down["label"].as_str().unwrap().ends_with("a 45 degree beam pointing straight down"), "{down}");
+
+    act(&mut s, &[spot.clone()], "aim", json!({"at": [1.5, 1.42, 0]}));
+    let aimed = light(&s, &spot);
+    assert_eq!((aimed["turn"].as_f64().unwrap(), aimed["beam"].as_f64().unwrap()), (90.0, 45.0));
+    let direction = get(&s, &spot).beam.unwrap().0;
+    assert!(direction[0] > 0.8 && direction[1] < -0.4 && direction[2].abs() < 1e-6, "{direction:?}");
+    // It stops at the wall.
+    let furthest = |s: &Value, a: usize| shown(s, &spot)["beam"].as_array().unwrap().iter().map(|p| p[a].as_f64().unwrap().abs()).fold(0.0, f64::max);
+    assert!((furthest(&s, 0) - 2.0).abs() < 1e-6, "{}", furthest(&s, 0));
+    act(&mut s, &[room.clone()], "turn", json!({"degrees": 90}));
+    assert_eq!(light(&s, &spot)["turn"], 180.0);
+    assert!((furthest(&s, 1) - 2.0).abs() < 1e-6);
+    assert!((shown(&s, &spot)["points"][1].as_f64().unwrap() + 1.0).abs() < 1e-6);
+    let lines = beams(&s, &[spot.clone(), room.clone()]);
+    assert_eq!(lines.len(), 28);
+    // A plain bulb gets a beam by being aimed; a table can't be.
+    let bulb = put(&mut s, "bulb", json!({"at": [1, 1]})).remove(0);
+    assert!(shown(&s, &bulb)["beam"].is_null() && beams(&s, &[bulb.clone()]).is_empty());
+    let [x, _, z] = get(&s, &bulb).at;
+    act(&mut s, &[bulb.clone()], "aim", json!({"at": [x, 9, z]}));
+    assert_eq!((light(&s, &bulb)["beam"].clone(), light(&s, &bulb)["tilt"].clone()), (json!(45.0), json!(90.0)));
+    for (id, at, why) in [(&room, json!([0, 0, 0]), "Only a light"), (&bulb, light(&s, &bulb)["position"].clone(), "already there")] {
+        assert!(arrange(&mut s, &json!({"ids": [id], "action": "aim", "at": at})).unwrap_err().contains(why));
+    }
+    // Outdoors it lights the front of the house from the ground.
+    let mut s = scene("house");
+    let house = named(&s, "House");
+    let up = put(&mut s, "spotlight", json!({"near": house.id})).remove(0);
+    let up = get(&s, &up);
+    assert!(up.at[2] > house.reach(true)[1][1] + 1.0 && up.beam.unwrap().0[2] < -0.5 && up.beam.unwrap().0[1] > 0.3, "{up:?}");
+}
+
+#[test]
 fn a_room_takes_along_what_is_in_it() {
     let mut s = scene("two_rooms");
     let (kitchen, bulb, lamp, arch) = (named(&s, "Kitchen"), named(&s, "Kitchen Bulb 1"), named(&s, "Living Room Lamp"), named(&s, "Archway"));

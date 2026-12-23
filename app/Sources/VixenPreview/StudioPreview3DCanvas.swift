@@ -71,6 +71,18 @@ final class StudioPreview3DCanvas: NSView {
         }
     }
 
+    func aimingChanged() {
+        window?.invalidateCursorRects(for: self)
+        if model?.aiming != nil {
+            window?.makeFirstResponder(self)
+            StudioCanvasAccess.announce("Click where the light should point, or press Escape", from: self)
+        }
+    }
+
+    override func resetCursorRects() {
+        if model?.aiming != nil { addCursorRect(bounds, cursor: .crosshair) }
+    }
+
     @objc private func shownAgain() {
         if window?.occlusionState.contains(.visible) == true { model?.view?.redraw() }
     }
@@ -104,7 +116,7 @@ final class StudioPreview3DCanvas: NSView {
     override func mouseDown(with event: NSEvent) {
         press(event)
         (start, moved, held, arguments) = (previous, false, nil, nil)
-        guard let model, model.editing, !model.readOnly, event.modifierFlags.isDisjoint(with: [.shift, .command]) else { return }
+        guard let model, model.aiming == nil, model.editing, !model.readOnly, event.modifierFlags.isDisjoint(with: [.shift, .command]) else { return }
         if let knob = overlay.knob, hypot(knob.x - start.x, knob.y - start.y) < 13 {
             let first = model.plan?.items.first { model.selection.contains($0.id) }
             held = (first.map { [$0.at[0], 0, $0.at[1]] } ?? [0, 0, 0], true)
@@ -129,6 +141,9 @@ final class StudioPreview3DCanvas: NSView {
     override func mouseUp(with event: NSEvent) {
         if let arguments, let model {
             model.drop("move", Array(model.selection), arguments)
+        } else if !moved, let model, model.aiming != nil {
+            let hit = pick(start)
+            Task { await model.aim(at: hit) }
         } else if !moved, let model, model.editing {
             model.select(pick(start), adding: !event.modifierFlags.isDisjoint(with: [.shift, .command]))
         }
@@ -190,6 +205,7 @@ final class StudioPreview3DCanvas: NSView {
         case "\u{1b}" where arguments != nil:
             (held, arguments) = (nil, nil)
             model.drop()
+        case "\u{1b}" where model.aiming != nil: model.aiming = nil
         case "\u{1b}" where !model.selection.isEmpty: model.selection = []
         default:
             // Everything else belongs to the active sequencer, as from the 2D previews: Space plays.

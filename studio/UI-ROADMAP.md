@@ -104,8 +104,7 @@ command, edits are live with Undo, and each change is verified with harness runs
    **3D Preview (B164, stage S1).** *Done:* the section's 3D Preview button opens a second way to watch the show
    (`StudioPreview3DWindow.swift`, `studio_scene3d.rs`; brief and design in `PREVIEW-3D-DESIGN.md`): starter scenes whose
    lights, linked to elements, shine on walls, floors and yards in the 2D preview's live colours, with saved views, room light,
-   Undo, VoiceOver and keys. MCP `preview3d_*`. Harness: `scripts/check_studio_preview3d.py`. Realism
-   (S4) follows.
+   Undo, VoiceOver and keys. MCP `preview3d_*`. Harness: `scripts/check_studio_preview3d.py`.
    **3D scene builder (B165, stage S2).** *Done:* Edit Scene in the 3D Preview adds an Add list (lights, rooms, outdoors, shapes)
    and a plan from above beside the picture (`StudioPreview3DPlan.swift`, `StudioPreview3DInspector.swift`,
    `studio_scene3d_builder.rs`): click or drag things in, drag to move, handles to resize and turn, edges that line up, doors that
@@ -115,6 +114,10 @@ command, edits are live with Undo, and each change is verified with harness runs
    scene as flat panels of its live lights (`studio_scene3d_props.rs`). They hang on walls, stand, lean and resize in proportion,
    glow on what's around them, and follow later 2D edits. MCP: `preview3d_add` with piece `prop`. Harness:
    `scripts/check_studio_preview3d_props.py`.
+   **Furniture, soft shadows and spotlights (B167, stage S4).** *Done:* the Add list has furniture (`studio_scene3d_furniture.rs`) that stands
+   against walls, up to tables and on cabinets; shadows have soft edges, softer for a bigger bulb; a light can shine in a beam, aimed
+   by a click in the picture, by its handle on the plan or in the inspector. MCP: `preview3d_arrange` with action `aim`, a light's `beam`, `turn` and
+   `tilt`. Harness: `scripts/check_studio_preview3d_realism.py`. Importing a scanned room (S5) follows.
 2. **Schedule section becomes a real pane.** Shows and schedules inline, next-run time, enable toggles, live edits with
    Undo. The Scheduler window is retired; copy fixed.
    *Done:* the show window's Schedule section (`StudioSchedulePane.swift`, `studio_schedule.rs`): the scheduler's switch

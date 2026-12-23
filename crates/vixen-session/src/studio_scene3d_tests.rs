@@ -111,6 +111,30 @@ fn a_bad_edit_changes_nothing() {
 }
 
 #[test]
+fn a_light_gets_and_loses_a_beam_and_furniture_is_one_item() {
+    let p = Profile::new();
+    let id = p.scene("one_room");
+    let light = p.get(&id)["lights"][0]["id"].clone();
+    p.run("preview3d_edit", json!({"sceneId": id, "lights": [{"id": light, "beam": 40, "turn": 90, "tilt": 0}], "objects": [{"kind": "couch"}]}));
+    let compiled = |p: &Profile| geometry::Compiled::new(p.core.studio_display.scene3d.library(&p.core).scene(&id).unwrap());
+    let beam = compiled(&p).layout.lights[0].beam.unwrap();
+    assert!((beam.aim[0] - 1.0).abs() < 1e-6 && (beam.half - 20f32.to_radians()).abs() < 1e-6, "{beam:?}");
+    let couch = p.get(&id)["objects"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&couch["name"], &couch["size"]), (&json!("Couch"), &json!([2.1, 0.85, 0.95])));
+    // Aimed as one step of its own, which Undo takes back.
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": [light], "action": "aim", "at": [0, 0, 0]}));
+    assert_eq!(history(&p.core)["undo"], "Aim 3D Light");
+    assert_eq!(p.get(&id)["lights"][0]["tilt"], -90.0);
+    step(&p.core, false).unwrap();
+    assert_eq!(p.get(&id)["lights"][0]["tilt"], 0);
+    p.run("preview3d_edit", json!({"sceneId": id, "lights": [{"id": light, "beam": 0}]}));
+    assert!(compiled(&p).layout.lights[0].beam.is_none() && p.get(&id)["lights"][0].get("beam").is_none());
+    for bad in [json!({"beam": 3}), json!({"beam": 171}), json!({"tilt": 91}), json!({"beam": "wide"})] {
+        assert!(p.try_run("preview3d_edit", json!({"sceneId": id, "lights": [bad]})).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn a_damaged_or_newer_file_never_gets_in_the_way() {
     for contents in [&b"{ not json"[..], b"", b"\xff\xfe\x00", b"[]", br#"{"format":"vixen-studio-3d","version":1,"scenes":7}"#] {
         let p = Profile::new();

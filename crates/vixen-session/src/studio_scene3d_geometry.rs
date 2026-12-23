@@ -1,9 +1,9 @@
 //! A stored 3D scene as solids and lights: rooms become slabs, and openings are cut out of every wall-like slab they overlap.
-use super::{check_item, props::{Prop, Props, LIGHT_EACH}};
+use super::{check_item, furniture, props::{Prop, Props, LIGHT_EACH}};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use uuid::Uuid;
-use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Camera, Dot, Layout, Light, Shape, Solid, Vec3, MAX_LIGHTS};
+use vixen_render::scene3d::{add, dot, face, linear_rgb, scale, sub, Beam, Camera, Dot, Layout, Light, Shape, Solid, Vec3, MAX_LIGHTS};
 
 /// How thick a room's walls, floor and ceiling are, outside its inside size.
 pub const WALL: f32 = 0.12;
@@ -40,6 +40,13 @@ pub(super) fn axes(rotation: Vec3) -> [Vec3; 3] {
         let v = [v[0], v[1] * cx - v[2] * sx, v[1] * sx + v[2] * cx];
         [v[0] * cy + v[2] * sy, v[1], -v[0] * sy + v[2] * cy]
     })
+}
+
+/// Which way a light's beam points and how wide it is, whole, in degrees. None shines all round.
+pub(super) fn beam(light: &Value) -> Option<([f64; 3], f64)> {
+    let wide = light["beam"].as_f64().filter(|b| *b > 0.0)?;
+    let (turn, tilt) = (light["turn"].as_f64().unwrap_or(0.0).to_radians(), light["tilt"].as_f64().unwrap_or(-90.0).to_radians());
+    Some(([turn.sin() * tilt.cos(), tilt.sin(), turn.cos() * tilt.cos()], wide))
 }
 
 fn color(item: &Value, key: &str, fallback: &str) -> Vec3 {
@@ -139,7 +146,10 @@ impl Compiled {
                     None => {}
                 },
                 "sphere" => solids.push(place([0.0, half[1], 0.0], half, paint, 0, Shape::Sphere)),
-                _ => solids.push(place([0.0, half[1], 0.0], half, paint, face::ALL, Shape::Box)),
+                _ => match furniture::parts(kind, half, paint) {
+                    Some(parts) => solids.extend(parts.into_iter().map(|(at, half, paint, shape)| place(at, half, paint, face::ALL, shape))),
+                    None => solids.push(place([0.0, half[1], 0.0], half, paint, face::ALL, Shape::Box)),
+                },
             }
             if !matches!(kind, "ground" | "opening") {
                 let reach: Vec3 = std::array::from_fn(|i| (0..3).map(|a| (axes[a][i] * half[a]).abs()).sum());
@@ -164,7 +174,8 @@ impl Compiled {
                 links.push(item["elementId"].as_str().and_then(|e| Uuid::parse_str(e).ok()));
                 let position = vector(&item["position"]);
                 include(position, position);
-                Light::bulb(position, item["radius"].as_f64().unwrap_or(0.05) as f32, item["brightness"].as_f64().unwrap_or(1.0) as f32)
+                let bulb = Light::bulb(position, item["radius"].as_f64().unwrap_or(0.05) as f32, item["brightness"].as_f64().unwrap_or(1.0) as f32);
+                Light { beam: beam(item).map(|(aim, wide)| Beam { aim: aim.map(|v| v as f32), half: (wide / 2.0).to_radians() as f32 }), ..bulb }
             })
             .collect();
         lights.truncate(MAX_LIGHTS);

@@ -133,9 +133,11 @@ struct StudioPreview3DWindow: View {
 
     /// What can be done with what's chosen, in a line.
     private var hint: String {
-        switch (model.selection.isEmpty, model.selectedObjects.count == 1 && model.selection.count == 1) {
+        if model.aiming != nil { return "Click in the picture below where the light should point. Esc stops." }
+        return switch (model.selection.isEmpty, model.selectedObjects.count == 1 && model.selection.count == 1) {
         case (true, _): "From above. Click something to choose it, or drag it."
         case (_, true): "Drag to move, a white handle to resize, the round one to turn."
+        case _ where model.selectedLights.count == 1 && model.selectedLights[0].beam != nil: "Drag to move. Point At… in the inspector aims it; aimed to a side, its round handle turns it."
         default: "Drag to move. Double-click one of a group for just that one."
         }
     }
@@ -285,7 +287,7 @@ struct StudioPreview3DWindow: View {
 
     // MARK: Test hook
 
-    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list; `prop <title>|whole` picks from the first 2D preview, once `add prop` has opened the picker, which `picker <name>` writes as a PNG; `shows` says what each panel shows; `command <name> <json>` runs a display command;
+    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list; `prop <title>|whole` picks from the first 2D preview, once `add prop` has opened the picker, which `picker <name>` writes as a PNG; `shows` says what each panel shows; `beams` says how each spotlight points; `aim <item>` clicks it in the picture as where the chosen lights point; `command <name> <json>` runs a display command;
     /// `press <item>`, `drag <item> <dx> <dz>` and `handle left|right|back|front|turn <dx> <dz>` post real clicks and drags on the plan, in metres;
     /// `press3d <item>`, `drag3d <item> <dx> <dy>` and `raise <dy>` do in the picture, in points; `drop <piece> <x> <z>`;
     /// `view <name>|whole`; `ambient <0-1>`; `save <name>`; `undo`; `redo`; `onscreen` keeps the window visible; `appearance`; `picture <name>` writes the
@@ -329,6 +331,8 @@ struct StudioPreview3DWindow: View {
                 return (model.plan?.items ?? []).map { "\($0.name)@\(String(format: "%.2f,%.2f", $0.at[0], $0.at[1]))[\($0.text)]\(model.selection.contains($0.id) ? "*" : "")" }.joined(separator: " | ")
             case "add":
                 // A real click on that row of the Add list. SwiftUI's rows aren't in the in-process accessibility tree.
+                model.addRow = rest
+                try? await Task.sleep(for: .milliseconds(150))
                 guard let row = model.addRows[rest], let window = model.canvas?.window, let content = window.contentView else { return "FAIL no row \(rest)" }
                 let at = content.convert(NSPoint(x: row.midX, y: content.isFlipped ? row.midY : content.bounds.height - row.midY), to: nil)
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -376,6 +380,12 @@ struct StudioPreview3DWindow: View {
                 return await model.run(args[1], given) == nil ? "FAIL \(model.notice ?? "refused")" : "done"
             case "shows":
                 return (model.scene?.objects ?? []).filter { $0.kind == "panel" }.map { "\($0.name)=\($0.shows.map { "\($0.title):\($0.lights)" } ?? "gone")" }.joined(separator: " | ")
+            case "beams":
+                return (model.scene?.lights ?? []).filter { $0.beam != nil }.map { "\($0.name)=\(Int($0.beam ?? 0)),\(Int(($0.turn ?? 0).rounded())),\(Int(($0.tilt ?? -90).rounded()))" }.joined(separator: " | ")
+            case "aim":
+                model.aiming = model.selectedLights.map(\.id)
+                let said = await pointer(["press3d"] + args.dropFirst())
+                return model.aiming == nil ? said : "FAIL still aiming"
             case "drag", "handle", "drag3d", "raise", "press", "press3d":
                 return await pointer(args)
             case "drop":
@@ -486,34 +496,39 @@ private struct StudioPreview3DAddList: View {
     let model: StudioPreview3DModel
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 1) {
-                header("Your 2D Previews")
-                Button { model.pickingProp = true } label: { row("2D Prop…", "rectangle.on.rectangle.angled") }
-                    .buttonStyle(.accessoryBar)
-                    .help("Put a prop from your 2D preview, or all of them, in the scene as flat pictures with their live lights")
-                    .accessibilityLabel("Add a 2D prop")
-                    .popover(isPresented: Bindable(model).pickingProp, arrowEdge: .trailing) {
-                        StudioPreview3DPropPicker(title: "Add a 2D Prop", whole: true, model: model) { choice in
-                            model.pickingProp = false
-                            Task { await model.add(piece: "prop", showing: choice) }
+        ScrollViewReader { list in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    header("Your 2D Previews")
+                    Button { model.pickingProp = true } label: { row("2D Prop…", "rectangle.on.rectangle.angled") }
+                        .buttonStyle(.accessoryBar)
+                        .help("Put a prop from your 2D preview, or all of them, in the scene as flat pictures with their live lights")
+                        .accessibilityLabel("Add a 2D prop")
+                        .popover(isPresented: Bindable(model).pickingProp, arrowEdge: .trailing) {
+                            StudioPreview3DPropPicker(title: "Add a 2D Prop", whole: true, model: model) { choice in
+                                model.pickingProp = false
+                                Task { await model.add(piece: "prop", showing: choice) }
+                            }
+                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows["prop"] = $0 } }
+                        .id("prop")
+                    ForEach(sections, id: \.0) { title, pieces in
+                        header(title)
+                        ForEach(pieces) { piece in
+                            Button { Task { await model.add(piece: piece.id) } } label: { row(piece.title, piece.symbol) }
+                            .buttonStyle(.accessoryBar)
+                            .help(piece.help)
+                            .accessibilityLabel("Add \(piece.title)")
+                            .draggable(StudioPreview3DPlan.dragPrefix + piece.id)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows[piece.id] = $0 } }
+                            .id(piece.id)
                         }
                     }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows["prop"] = $0 } }
-                ForEach(sections, id: \.0) { title, pieces in
-                    header(title)
-                    ForEach(pieces) { piece in
-                        Button { Task { await model.add(piece: piece.id) } } label: { row(piece.title, piece.symbol) }
-                        .buttonStyle(.accessoryBar)
-                        .help(piece.help)
-                        .accessibilityLabel("Add \(piece.title)")
-                        .draggable(StudioPreview3DPlan.dragPrefix + piece.id)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows[piece.id] = $0 } }
-                    }
                 }
+                .padding(.horizontal, StudioMetrics.spacingXS)
+                .padding(.bottom, StudioMetrics.spacingS)
             }
-            .padding(.horizontal, StudioMetrics.spacingXS)
-            .padding(.bottom, StudioMetrics.spacingS)
+            .onChange(of: model.addRow) { if let row = model.addRow { list.scrollTo(row, anchor: .center) } }
         }
         // The system draws a scroll view a little past its own edges, which at the window's smallest is past the window's.
         .padding(.vertical, 6)

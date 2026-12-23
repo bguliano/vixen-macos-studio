@@ -18,6 +18,8 @@ use uuid::Uuid;
 pub mod builder;
 #[path = "studio_scene3d_frame.rs"]
 pub mod frame;
+#[path = "studio_scene3d_furniture.rs"]
+pub mod furniture;
 #[path = "studio_scene3d_geometry.rs"]
 pub mod geometry;
 #[path = "studio_scene3d_live.rs"]
@@ -33,7 +35,10 @@ const VERSION: u64 = 1;
 const MAX_SCENES: usize = 50;
 const MAX_ITEMS: usize = 5000;
 
-pub const OBJECT_KINDS: [&str; 12] = ["room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere", "roof", "tree", "panel"];
+pub const OBJECT_KINDS: [&str; 21] = [
+    "room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere", "roof", "tree", "panel", "couch", "armchair", "chair", "table", "round_table", "bed", "shelves",
+    "cabinet", "tv",
+];
 pub const ROOM_PARTS: [&str; 6] = ["left", "right", "back", "front", "floor", "ceiling"];
 /// The three lists of a scene, with what one of each is called.
 const LISTS: [(&str, &str); 3] = [("objects", "object"), ("lights", "light"), ("cameras", "camera")];
@@ -284,6 +289,9 @@ pub(crate) fn check_item(list: &str, item: &Value) -> Result<(), String> {
         "lights" => {
             optional("radius", &|v| number(v, "radius", 0.005, 2.0))?;
             optional("brightness", &|v| number(v, "brightness", 0.0, 50.0))?;
+            optional("beam", &|v| number(v, "beam", 5.0, 170.0))?;
+            optional("turn", &|v| number(v, "turn", -360.0, 360.0))?;
+            optional("tilt", &|v| number(v, "tilt", -90.0, 90.0))?;
             optional("elementId", &|v| v.as_str().filter(|s| Uuid::parse_str(s).is_ok()).map(|_| ()).ok_or("elementId must be an element's UUID".into()))
         }
         _ => {
@@ -302,7 +310,8 @@ fn defaults(list: &str, item: &Map<String, Value>) -> Value {
     match list {
         "objects" => {
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or("box");
-            let (name, size, color) = match kind {
+            let made = furniture::of(kind).map(|f| (f.name, f.size, f.color));
+            let (name, size, color) = made.unwrap_or(match kind {
                 "room" => ("Room", [4.0, 2.5, 4.0], "#D9D2C5"),
                 "wall" => ("Wall", [4.0, 2.5, 0.12], "#D9D2C5"),
                 "floor" => ("Floor", [4.0, 0.12, 4.0], "#8A6B4A"),
@@ -315,7 +324,7 @@ fn defaults(list: &str, item: &Map<String, Value>) -> Value {
                 "tree" => ("Tree", [2.4, 3.6, 2.4], "#3E5A34"),
                 "panel" => ("2D Prop", [1.0, 1.0, builder::PANEL], "#A8A29A"),
                 _ => ("Box", [1.0, 1.0, 1.0], "#A8A29A"),
-            };
+            });
             json!({"kind": kind, "name": name, "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "size": size, "color": color})
         }
         "lights" => json!({"name": "Light", "position": [0.0, 2.2, 0.0], "radius": 0.05, "brightness": 1.0}),
@@ -423,8 +432,8 @@ fn edit_items(core: &AppCore, scene: &mut Value, args: &Value, result: &mut Valu
                     builder::show_prop(&mut items[at], prop, fields);
                     continue;
                 }
-                // An empty link unlinks.
-                if key == "elementId" && (value.is_null() || value == "") {
+                // An empty link unlinks, and no beam shines all round.
+                if key == "elementId" && (value.is_null() || value == "") || key == "beam" && value.as_f64() == Some(0.0) {
                     items[at].as_object_mut().unwrap().remove(key);
                 } else {
                     items[at][key] = value.clone();
@@ -561,13 +570,14 @@ pub fn tools() -> Vec<Value> {
         "brightness":{"type":"number","minimum":0,"maximum":50,"description":"panel only: how strongly its lights shine on what's around it; 1 is usual"}}});
     let light = json!({"type":"object","additionalProperties":false,"properties":{
         "id":string,"name":string,"group":string,"position":point("middle of the bulb"),"radius":{"type":"number","minimum":0.005,"maximum":2},
-        "brightness":{"type":"number","minimum":0,"maximum":50,"description":"1 is about an ordinary room bulb; 0.05 a string light"},"elementId":{"type":"string","maxLength":64,"description":"element or group whose live colour it shows; empty unlinks"}}});
+        "brightness":{"type":"number","minimum":0,"maximum":50,"description":"1 is about an ordinary room bulb; 0.05 a string light"},"elementId":{"type":"string","maxLength":64,"description":"element or group whose live colour it shows; empty unlinks"},
+        "beam":{"type":"number","minimum":0,"maximum":170,"description":"a spotlight's whole width in degrees, from 5; 0 or none shines all round"},"turn":{"type":"number","minimum":-360,"maximum":360,"description":"which way a beam points, as an object turns: 0 the front (+z), 90 the right"},"tilt":{"type":"number","minimum":-90,"maximum":90,"description":"a beam's tilt: -90 straight down (default), 0 level, 90 straight up"}}});
     let camera = json!({"type":"object","additionalProperties":false,"properties":{
         "id":string,"name":string,"position":point("where the viewer's eye is"),"target":point("what they look at"),"fieldOfView":{"type":"number","minimum":10,"maximum":120}}});
     vec![
         ("preview3d_create","Add a scene to the 3D preview, a second way of watching the show in which lights shine on walls, floors and yards; the 2D previews stay as they are. starter: two_rooms (default; four kitchen ceiling bulbs, a living room lamp, an archway between), one_room, house (outside at night, with a yard) or empty. Its lights aren't linked: link them to elements with preview3d_edit. Scenes are kept in a file of Studio's own, which regular Vixen ignores. Metres, y up.",json!({"name":string,"starter":{"type":"string","enum":starters::NAMES},"units":{"type":"string","enum":["feet","metres"]}}),vec![],false),
         ("preview3d_settings","Change a 3D scene: its name, units (what the window shows lengths in; tools always use metres), ambient (the light there is with every bulb off, 0 dark to 1 bright) or sky (none or night).",json!({"sceneId":string,"name":string,"units":{"type":"string","enum":["feet","metres"]},"ambient":{"type":"number","minimum":0,"maximum":1},"sky":{"type":"string","enum":["none","night"]}}),vec!["sceneId"],false),
-        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, roof (a gable, its ridge along x), tree, and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; panel, a prop of a 2D preview as a flat picture made of its live lights (its middle is its position, rotation x -90 lays it on the floor), which follows later changes to the prop's shape, lights and links; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. Lengths in metres, position the middle of an object's base. Items with the same group are picked and moved together in the window. Everything is checked first; one bad item changes nothing. preview3d_add and preview3d_arrange place, snap and line things up for you.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
+        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, roof (a gable, its ridge along x), tree, furniture (couch, armchair, chair, table, round_table, bed, shelves, cabinet, tv; its front is +z), and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; panel, a prop of a 2D preview as a flat picture made of its live lights (its middle is its position, rotation x -90 lays it on the floor), which follows later changes to the prop's shape, lights and links; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. A light with a beam is a spotlight; preview3d_arrange's aim points it at a place. A bigger radius softens the shadows it casts. Lengths in metres, position the middle of an object's base. Items with the same group are picked and moved together in the window. Everything is checked first; one bad item changes nothing. preview3d_add and preview3d_arrange place, snap and line things up for you.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
         ("preview3d_delete","Delete a 3D scene. Undo brings it back. Requires explicit confirmation.",json!({"sceneId":string,"confirm":{"type":"boolean"}}),vec!["sceneId","confirm"],true),
     ]
     .into_iter()
