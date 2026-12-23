@@ -118,9 +118,17 @@ impl Compiled {
                     // Only the inside faces are drawn, so the camera looks in from outside through whichever wall is nearest.
                     let floor = color(item, "floorColor", "#8A6B4A");
                     let ceiling = color(item, "ceilingColor", "#E8E6E0");
+                    // The side walls run on behind the back and front ones. That end only blocks light: painted, it would show as dark
+                    // specks along the corner. Where there's no wall to be behind, it's in sight and painted.
+                    let [back, front] = ["back", "front"].map(|p| if out(p) { WALL } else { 0.0 });
+                    let (middle, long) = ((front - back) / 2.0, d + (front + back) / 2.0);
+                    for (side, x) in [("left", -w - t), ("right", w + t)] {
+                        let ends = [("back", -d - t), ("front", d + t)].into_iter().filter(|(end, _)| !out(side) && !out(end));
+                        slabs.extend(ends.map(|(_, z)| place([x, h, z], [t, h, t], paint, 0, Shape::Box)));
+                    }
                     let parts = [
-                        ("left", [-w - t, h, 0.0], [t, h, d + WALL], paint, face::RIGHT),
-                        ("right", [w + t, h, 0.0], [t, h, d + WALL], paint, face::LEFT),
+                        ("left", [-w - t, h, middle], [t, h, long], paint, face::RIGHT),
+                        ("right", [w + t, h, middle], [t, h, long], paint, face::LEFT),
                         ("back", [0.0, h, -d - t], [w, h, t], paint, face::FRONT),
                         ("front", [0.0, h, d + t], [w, h, t], paint, face::BACK),
                         ("floor", [0.0, -t, 0.0], [w + WALL, t, d + WALL], floor, face::TOP),
@@ -404,6 +412,23 @@ mod tests {
         // Straight through the archway, nothing is in the way; beside it, both walls are.
         let crossing = |z: f32| c.layout.solids.iter().filter(|s| s.center[0].abs() < 0.13 && s.half[0] < 0.1 && (1.0 - s.center[1]).abs() < s.half[1] && (z - s.center[2]).abs() < s.half[2]).count();
         assert_eq!((crossing(0.0), crossing(1.5)), (0, 2));
+    }
+
+    /// Side walls are painted as far as the inside corners, or to their ends where the room is open, and block light to their ends.
+    #[test]
+    fn side_walls_are_painted_only_where_they_can_be_seen() {
+        for (without, painted) in [(json!([]), [-2.0, 2.0]), (json!(["back"]), [-2.0 - WALL, 2.0]), (json!(["back", "front"]), [-2.0 - WALL, 2.0 + WALL])] {
+            let c = Compiled::new(&json!({"objects":[{"id":"r","name":"Room","kind":"room","position":[0,0,0],"size":[4,2.5,4],"without":without}]}));
+            for side in [-1.0f32, 1.0] {
+                let reach = |any: bool| {
+                    let wall = c.layout.solids.iter().filter(|s| s.center[0] * side > 2.0 && s.half[0] < WALL && (any || s.faces != 0));
+                    wall.fold([f32::MAX, f32::MIN], |[l, h], s| [l.min(s.center[2] - s.half[2]), h.max(s.center[2] + s.half[2])])
+                };
+                let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+                assert!(near(reach(false), painted), "{without} {:?}", reach(false));
+                assert!(near(reach(true), [-2.0 - WALL, 2.0 + WALL]), "{without} {:?}", reach(true));
+            }
+        }
     }
 
     #[test]

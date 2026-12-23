@@ -694,3 +694,42 @@ fn an_open_view_shows_a_prop_live_and_follows_it() {
     assert!(items.as_array().unwrap().iter().any(|i| i["label"] == "Wall Matrix, Wall Matrix from Yard, 80 lights"), "{items}");
     assert_eq!(view.renderer().stats().last_error, None);
 }
+
+/// The inside corners of a lit room are as bright as the walls beside them from anywhere: none of the dark behind a wall shows.
+#[test]
+fn no_dark_shows_through_the_corners_of_a_room() {
+    if !gpu() {
+        return;
+    }
+    const W: u32 = 640;
+    const H: u32 = 400;
+    let mut renderer = Renderer3d::headless(W, H).unwrap();
+    let [w, h, d] = [2.35f32, 2.5, 1.85];
+    let room = json!({"id":"r","name":"Room","kind":"room","position":[0,0,0],"size":[w * 2.0, h, d * 2.0],"color":"#E0E0E0"});
+    let light = json!({"id":"l","name":"Bulb","position":[0,1.6,0],"radius":0.05,"brightness":2});
+    let compiled = geometry::Compiled::new(&json!({"objects":[room],"lights":[light],"ambient":0.02}));
+    renderer.set_model(&Model::build(&compiled.layout));
+    renderer.set_light_colors(&[vixen_render::rgba(255, 255, 255, 255)]);
+    let (mut dark, mut looked) = (0, 0);
+    for step in 0..48 {
+        let turn = step as f32 / 48.0 * std::f32::consts::TAU;
+        let camera = Camera { eye: [turn.sin() * 1.3, 1.1 + step as f32 * 0.013, turn.cos() * 1.1], target: [-turn.sin() * 2.0, 1.2, -turn.cos() * 2.0], field_of_view: 75.0 };
+        renderer.set_camera(camera);
+        renderer.render().unwrap();
+        let pixels = renderer.read_pixels();
+        for (x, z) in [(-w, -d), (-w, d), (w, -d), (w, d)] {
+            for i in 0..600 {
+                let Some([px, py]) = camera.project([x, 0.1 + (h - 0.2) * i as f32 / 600.0, z], W as f32, H as f32) else { continue };
+                if px < 8.0 || py < 1.0 || px > W as f32 - 8.0 || py > H as f32 - 1.0 {
+                    continue;
+                }
+                let at = |by: i32| i32::from(pixels[((py as u32 * W + (px as i32 + by) as u32) * 4) as usize]);
+                let beside = at(-2).min(at(2));
+                looked += 1;
+                dark += u32::from((-1..=1).any(|by| at(by) < beside - 12));
+            }
+        }
+    }
+    assert!(looked > 5000, "{looked}");
+    assert_eq!(dark, 0, "of {looked}");
+}
