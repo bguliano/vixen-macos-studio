@@ -46,6 +46,8 @@ pub enum Shape {
     /// Upright: round in x and z.
     Cylinder,
     Sphere,
+    /// A gable roof: its ridge along x at the top, its eaves front and back at the bottom.
+    Roof,
 }
 
 /// Which faces of a box are drawn. The whole box blocks light either way.
@@ -97,6 +99,7 @@ impl Solid {
             Shape::Box => u.iter().all(|c| c.abs() < 1.0),
             Shape::Cylinder => u[0] * u[0] + u[2] * u[2] < 1.0 && u[1].abs() < 1.0,
             Shape::Sphere => dot(u, u) < 1.0,
+            Shape::Roof => u[0].abs() < 1.0 && u[1] > -1.0 && u[1] + 2.0 * u[2].abs() < 1.0,
         }
     }
 }
@@ -160,7 +163,7 @@ pub(crate) struct Link {
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Occluder {
     pub rows: [[f32; 4]; 3],
-    /// 0 box, 1 cylinder, 2 sphere.
+    /// 0 box, 1 cylinder, 2 sphere, 3 roof.
     pub shape: [u32; 4],
 }
 
@@ -222,6 +225,14 @@ impl Model {
                         model.quad(&quad, solid.color, lights, &blocking, &inside);
                     }
                 }
+                Shape::Roof => {
+                    for quad in roof_quads(solid) {
+                        model.quad(&quad, solid.color, lights, &blocking, &inside);
+                    }
+                    for side in [-1.0, 1.0] {
+                        model.gable(solid, side, lights, &blocking, &inside);
+                    }
+                }
                 Shape::Cylinder | Shape::Sphere => model.round(index, solid, lights, &blocking, &inside),
             }
         }
@@ -246,6 +257,16 @@ impl Model {
                 self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
             }
         }
+    }
+
+    /// A roof's triangular end, one patch.
+    fn gable(&mut self, solid: &Solid, side: f32, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) {
+        let at = |y: f32, z: f32| [side, y, z].iter().enumerate().fold(solid.center, |p, (a, u)| add(p, scale(solid.axes[a], u * solid.half[a])));
+        let normal = scale(solid.axes[0], side);
+        let surface = self.flat_surface(&[at(-1.0, -1.0), at(-1.0, 1.0), at(1.0, 1.0), at(1.0, -1.0)], normal, lights, blocking, inside);
+        let base = self.vertices.len() as u32;
+        self.vertices.extend([at(-1.0, -side), at(1.0, 0.0), at(-1.0, side)].map(|position| Vertex { position, normal, color: solid.color, surface }));
+        self.indices.extend([base, base + 1, base + 2]);
     }
 
     fn flat_surface(&mut self, corners: &[Vec3; 4], normal: Vec3, lights: &[Light], blocking: &[Blocking], inside: &[Vec<u32>]) -> u32 {
@@ -381,6 +402,7 @@ fn occluder(solid: &Solid) -> Occluder {
         Shape::Box => 0,
         Shape::Cylinder => 1,
         Shape::Sphere => 2,
+        Shape::Roof => 3,
     };
     Occluder { rows, shape: [shape, 0, 0, 0] }
 }
@@ -412,6 +434,17 @@ fn box_quads(solid: &Solid) -> Vec<Quad> {
         }
     }
     quads
+}
+
+/// A roof's underside and two slopes.
+fn roof_quads(solid: &Solid) -> Vec<Quad> {
+    let at = |u: Vec3| (0..3).fold(solid.center, |p, a| add(p, scale(solid.axes[a], u[a] * solid.half[a])));
+    [([-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [-1.0, -1.0, 1.0]), ([-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [-1.0, 1.0, 0.0]), ([1.0, -1.0, -1.0], [-1.0, -1.0, -1.0], [1.0, 1.0, 0.0])]
+        .map(|(origin, along, up)| {
+            let (origin, u, v) = (at(origin), sub(at(along), at(origin)), sub(at(up), at(origin)));
+            Quad { origin, u, v, normal: normalize(cross(u, v)) }
+        })
+        .into()
 }
 
 /// A solid's corners and bounds, for working out what it could shade.
@@ -498,7 +531,7 @@ mod tests {
 
     #[test]
     fn faces_wind_outwards() {
-        for shape in [Shape::Box, Shape::Cylinder, Shape::Sphere] {
+        for shape in [Shape::Box, Shape::Cylinder, Shape::Sphere, Shape::Roof] {
             let solid = Solid { shape, ..slab([1.0, 2.0, 3.0], [0.5, 0.7, 0.9]) };
             let model = Model::build(&Layout { solids: vec![solid], ..Layout::default() });
             assert!(model.triangles() > 0);

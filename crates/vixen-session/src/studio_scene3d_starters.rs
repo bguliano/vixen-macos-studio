@@ -8,11 +8,6 @@ fn object(name: &str, kind: &str, position: [f64; 3], size: [f64; 3], color: &st
     json!({"id": Uuid::new_v4().to_string(), "name": name, "kind": kind, "position": position, "rotation": [0.0, 0.0, 0.0], "size": size, "color": color})
 }
 
-fn turned(mut object: Value, rotation: [f64; 3]) -> Value {
-    object["rotation"] = json!(rotation);
-    object
-}
-
 fn light(name: &str, position: [f64; 3], radius: f64, brightness: f64) -> Value {
     json!({"id": Uuid::new_v4().to_string(), "name": name, "position": position, "radius": radius, "brightness": brightness})
 }
@@ -76,21 +71,17 @@ fn two_rooms_cameras() -> Vec<Value> {
 }
 
 fn house() -> Vec<Value> {
-    // Two roof slabs leaning on each other, their ridge along x.
-    let roof = |name: &str, z: f64, tilt: f64| turned(object(name, "box", [0.0, 3.62, z], [10.8, 0.14, 4.7], "#4A4442"), [tilt, 0.0, 0.0]);
     let window = |name: &str, x: f64| object(name, "box", [x, 1.0, 0.01], [1.5, 1.2, 0.06], "#24303C");
     vec![
         object("Yard", "ground", [0.0, 0.0, 4.0], [44.0, 0.2, 36.0], "#4C5F3A"),
         object("Driveway", "box", [6.8, 0.0, 6.0], [3.0, 0.02, 12.0], "#77746E"),
         object("Front Walk", "box", [0.0, 0.0, 6.0], [1.3, 0.02, 12.0], "#8A857C"),
         object("House", "box", [0.0, 0.0, -3.5], [10.0, 2.8, 7.0], "#CFC6B4"),
-        roof("Roof Front", -1.45, 25.0),
-        roof("Roof Back", -5.55, -25.0),
+        object("Roof", "roof", [0.0, 2.8, -3.5], [10.8, 2.0, 8.3], "#4A4442"),
         object("Front Door", "box", [0.0, 0.0, 0.01], [1.0, 2.1, 0.06], "#7C2F2A"),
         window("Left Window", -2.8),
         window("Right Window", 2.8),
-        object("Tree Trunk", "cylinder", [-6.6, 0.0, 3.4], [0.35, 1.3, 0.35], "#5C4433"),
-        object("Tree", "sphere", [-6.6, 1.0, 3.4], [2.6, 3.0, 2.6], "#3E5A34"),
+        object("Tree", "tree", [-6.6, 0.0, 3.4], [2.6, 4.0, 2.6], "#3E5A34"),
         object("Bush Left", "sphere", [-1.6, -0.15, 0.75], [1.1, 0.9, 0.9], "#3F5C36"),
         object("Bush Right", "sphere", [1.6, -0.15, 0.75], [1.1, 0.9, 0.9], "#3F5C36"),
     ]

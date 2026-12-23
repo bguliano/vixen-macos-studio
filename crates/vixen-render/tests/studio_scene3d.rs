@@ -77,6 +77,20 @@ fn each_shape_casts_a_shadow_of_its_own_outline() {
     }
 }
 
+/// Light going over a roof's back slope reaches the ground a box of the same size would shade, and its ridge still shades.
+#[test]
+fn a_roof_shades_as_a_gable_not_as_its_box() {
+    let Some(mut r) = renderer() else { return };
+    let mut shot = |shape| {
+        let light = Light { brightness: 8.0, ..bulb([0.0, 3.0, 2.0]) };
+        shoot(&mut r, &Layout { solids: vec![floor(), block(shape, [0.0, 1.0, 0.0], [0.5, 1.0, 1.0])], lights: vec![light], ..Layout::default() }, &[WHITE])
+    };
+    let (roof, boxy) = (shot(Shape::Roof), shot(Shape::Box));
+    let (over, behind) = ([0.0, 0.0, -4.0], [0.0, 0.0, -2.0]);
+    assert!(roof.at(&ABOVE, over)[0] > 10 && boxy.at(&ABOVE, over)[0] < 3, "{:?} {:?}", roof.at(&ABOVE, over), boxy.at(&ABOVE, over));
+    assert!(roof.at(&ABOVE, behind)[0] < 3, "{:?}", roof.at(&ABOVE, behind));
+}
+
 #[test]
 fn a_dark_room_is_dark_and_ambient_lifts_it() {
     let Some(mut r) = renderer() else { return };

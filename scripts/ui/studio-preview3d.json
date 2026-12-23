@@ -58,6 +58,14 @@
    ]
   },
   {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "edit",
+    "off"
+   ]
+  },
+  {
    "action": "wait",
    "seconds": 1
   },
@@ -458,6 +466,14 @@
    "path": [
     "create",
     "house"
+   ]
+  },
+  {
+   "action": "hook",
+   "name": "studio.preview3d",
+   "path": [
+    "edit",
+    "off"
    ]
   },
   {

@@ -17,9 +17,27 @@ private struct Studio3DList: Decodable, Sendable {
 
 /// What the window shows of a scene; the rest stays in Rust.
 struct Studio3DScene: Decodable, Equatable, Sendable {
+    /// Lengths in metres; `position` is the middle of its base.
+    struct Object: Decodable, Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let kind: String?
+        let group: String?
+        let position: [Double]?
+        let size: [Double]?
+        let rotation: [Double]?
+        let color: String?
+        let floorColor: String?
+        let ceilingColor: String?
+        let without: [String]?
+    }
     struct Light: Decodable, Identifiable, Equatable, Sendable {
         let id: String
         let name: String
+        let group: String?
+        let position: [Double]?
+        let radius: Double?
+        let brightness: Double?
         let elementId: String?
         let elementName: String?
     }
@@ -28,15 +46,61 @@ struct Studio3DScene: Decodable, Equatable, Sendable {
         let name: String
     }
     struct Problem: Decodable, Equatable, Sendable {
+        let id: String?
         let problem: String
     }
     let id: String
     let name: String
     let ambient: Double?
     let sky: String?
+    let units: String?
+    let objects: [Object]?
     let lights: [Light]?
     let cameras: [SavedView]?
     let problems: [Problem]
+}
+
+/// The scene from above, from Rust (`Studio3dView.plan`). Points are x and z in metres.
+struct Studio3DPlan: Decodable, Equatable, Sendable {
+    struct Item: Decodable, Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let kind: String
+        let group: String?
+        let at: [Double]
+        let yaw: Double
+        let outline: [[Double]]
+        let inside: [[Double]]?
+        let round: Bool
+        let text: String
+        let label: String
+    }
+    let items: [Item]
+    let bounds: [Double]?
+    let grid: Double
+    let units: String
+}
+
+/// What a drag would do, as it goes.
+private struct Studio3DArranging: Decodable {
+    let guides: [[Double]]
+    let text: String
+}
+
+/// What the pointer is on.
+struct Studio3DPick: Decodable {
+    let id: String
+    let ids: [String]
+    let point: [Double]?
+}
+
+/// Something the Add list puts in.
+struct Studio3DPiece: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let section: String
+    let help: String
 }
 
 /// An element or group a light can show.
@@ -104,14 +168,38 @@ final class StudioPreview3DModel {
     private(set) var undoLabel: String?
     private(set) var redoLabel: String?
     private(set) var working = false
-    /// The light the keyboard or VoiceOver is on, also marked in the list.
-    var selectedLight: String?
+    /// The objects and lights chosen in the plan, the picture or the list.
+    var selection: Set<String> = [] {
+        didSet { if selection != oldValue { selectionChanged() } }
+    }
+    /// The scene from above, a drag included.
+    private(set) var plan: Studio3DPlan?
+    /// Where a drag has lined something up, `[x, z, x, z]`, and what it says about itself.
+    private(set) var guides: [[Double]] = []
+    private(set) var dragText = ""
+    /// The Add list and the plan are showing.
+    var editing = UserDefaults.standard.bool(forKey: StudioPreview3DModel.editingKey) {
+        didSet {
+            UserDefaults.standard.set(editing, forKey: Self.editingKey)
+            canvas?.overlayChanged()
+        }
+    }
+    /// Every light on, whatever the show does, to see where they shine. A new scene, with nothing linked yet, starts so.
+    var allOn = false {
+        didSet { view?.setAllOn(on: allOn) }
+    }
+    private static let editingKey = "studio.preview3d.editing"
+    static let pieces: [Studio3DPiece] = (try? JSONDecoder().decode([Studio3DPiece].self, from: Data(studio3dPieces().utf8))) ?? []
 
     /// The inspector's own appearance, for the test hook.
     @ObservationIgnored var inspectorScheme = "-"
+    /// Where the Add list's rows are, for the test hook.
+    @ObservationIgnored var addRows: [String: CGRect] = [:]
     @ObservationIgnored private(set) var core: VixenCore?
     @ObservationIgnored private(set) var view: Studio3dView?
     @ObservationIgnored weak var canvas: StudioPreview3DCanvas?
+    @ObservationIgnored weak var planView: StudioPreview3DPlan?
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var shown: String?
     @ObservationIgnored private var reloading = false
     @ObservationIgnored private var reloadAgain = false
@@ -131,6 +219,7 @@ final class StudioPreview3DModel {
         do {
             let opened = try core.studioOpen3dView(metalLayer: metal.layerAddress, widthPx: size.width, heightPx: size.height, listener: Studio3DChangeListener(self))
             view = opened
+            opened.setAllOn(on: allOn)
             opened.resize(widthPx: size.width, heightPx: size.height, heightPt: Float(canvas.bounds.height))
             metal.onResize = { [weak self, weak canvas] width, height, _ in
                 self?.view?.resize(widthPx: width, heightPx: height, heightPt: Float(canvas?.bounds.height ?? 1))
@@ -194,6 +283,10 @@ final class StudioPreview3DModel {
         } else {
             shown = nil
         }
+        // An undo or an agent can take away what was chosen.
+        let there = Set((scene?.objects ?? []).map(\.id) + (scene?.lights ?? []).map(\.id))
+        if !selection.isSubset(of: there) { selection.formIntersection(there) }
+        if !dragging { readPlan() }
         canvas?.contentsChanged()
     }
 
@@ -210,7 +303,7 @@ final class StudioPreview3DModel {
 
     func choose(scene id: String) {
         guard id != shown else { return }
-        selectedLight = nil
+        selection = []
         display(id)
         scheduleReload()
     }
@@ -233,15 +326,32 @@ final class StudioPreview3DModel {
 
     // MARK: Edits
 
+    /// Edits wait for each other, in order, so a quick second one isn't lost.
+    private func begin() async {
+        if working {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            working = true
+        }
+    }
+
+    private func end() {
+        if waiting.isEmpty { working = false } else { waiting.removeFirst().resume() }
+    }
+
+    private static func json(_ arguments: [String: Any]) -> String? {
+        (try? JSONSerialization.data(withJSONObject: arguments)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
     /// One command. Its result, or nil when it was refused, with the reason in `notice`.
     @discardableResult
     func run(_ command: String, _ arguments: [String: Any]) async -> [String: Any]? {
-        guard let core, !working, let data = try? JSONSerialization.data(withJSONObject: arguments), let json = String(data: data, encoding: .utf8) else { return nil }
-        working = true
+        guard let core, let json = Self.json(arguments) else { return nil }
+        await begin()
         let outcome: Result<String, Studio3DFailure> = await Task.detached {
             do { return .success(try core.studioDisplayCommand(command: command, argumentsJson: json)) } catch { return .failure(Studio3DFailure(error)) }
         }.value
-        working = false
+        end()
         // The change reached the listener before its step was on the history.
         defer { scheduleReload() }
         switch outcome {
@@ -256,7 +366,11 @@ final class StudioPreview3DModel {
     }
 
     func add(starter: String) async {
-        if let id = await run("preview3d_create", ["starter": starter])?["sceneId"] as? String { choose(scene: id) }
+        if let id = await run("preview3d_create", ["starter": starter])?["sceneId"] as? String {
+            choose(scene: id)
+            editing = true
+            allOn = true
+        }
     }
 
     func rename(_ name: String) async {
@@ -267,7 +381,7 @@ final class StudioPreview3DModel {
     func deleteScene() async {
         guard let id = scene?.id, await run("preview3d_delete", ["sceneId": id, "confirm": true]) != nil else { return }
         shown = nil
-        selectedLight = nil
+        selection = []
     }
 
     func set(ambient: Double) async {
@@ -280,10 +394,148 @@ final class StudioPreview3DModel {
         await run("preview3d_settings", ["sceneId": id, "sky": nightSky ? "night" : "none"])
     }
 
-    /// Nil unlinks.
-    func link(light: String, to element: String?) async {
+    func set(units: String) async {
         guard let id = scene?.id else { return }
-        await run("preview3d_edit", ["sceneId": id, "lights": [["id": light, "elementId": element ?? ""]]])
+        await run("preview3d_settings", ["sceneId": id, "units": units])
+    }
+
+    /// Nil unlinks. Several lights take a group's elements one each, in order.
+    func link(lights: [String], to element: String?) async {
+        // From here on it's the show's colours that matter.
+        if await arrange("link", lights, ["elementId": element ?? ""]) != nil, element != nil { allOn = false }
+    }
+
+    // MARK: Building
+
+    var units: String { scene?.units ?? "feet" }
+    var selectedObjects: [Studio3DScene.Object] { (scene?.objects ?? []).filter { selection.contains($0.id) } }
+    var selectedLights: [Studio3DScene.Light] { (scene?.lights ?? []).filter { selection.contains($0.id) } }
+    @ObservationIgnored private(set) var dragging = false
+
+    private func selectionChanged() {
+        canvas?.overlayChanged()
+        planView?.needsDisplay = true
+    }
+
+    private func readPlan() {
+        plan = scene == nil ? nil : view.flatMap { try? JSONDecoder().decode(Studio3DPlan.self, from: Data($0.plan().utf8)) }
+        planView?.planChanged()
+        canvas?.overlayChanged()
+    }
+
+    static func pick(_ text: String?) -> Studio3DPick? {
+        text.flatMap { try? JSONDecoder().decode(Studio3DPick.self, from: Data($0.utf8)) }
+    }
+
+    /// A click on something: it and its group, or with ⇧ or ⌘ added to or taken from what's chosen.
+    func select(_ pick: Studio3DPick?, adding: Bool) {
+        guard let pick else {
+            if !adding { selection = [] }
+            return
+        }
+        if !adding { selection = Set(pick.ids) } else if selection.contains(pick.id) { selection.subtract(pick.ids) } else { selection.formUnion(pick.ids) }
+    }
+
+    /// Adds a piece: where it was dropped, or where it makes sense beside what's chosen. What's new is chosen.
+    func add(piece: String, at point: [Double]? = nil) async {
+        guard let id = scene?.id else { return }
+        var arguments: [String: Any] = ["sceneId": id, "piece": piece]
+        if let point { arguments["at"] = point }
+        let chosen = selectedObjects
+        if let near = chosen.first(where: { $0.kind == "room" || $0.kind == "roof" }) ?? chosen.first { arguments["near"] = near.id } else if let near = selectedLights.first { arguments["near"] = near.id }
+        let first = plan?.items.isEmpty != false
+        guard let made = await run("preview3d_add", arguments)?["ids"] as? [String] else { return }
+        // Outdoors is under the sky, and the first thing in an empty scene brings the camera to it.
+        if piece == "ground", first, scene?.sky != "night" { await set(nightSky: true) }
+        await reloaded()
+        selection = Set(made)
+        show(made)
+    }
+
+    /// Something new is in sight, in the plan and the picture.
+    private func show(_ ids: [String]) {
+        planView?.reveal(ids)
+        guard let view, let canvas else { return }
+        let ground = Set(selectedObjects.filter { $0.kind == "ground" }.map(\.id))
+        let there = ids.filter { !ground.contains($0) }
+        if there.isEmpty || !view.inSight(ids: there, widthPt: Float(canvas.bounds.width)) { goTo(view: nil) }
+    }
+
+    /// Waits for the window to have what the last edit left.
+    private func reloaded() async {
+        scheduleReload()
+        while reloading { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// One `preview3d_arrange` step.
+    @discardableResult
+    func arrange(_ action: String, _ ids: [String], _ more: [String: Any] = [:]) async -> [String]? {
+        guard let id = scene?.id, !ids.isEmpty else { return nil }
+        var arguments = more
+        arguments["sceneId"] = id
+        arguments["ids"] = ids
+        arguments["action"] = action
+        return await run("preview3d_arrange", arguments)?["ids"] as? [String]
+    }
+
+    /// Shows a drag as it goes, in the plan and the picture.
+    func drag(_ action: String, _ ids: [String], _ more: [String: Any]) {
+        var arguments = more
+        arguments["ids"] = ids
+        arguments["action"] = action
+        guard let view, let json = Self.json(arguments) else { return }
+        dragging = true
+        // Too far to go: it stays at the last place it could.
+        guard let told = try? view.arranging(argumentsJson: json), let now = try? JSONDecoder().decode(Studio3DArranging.self, from: Data(told.utf8)) else { return }
+        guides = now.guides
+        dragText = now.text
+        readPlan()
+    }
+
+    /// Lets go: with arguments the drag becomes an edit, without it's as if it never was.
+    func drop(_ action: String? = nil, _ ids: [String] = [], _ more: [String: Any] = [:]) {
+        guard dragging else { return }
+        guides = []
+        dragText = ""
+        view?.arranged(keep: action != nil)
+        guard let action else {
+            dragging = false
+            readPlan()
+            return
+        }
+        Task {
+            let done = await arrange(action, ids, more)
+            dragging = false
+            // Refused, the picture goes back to the scene as it is.
+            if done == nil { view?.arranged(keep: false) }
+            scheduleReload()
+        }
+    }
+
+    func duplicateSelection() async {
+        guard let made = await arrange("duplicate", Array(selection)) else { return }
+        await reloaded()
+        // The whole of any group that was copied.
+        selection = Set(made)
+        show(made)
+    }
+
+    func removeSelection() async {
+        let gone = Array(selection)
+        if await arrange("remove", gone) != nil { selection.subtract(gone) }
+    }
+
+    func turnSelection(by degrees: Double) async {
+        await arrange("turn", Array(selection), ["degrees": degrees])
+    }
+
+    /// Fields of one object or of lights, exactly as given.
+    func change(objects: [[String: Any]] = [], lights: [[String: Any]] = []) async {
+        guard let id = scene?.id else { return }
+        var arguments: [String: Any] = ["sceneId": id]
+        if !objects.isEmpty { arguments["objects"] = objects }
+        if !lights.isEmpty { arguments["lights"] = lights }
+        await run("preview3d_edit", arguments)
     }
 
     func saveView(name: String) async {
@@ -300,12 +552,12 @@ final class StudioPreview3DModel {
 
     func step(redo: Bool) {
         guard redo ? canRedo : canUndo, let core else { return }
-        working = true
         Task {
+            await begin()
             let failure: String? = await Task.detached {
                 do { try core.studio3dStep(redo: redo); return nil } catch { return Studio3DFailure(error).text }
             }.value
-            working = false
+            end()
             notice = failure
             scheduleReload()
         }

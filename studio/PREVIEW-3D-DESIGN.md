@@ -41,7 +41,7 @@ not dots floating in 3D space.
 - **S1, scene and lighting engine (done):** technical design, file format, renderer, cameras, element links, live colours, MCP
   tools, and a view that opens a starter scene. Proof: a two-room scene with four ceiling bulbs in one and a lamp in the
   other, lit live by a playing sequence, light passing through the opening.
-- **S2, scene builder:** the friendly editor described above, starter scenes included, outdoors as well as indoors.
+- **S2, scene builder (done):** the friendly editor described above, starter scenes included, outdoors as well as indoors.
   Proof: build both a two-room and an outdoor scene using only the UI, save, reopen. S1 + S2 are the first step.
 - **S3, 2D props in 3D:** place existing 2D props as flat panels that can be moved, rotated and scaled, staying in step
   with later 2D edits. Nothing is rebuilt by hand.
@@ -58,11 +58,12 @@ Each stage ships working on its own, with tests and screenshots checked by eye.
 |---|---|
 | Renderer: solids and lights in, pixels out | `crates/vixen-render/src/studio_scene3d.rs`, `studio_scene3d_build.rs`, `studio_scene3d.wgsl` |
 | Scenes, their file, commands and queries | `crates/vixen-session/src/studio_scene3d.rs`, `studio_scene3d_starters.rs` |
+| Building: ready-made pieces, snapping, moving, the plan, picking, lengths in words | `studio_scene3d_builder.rs` |
 | Stored scene to solids (rooms, openings) | `studio_scene3d_geometry.rs` |
 | Element colours, camera movement, open views | `studio_scene3d_live.rs` |
 | `preview3d_frame`, one picture for agents | `studio_scene3d_frame.rs` |
 | The window's boundary | `crates/vixen-ffi/src/studio_scene3d.rs` |
-| The window | `app/Sources/VixenPreview/StudioPreview3D{Window,Canvas,Model}.swift` |
+| The window | `app/Sources/VixenPreview/StudioPreview3D{Window,Canvas,Plan,Inspector,Model}.swift` |
 
 ## Renderer choice
 
@@ -110,7 +111,7 @@ every edit. Read when something first asks for a scene, never while a show opens
 
 - Metres and degrees, y up. `units` is only what the window shows. An object's position is the middle of its base (the walking
   surface, for a floor or ground).
-- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`. A room is only a shorthand for six
+- Kinds: `room`, `wall`, `floor`, `ceiling`, `ground`, `opening`, `box`, `cylinder`, `sphere`, `roof` (a gable, its ridge along x), `tree`. Items with the same `group` are chosen and moved together. A room is only a shorthand for six
   slabs (`without` leaves some out). An `opening` cuts every room, wall, floor and ceiling it overlaps, so one doorway goes
   through both rooms' walls. Nothing requires a room, a ceiling or a house: the House and Yard starter has none.
 - An item this version can't draw is left out of the picture and listed under `problems`; it and every unknown field are
@@ -131,12 +132,33 @@ the window and by agents. They never publish the display, so they work with Live
 first and changes nothing if one item is wrong. Reading: `preview3d_list`, `preview3d_get`, `preview3d_frame`. The window's
 Edit ▸ Undo takes back only 3D steps, and only while one is the newest.
 
+`preview3d_add` puts in a ready-made piece where it makes sense, and `preview3d_arrange` moves, resizes, turns, copies, removes,
+groups and links. All of what makes building easy is in Rust, in functions of the scene: during a drag the view shows a copy of the
+stored scene arranged so far (`Studio3dView.arranging`), and letting go runs the same arrangement as the one edit, so what was
+shown is what's kept. The rules:
+
+- **Lining up:** an edge or middle within a few points of another's goes to it (a pink line shows which); otherwise things go to
+  3 inches or 5 cm. Rooms line up by the outside of their walls, so they stand wall to wall, and only with rooms, walls and floors; furniture by the inside; only bulbs line up with bulbs. ⌘ turns it off.
+- **Doors, windows and archways** go to the nearest wall within 1.5 m, turned with it and between its ends, and stay in it when it
+  moves. On a building, which is a solid box, they're panels on its face.
+- **A room takes along** everything in it, and a wall its doors, when moved, turned or copied. ⌥ leaves it behind. Deleting a room
+  deletes the doors that are then in no wall.
+- **Ceiling lights** follow a room's height.
+- **Added without a place:** beside what's chosen, or in the middle, clear of its own kind; a room beside the last one; an archway
+  between two rooms; a roof on a bare building; a row of lights along the chosen roof's eaves.
+
 ## The window
 
 Opened from the Previews section (3D Preview) or the Window menu. Drag turns, ⇧-drag or a right drag slides, scrolling zooms;
 arrow keys, ⇧-arrows, + and − do the same and 0 shows the whole scene. Tab steps through the lights for VoiceOver. Views
-holds the saved cameras. The list on the right links each light to an element. Moving and adding objects in the window is S2;
-until then agents can through the tools.
+holds the saved cameras. The inspector links each light to an element.
+
+Edit Scene shows the Add list and the plan from above, over the picture. In the plan a press chooses and drags; a click again on
+the same spot chooses what's under it, a double click one of a group, ⇧-click adds. White handles resize, the round one turns, an
+empty part (or ground that isn't chosen) slides the plan, scrolling zooms and 0 shows all. Arrow keys move what's chosen by one grid
+step, ⇧-arrows by four, ⌘D copies, ⌫ deletes, Tab steps, Esc lets go. In the picture a click chooses, dragging what's chosen moves it
+over the floor, and its knob raises it. All Lights On shows every light in warm white whatever the show does, so there's something to
+see before anything is linked; a new scene starts with it, and linking a light turns it off. The inspector takes typed lengths (5' 6", 66 in, 1.7 m), whatever units the scene shows.
 
 ## Measured
 

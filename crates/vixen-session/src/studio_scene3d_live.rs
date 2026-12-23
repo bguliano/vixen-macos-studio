@@ -1,5 +1,5 @@
 //! Open 3D views: element colours from each engine frame, through the same conversion as the 2D preview, and the camera.
-use super::geometry::Compiled;
+use super::{builder, geometry::Compiled};
 use crate::app::AppCore;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -76,6 +76,8 @@ struct Target {
     sources: Sources,
     colors: Vec<u32>,
     next: Vec<u32>,
+    /// Every light on, whatever the show is doing, to see where they shine while building.
+    all_on: bool,
 }
 
 /// The open 3D views, fed beside the 2D previews. With none open a frame costs one atomic read.
@@ -92,7 +94,7 @@ impl Hub {
         if !self.open.load(Ordering::Acquire) {
             return;
         }
-        for target in self.targets.lock().iter_mut() {
+        for target in self.targets.lock().iter_mut().filter(|t| !t.all_on) {
             target.sources.colors(if any_state { states } else { &[] }, &mut target.next);
             if target.next != target.colors {
                 std::mem::swap(&mut target.next, &mut target.colors);
@@ -104,7 +106,7 @@ impl Hub {
     fn add(&self, renderer: Arc<Live3d>) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut targets = self.targets.lock();
-        targets.push(Target { id, renderer, sources: Sources::default(), colors: Vec::new(), next: Vec::new() });
+        targets.push(Target { id, renderer, sources: Sources::default(), colors: Vec::new(), next: Vec::new(), all_on: false });
         self.open.store(true, Ordering::Release);
         id
     }
@@ -114,6 +116,19 @@ impl Hub {
             // Lights that carry on keep showing what they did until the next frame.
             target.colors.resize(sources.lights.len(), 0);
             target.sources = sources;
+            if target.all_on {
+                target.colors.fill(super::frame::WARM);
+                target.renderer.publish_colors(&target.colors);
+            }
+        }
+    }
+
+    /// Off, they're dark until the show's next frame.
+    fn set_all_on(&self, id: u64, on: bool) {
+        if let Some(target) = self.targets.lock().iter_mut().find(|t| t.id == id && t.all_on != on) {
+            target.all_on = on;
+            target.colors.fill(if on { super::frame::WARM } else { 0 });
+            target.renderer.publish_colors(&target.colors);
         }
     }
 
@@ -177,6 +192,8 @@ struct Showing {
     scene: Option<String>,
     orbit: Orbit,
     height: f32,
+    /// The scene as a drag has it so far, shown instead of the stored one until it's let go.
+    draft: Option<Value>,
 }
 
 /// One open 3D view. Dropping it stops its renderer and takes it off the frame stream.
@@ -192,7 +209,7 @@ impl View {
         let renderer = Arc::new(renderer);
         let target = core.playback.previews().studio_scene3d.add(renderer.clone());
         let orbit = Orbit::from_camera(&Camera::default());
-        let view = Arc::new(View { renderer, target, showing: Mutex::new(Showing { scene: None, orbit, height: 600.0 }), core });
+        let view = Arc::new(View { renderer, target, showing: Mutex::new(Showing { scene: None, orbit, height: 600.0, draft: None }), core });
         view.core.studio_display.scene3d.add_view(&view);
         view
     }
@@ -212,7 +229,11 @@ impl View {
         let library = self.core.studio_display.scene3d.library(&self.core);
         let compiled = Compiled::new(library.scene(scene).ok_or("That 3D scene no longer exists")?);
         let camera = compiled.cameras.first().map_or_else(|| compiled.overview(), |c| c.1);
-        self.showing.lock().scene = Some(scene.to_string());
+        {
+            let mut showing = self.showing.lock();
+            showing.scene = Some(scene.to_string());
+            showing.draft = None;
+        }
         self.refresh(&self.core);
         self.look(&camera);
         Ok(())
@@ -220,12 +241,78 @@ impl View {
 
     /// Catches up with the scene, the display and the frame order. The camera stays where it is.
     pub(crate) fn refresh(&self, core: &AppCore) {
-        let Some(id) = self.showing.lock().scene.clone() else { return };
-        let library = core.studio_display.scene3d.library(core);
-        let compiled = Compiled::new(library.scene(&id).unwrap_or(&Value::Null));
+        let compiled = Compiled::new(&self.scene(core));
         let sources = Sources::new(&compiled.links, &core.system.read().tree, core.playback.elements());
         self.renderer.set_model(Arc::new(Model::build(&compiled.layout)));
         core.playback.previews().studio_scene3d.set_sources(self.target, sources);
+    }
+
+    /// The scene as it shows now, a drag included. Null when there's none.
+    fn scene(&self, core: &AppCore) -> Value {
+        let (id, draft) = {
+            let showing = self.showing.lock();
+            (showing.scene.clone(), showing.draft.clone())
+        };
+        draft.or_else(|| core.studio_display.scene3d.library(core).scene(&id?).cloned()).unwrap_or(Value::Null)
+    }
+
+    // ----- building
+
+    /// The plan of what's showing (`builder::plan`).
+    pub fn plan(&self) -> Value {
+        builder::plan(&self.scene(&self.core))
+    }
+
+    /// Shows the scene as one `preview3d_arrange` would leave it, without changing it. Always from the stored scene, so a drag
+    /// passes the whole way it has gone. `{ids, guides, text}`.
+    pub fn arranging(&self, args: &Value) -> Result<Value, String> {
+        let id = self.showing.lock().scene.clone().ok_or("No 3D scene is showing")?;
+        let library = self.core.studio_display.scene3d.library(&self.core);
+        let mut scene = library.scene(&id).ok_or("That 3D scene no longer exists")?.clone();
+        let result = builder::arrange(&mut scene, args)?;
+        self.showing.lock().draft = Some(scene);
+        self.refresh(&self.core);
+        Ok(result)
+    }
+
+    /// Lets go of a drag. With `keep` the picture stays until the edit that makes it real, which is just about to come, and
+    /// so never shows the old scene in between.
+    pub fn arranged(&self, keep: bool) {
+        self.showing.lock().draft = None;
+        if !keep {
+            self.refresh(&self.core);
+        }
+    }
+
+    pub fn pick_plan(&self, x: f64, z: f64, slack: f64, under: Option<&str>) -> Value {
+        builder::pick_plan(&self.scene(&self.core), [x, z], slack, under)
+    }
+
+    fn lens(&self, width: f32) -> Lens {
+        let showing = self.showing.lock();
+        Lens::new(&showing.orbit.camera(), width, showing.height)
+    }
+
+    /// What's at a point of the picture (`builder::pick_ray`), in points from the top left.
+    pub fn pick(&self, x: f32, y: f32, width: f32) -> Value {
+        let lens = self.lens(width);
+        // A small bulb takes a click 9 points off.
+        builder::pick_ray(&self.scene(&self.core), lens.eye, lens.ray(x, y), |t| t * lens.unit * 9.0)
+    }
+
+    /// The boxes round `ids` as lines in the picture, and the knob that raises them: `{lines: [[x, y, x, y]], knob: [x, y],
+    /// stem: [x, y]}`, in points.
+    pub fn outlines(&self, ids: &[String], width: f32) -> Value {
+        let lens = self.lens(width);
+        let (lines, top) = builder::edges(&self.scene(&self.core), ids);
+        let lines: Vec<Value> = lines.into_iter().filter_map(|[a, b]| lens.line(a, b)).map(|l| json!(l)).collect();
+        let stem = top.and_then(|t| lens.point(t));
+        json!({"lines": lines, "knob": stem.map(|[x, y]| [x, y - 34.0]), "stem": stem})
+    }
+
+    /// How far an item grabbed at `held` goes when the pointer moves from one place to another: over the floor, or up and down.
+    pub fn dragged(&self, held: [f64; 3], from: [f32; 2], to: [f32; 2], width: f32, upright: bool) -> [f64; 3] {
+        self.lens(width).drag(held, from, to, upright)
     }
 
     fn look(&self, camera: &Camera) {
@@ -246,6 +333,18 @@ impl View {
     }
     pub fn zoom(&self, factor: f32) {
         self.move_camera(|s| s.orbit.zoom(factor));
+    }
+
+    /// Shows every light on in warm white, or the show's own colours again.
+    pub fn set_all_on(&self, on: bool) {
+        self.core.playback.previews().studio_scene3d.set_all_on(self.target, on);
+    }
+
+    /// Whether all of `ids` are in the picture.
+    pub fn in_sight(&self, ids: &[String], width: f32) -> bool {
+        let lens = self.lens(width);
+        let (lines, _) = builder::edges(&self.scene(&self.core), ids);
+        lines.iter().flatten().all(|p| lens.point(*p).is_some_and(|[x, y]| x >= 0.0 && x <= lens.width && y >= 0.0 && y <= lens.height))
     }
 
     /// A saved camera, or the whole scene for None.
@@ -306,9 +405,116 @@ impl Drop for View {
     }
 }
 
+/// Between the picture, in points, and the scene.
+struct Lens {
+    eye: [f64; 3],
+    forward: [f64; 3],
+    right: [f64; 3],
+    up: [f64; 3],
+    width: f64,
+    height: f64,
+    /// The size of a point, one metre away.
+    unit: f64,
+}
+
+impl Lens {
+    fn new(camera: &Camera, width: f32, height: f32) -> Lens {
+        let (forward, right, up) = camera.basis();
+        let wide = |v: Vec3| v.map(f64::from);
+        let height = f64::from(height.max(1.0));
+        let unit = 2.0 * (f64::from(camera.field_of_view).to_radians() / 2.0).tan() / height;
+        Lens { eye: wide(camera.eye), forward: wide(forward), right: wide(right), up: wide(up), width: f64::from(width), height, unit }
+    }
+
+    fn ray(&self, x: f32, y: f32) -> [f64; 3] {
+        let (x, y) = ((f64::from(x) - self.width / 2.0) * self.unit, (self.height / 2.0 - f64::from(y)) * self.unit);
+        let ray: [f64; 3] = std::array::from_fn(|i| self.forward[i] + self.right[i] * x + self.up[i] * y);
+        let long = ray.iter().map(|v| v * v).sum::<f64>().sqrt();
+        ray.map(|v| v / long)
+    }
+
+    /// Along the right, up and forward of the camera.
+    fn seen(&self, p: [f64; 3]) -> [f64; 3] {
+        let d: [f64; 3] = std::array::from_fn(|i| p[i] - self.eye[i]);
+        [self.right, self.up, self.forward].map(|a| (0..3).map(|i| a[i] * d[i]).sum())
+    }
+
+    fn place(&self, [x, y, depth]: [f64; 3]) -> [f64; 2] {
+        [self.width / 2.0 + x / depth / self.unit, self.height / 2.0 - y / depth / self.unit]
+    }
+
+    fn point(&self, p: [f64; 3]) -> Option<[f64; 2]> {
+        let seen = self.seen(p);
+        (seen[2] > 0.05).then(|| self.place(seen))
+    }
+
+    /// A line, less what's behind the camera.
+    fn line(&self, a: [f64; 3], b: [f64; 3]) -> Option<[f64; 4]> {
+        const NEAR: f64 = 0.05;
+        let (mut a, mut b) = (self.seen(a), self.seen(b));
+        if a[2] < NEAR && b[2] < NEAR {
+            return None;
+        }
+        if a[2] < NEAR {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if b[2] < NEAR {
+            let t = (a[2] - NEAR) / (a[2] - b[2]);
+            b = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        }
+        let (a, b) = (self.place(a), self.place(b));
+        Some([a[0], a[1], b[0], b[1]])
+    }
+
+    fn drag(&self, held: [f64; 3], from: [f32; 2], to: [f32; 2], upright: bool) -> [f64; 3] {
+        // One drag stays within sight, however flat the floor looks from here.
+        const FAR: f64 = 100.0;
+        if upright {
+            let depth = self.seen(held)[2].max(0.1);
+            let slope = self.up[1].max(0.2);
+            return [0.0, (f64::from(from[1] - to[1]) * self.unit * depth / slope).clamp(-FAR, FAR), 0.0];
+        }
+        let on_floor = |p: [f32; 2]| {
+            let ray = self.ray(p[0], p[1]);
+            let t = (held[1] - self.eye[1]) / ray[1];
+            (t.is_finite() && t > 0.0 && t < FAR * 5.0).then(|| [self.eye[0] + ray[0] * t, self.eye[2] + ray[2] * t])
+        };
+        match (on_floor(from), on_floor(to)) {
+            (Some(a), Some(b)) => [(b[0] - a[0]).clamp(-FAR, FAR), 0.0, (b[1] - a[1]).clamp(-FAR, FAR)],
+            // Level with the eye there's no floor to follow: side to side only.
+            _ => {
+                let across = f64::from(to[0] - from[0]) * self.unit * self.seen(held)[2].max(0.1);
+                [self.right[0] * across, 0.0, self.right[2] * across]
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_in_the_picture_keeps_the_item_under_the_pointer() {
+        let camera = Camera { eye: [2.0, 4.0, 6.0], target: [0.0, 0.5, 0.0], field_of_view: 50.0 };
+        let lens = Lens::new(&camera, 800.0, 600.0);
+        for held in [[0.0, 0.0, 0.0], [1.0, 1.5, -1.0]] {
+            let from = lens.point(held).unwrap();
+            let project = camera.project(held.map(|v: f64| v as f32), 800.0, 600.0).unwrap();
+            assert!((from[0] - f64::from(project[0])).abs() < 0.1 && (from[1] - f64::from(project[1])).abs() < 0.1, "{from:?} {project:?}");
+            let from = from.map(|v| v as f32);
+            let to = [from[0] + 90.0, from[1] - 40.0];
+            let by = lens.drag(held, from, to, false);
+            assert_eq!(by[1], 0.0);
+            let after = lens.point(std::array::from_fn(|i| held[i] + by[i])).unwrap();
+            assert!((after[0] - f64::from(to[0])).abs() < 0.1 && (after[1] - f64::from(to[1])).abs() < 0.1, "{after:?} {to:?}");
+        }
+        let up = lens.drag([0.0; 3], [400.0, 300.0], [400.0, 200.0], true);
+        assert!(up[1] > 0.5 && up[0] == 0.0 && up[2] == 0.0);
+        // Behind the camera there's nothing to draw; partly behind, only what's in front.
+        assert!(lens.line([2.0, 4.0, 8.0], [2.0, 4.0, 9.0]).is_none());
+        assert!(lens.line([0.0, 0.5, 0.0], [2.0, 4.0, 9.0]).unwrap().iter().all(|v| v.is_finite()));
+    }
     use vixen_render::scene3d::cross;
 
     #[test]

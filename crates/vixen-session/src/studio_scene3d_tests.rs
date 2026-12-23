@@ -206,6 +206,34 @@ fn pixel(pixels: &[u8], width: u32, at: [f32; 2]) -> [i32; 3] {
     [pixels[i], pixels[i + 1], pixels[i + 2]].map(i32::from)
 }
 
+/// Placing and arranging are single steps on the shared history, and a row of lights follows a string light for light.
+#[test]
+fn building_is_undone_a_step_at_a_time_and_rows_link_in_order() {
+    let p = Profile::new();
+    let id = p.scene("empty");
+    let made = p.run("preview3d_add", json!({"sceneId": id, "piece": "light_row"}))["result"]["ids"].clone();
+    assert_eq!(p.core.studio_display.history()["undo"][0], "Add Row of Lights");
+    let pixels: Vec<String> = (0..20).map(|i| p.element(&format!("Pixel {i}"))).collect();
+    let string = p.run("element_group", json!({"name": "String", "ids": pixels}))["result"]["id"].clone();
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": made, "action": "link", "elementId": string}));
+    let names = |p: &Profile| -> Vec<Value> { p.get(&id)["lights"].as_array().unwrap().iter().map(|l| l["elementName"].clone()).collect() };
+    assert_eq!((&names(&p)[0], &names(&p)[1], &names(&p)[9]), (&json!("Pixel 0"), &json!("Pixel 2"), &json!("Pixel 18")));
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": [made[3]], "action": "link", "elementId": string}));
+    assert_eq!(names(&p)[3], "String", "one light shows a group's average");
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": made, "action": "link", "elementId": ""}));
+    assert!(names(&p).iter().all(Value::is_null));
+    let before = p.get(&id);
+    p.run("preview3d_arrange", json!({"sceneId": id, "ids": made, "action": "move", "by": [1, 0, 0]}));
+    assert_eq!(p.core.studio_display.history()["undo"][0], "Move 3D Item");
+    assert!(p.get(&id) != before);
+    step(&p.core, false).unwrap();
+    assert_eq!(p.get(&id), before);
+    // Refused whole, and moving nowhere adds no step.
+    assert!(p.try_run("preview3d_arrange", json!({"sceneId": id, "ids": made, "action": "move", "by": [9000, 0, 0]})).is_err());
+    assert_eq!(p.run("preview3d_arrange", json!({"sceneId": id, "ids": made, "action": "move", "by": [0, 0, 0]}))["changed"], false);
+    assert_eq!(p.get(&id), before);
+}
+
 /// S1's proof without the window: engine frames reach an open view, the kitchen's light goes through the archway and
 /// nowhere else, and the scene follows edits, display changes and undo.
 #[test]
@@ -260,6 +288,29 @@ fn an_open_view_follows_frames_edits_and_the_display() {
     // A new element moves every element's place in the frames, and the links follow.
     p.run("element_delete", json!({"id": p.element("Other"), "confirm": true}));
     p.run("element_create", json!({"name": "AAA"}));
+    hub.frame(&states(&p.core, &[(&bulb, Color::rgb(0, 255, 0), 1.0)]), true);
+    assert!(at(kitchen_floor)[1] > 60 && at(kitchen_floor)[0] < 3);
+
+    // A drag shows as it goes, changes nothing, and lets go cleanly.
+    let kitchen = p.get(&id)["objects"][0]["id"].clone();
+    let stored = p.get(&id);
+    view.arranging(&json!({"ids": [kitchen], "action": "move", "by": [-30, 0, 0]})).unwrap();
+    assert_eq!(at(kitchen_floor), [0, 0, 0], "the kitchen is elsewhere");
+    assert_eq!(p.get(&id), stored);
+    view.arranged(false);
+    assert!(at(kitchen_floor)[1] > 60);
+    let picked = view.pick(camera.project(kitchen_floor, W as f32, 400.0).unwrap()[0], camera.project(kitchen_floor, W as f32, 400.0).unwrap()[1], W as f32);
+    assert!(picked["id"].is_string(), "{picked}");
+
+    // Every light on, whatever the show does and whatever is edited, and then the show's again.
+    view.set_all_on(true);
+    let warm = at(kitchen_floor);
+    assert!(warm[0] > 60 && warm[0] > warm[2], "{warm:?}");
+    hub.frame(&states(&p.core, &[(&bulb, Color::rgb(0, 255, 0), 1.0)]), true);
+    p.run("preview3d_add", json!({"sceneId": id, "piece": "ceiling_bulb"}));
+    assert!(at(kitchen_floor)[0] >= warm[0]);
+    p.run("display_undo", json!({}));
+    view.set_all_on(false);
     hub.frame(&states(&p.core, &[(&bulb, Color::rgb(0, 255, 0), 1.0)]), true);
     assert!(at(kitchen_floor)[1] > 60 && at(kitchen_floor)[0] < 3);
 

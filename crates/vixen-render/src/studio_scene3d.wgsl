@@ -103,6 +103,24 @@ fn blocked(index: u32, a: vec3<f32>, b: vec3<f32>) -> bool {
         far = min(far, (-qb + root) / qa);
         return far - near > 1e-4;
     }
+    if (o.shape.x == 3u) {
+        // A gable roof: a box's ends, its underside, and two slopes meeting at the ridge.
+        near = max(near, lo.x);
+        far = min(far, hi.x);
+        var planes = array<vec2<f32>, 3>(vec2<f32>(-1.0, 0.0), vec2<f32>(1.0, 2.0), vec2<f32>(1.0, -2.0));
+        for (var i = 0; i < 3; i++) {
+            let start = dot(planes[i], p.yz) - 1.0;
+            let along = dot(planes[i], d.yz);
+            if (abs(along) < 1e-9) {
+                if (start > 0.0) { return false; }
+            } else if (along > 0.0) {
+                far = min(far, -start / along);
+            } else {
+                near = max(near, -start / along);
+            }
+        }
+        return far - near > 1e-4;
+    }
     near = max(near, max(lo.x, max(lo.y, lo.z)));
     far = min(far, min(hi.x, min(hi.y, hi.z)));
     // Pieces of one wall meet edge to edge, so grazing the seam counts as a hit.

@@ -16,6 +16,8 @@ pub struct Compiled {
     pub cameras: Vec<(String, Camera)>,
     /// `{id, problem}` for each item that was left out or does nothing.
     pub problems: Vec<Value>,
+    /// The ids of openings that go through nothing.
+    pub unused: Vec<String>,
     /// The corners of what there is to look at, the ground and sky apart.
     pub bounds: Option<(Vec3, Vec3)>,
 }
@@ -25,7 +27,7 @@ fn vector(value: &Value) -> Vec3 {
 }
 
 /// The directions of an object's own x, y and z: turned about z, then x, then y.
-fn axes(rotation: Vec3) -> [Vec3; 3] {
+pub(super) fn axes(rotation: Vec3) -> [Vec3; 3] {
     let [(sx, cx), (sy, cy), (sz, cz)] = rotation.map(|d| d.to_radians().sin_cos());
     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|v: Vec3| {
         let v = [v[0] * cz - v[1] * sz, v[0] * sz + v[1] * cz, v[2]];
@@ -104,6 +106,13 @@ impl Compiled {
                 "ground" => solids.push(place([0.0, -half[1], 0.0], half, paint, face::TOP, Shape::Box)),
                 "opening" => openings.push(Opening { id: item["id"].clone(), solid: place([0.0, half[1], 0.0], half, paint, 0, Shape::Box), used: false }),
                 "cylinder" => solids.push(place([0.0, half[1], 0.0], half, paint, 0, Shape::Cylinder)),
+                "roof" => solids.push(place([0.0, half[1], 0.0], half, paint, face::ALL, Shape::Roof)),
+                "tree" => {
+                    // A trunk under a round crown, its paint the leaves'.
+                    let [w, h, d] = half;
+                    solids.push(place([0.0, h * 0.35, 0.0], [w * 0.13, h * 0.35, d * 0.13], linear_rgb([92, 68, 51]), 0, Shape::Cylinder));
+                    solids.push(place([0.0, h * 1.25, 0.0], [w, h * 0.75, d], paint, 0, Shape::Sphere));
+                }
                 "sphere" => solids.push(place([0.0, half[1], 0.0], half, paint, 0, Shape::Sphere)),
                 _ => solids.push(place([0.0, half[1], 0.0], half, paint, face::ALL, Shape::Box)),
             }
@@ -116,6 +125,7 @@ impl Compiled {
         for slab in slabs {
             cut(&slab, &mut openings, &mut solids);
         }
+        let unused: Vec<String> = openings.iter().filter(|o| !o.used).filter_map(|o| o.id.as_str().map(str::to_string)).collect();
         for opening in openings.iter().filter(|o| !o.used) {
             problems.push(json!({"id": opening.id, "problem": "This opening doesn't go through a wall, floor or ceiling, or isn't lined up with it, so it does nothing."}));
         }
@@ -138,7 +148,7 @@ impl Compiled {
             })
             .collect();
         let ambient = scene["ambient"].as_f64().filter(|a| a.is_finite()).unwrap_or(0.15).clamp(0.0, 1.0) as f32;
-        Compiled { layout: Layout { solids, lights, ambient, night_sky: scene["sky"] == "night" }, links, cameras, problems, bounds: around }
+        Compiled { layout: Layout { solids, lights, ambient, night_sky: scene["sky"] == "night" }, links, cameras, problems, unused, bounds: around }
     }
 
     /// A view of everything, from the front, a little above.

@@ -2,7 +2,7 @@
 //! what the window reads and the view that draws into its layer. Light data never crosses to Swift.
 use crate::core::{FfiError, VixenCore};
 use std::sync::Arc;
-use vixen_session::studio_scene3d::{self as scene3d, live::View};
+use vixen_session::studio_scene3d::{self as scene3d, builder, live::View};
 
 #[uniffi::export]
 impl VixenCore {
@@ -35,6 +35,22 @@ impl VixenCore {
         self.inner.studio_display.scene3d.listen(&listener);
         Ok(Arc::new(Studio3dView { view, _listener: listener }))
     }
+}
+
+/// The Add list: `[{id, title, symbol, section, help}]`.
+#[uniffi::export]
+pub fn studio_3d_pieces() -> String {
+    builder::pieces().to_string()
+}
+/// A length as the window shows it, `5' 6"` or `1.68 m`.
+#[uniffi::export]
+pub fn studio_3d_length_text(metres: f64, units: String) -> String {
+    builder::length_text(metres, &units)
+}
+/// What was typed for a length, in metres, or nil.
+#[uniffi::export]
+pub fn studio_3d_parse_length(text: String, units: String) -> Option<f64> {
+    builder::parse_length(&text, &units)
 }
 
 /// Called on the thread that made the change, inside it: hop to the main actor before reading anything.
@@ -94,6 +110,44 @@ impl Studio3dView {
     /// The lights in the picture, for VoiceOver and the keyboard: `[{id, label, x, y, size}]`, points from the top left.
     pub fn light_items(&self, width_pt: f32) -> String {
         self.view.light_items(width_pt).to_string()
+    }
+    /// The scene from above: `{items: [{id, name, kind, group, at, yaw, outline, inside, round, text, label}], bounds, grid, units}`.
+    pub fn plan(&self) -> String {
+        self.view.plan().to_string()
+    }
+    /// Shows what a `preview3d_arrange` with these arguments would do, as a drag goes along: `{ids, guides, text}`.
+    pub fn arranging(&self, arguments_json: String) -> Result<String, FfiError> {
+        let args = serde_json::from_str(&arguments_json).map_err(|e| FfiError::new(e.to_string()))?;
+        self.view.arranging(&args).map(|v| v.to_string()).map_err(FfiError::new)
+    }
+    /// The drag is over: `keep` when its edit comes next.
+    pub fn arranged(&self, keep: bool) {
+        self.view.arranged(keep);
+    }
+    /// `{id, ids}` of what's at a plan point in metres, or null; `under` gives the next one below that item.
+    pub fn pick_plan(&self, x: f64, z: f64, slack: f64, under: Option<String>) -> String {
+        self.view.pick_plan(x, z, slack, under.as_deref()).to_string()
+    }
+    /// `{id, ids, point}` of what's at a point of the picture, or null.
+    pub fn pick(&self, x: f32, y: f32, width_pt: f32) -> String {
+        self.view.pick(x, y, width_pt).to_string()
+    }
+    /// `{lines, knob, stem}` in points, round the selected items.
+    pub fn outlines(&self, ids: Vec<String>, width_pt: f32) -> String {
+        self.view.outlines(&ids, width_pt).to_string()
+    }
+    /// Every light on in warm white while building, or the show's colours again.
+    pub fn set_all_on(&self, on: bool) {
+        self.view.set_all_on(on);
+    }
+    /// Whether all of these items are in the picture.
+    pub fn in_sight(&self, ids: Vec<String>, width_pt: f32) -> bool {
+        self.view.in_sight(&ids, width_pt)
+    }
+    /// Metres `[x, y, z]` for a pointer's movement, with the item held at `held`.
+    pub fn dragged(&self, held: Vec<f64>, from_x: f32, from_y: f32, to_x: f32, to_y: f32, width_pt: f32, upright: bool) -> Vec<f64> {
+        let held = std::array::from_fn(|i| held.get(i).copied().unwrap_or(0.0));
+        self.view.dragged(held, [from_x, from_y], [to_x, to_y], width_pt, upright).to_vec()
     }
     /// A window that comes back on screen asks for a frame.
     pub fn redraw(&self) {

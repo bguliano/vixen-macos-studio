@@ -6,8 +6,8 @@ use uuid::Uuid;
 use vixen_core::TimeSpan;
 use vixen_render::scene3d::{Camera, Model, Renderer3d};
 
-/// What an unlinked picture lights its bulbs with: an ordinary warm bulb.
-const WARM: u32 = vixen_render::rgba(255, 197, 128, 255);
+/// What a picture with every light on lights its bulbs with: an ordinary warm bulb.
+pub(super) const WARM: u32 = vixen_render::rgba(255, 197, 128, 255);
 
 fn point(value: &Value) -> Option<[f32; 3]> {
     let p = value.as_array()?;

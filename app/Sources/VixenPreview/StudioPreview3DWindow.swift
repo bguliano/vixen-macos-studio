@@ -4,13 +4,18 @@ import VixenBridge
 import VixenKit
 
 /// The 3D Preview window: a second way to watch the show, where its lights shine on walls, floors and yards. The 2D previews
-/// stay the main ones. Scenes, linking and the light itself are in Rust (`studio_scene3d.rs`; `studio/PREVIEW-3D-DESIGN.md`).
+/// stay the main ones. Edit Scene adds the Add list and the plan, where a scene is built. Scenes, linking and the light itself are in Rust (`studio_scene3d.rs`; `studio/PREVIEW-3D-DESIGN.md`).
 struct StudioPreview3DWindow: View {
     @Environment(AppModel.self) private var app
     @State private var model = StudioPreview3DModel()
     @State private var showInspector = true
     @State private var naming: Naming?
     @State private var draft = ""
+    /// The plan's share of the height it has with the picture, as last left.
+    @AppStorage("studio.preview3d.planShare") private var planShare = 0.5
+    @State private var height: CGFloat = 560
+    @State private var dividerFrom: CGFloat?
+    private static let (leastPlan, leastPicture): (CGFloat, CGFloat) = (190, 170)
 
     /// What the name alert names.
     private enum Naming: Identifiable {
@@ -42,17 +47,97 @@ struct StudioPreview3DWindow: View {
         Binding(get: { showInspector && model.scene != nil }, set: { if model.scene != nil { showInspector = $0 } })
     }
 
+    private var building: Bool { model.editing && model.scene != nil }
+
+    /// The picture stays the same view whether or not the plan is showing, so its renderer carries on.
     private var picture: some View {
         ZStack {
-            StudioPreview3DCanvasView(model: model) { openView() }
+            HStack(spacing: 0) {
+                if building {
+                    StudioPreview3DAddList(model: model)
+                        .frame(width: 168)
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    if building {
+                        planPane
+                            .frame(minWidth: 320)
+                            .frame(height: planHeight)
+                        divider
+                    }
+                    StudioPreview3DCanvasView(model: model) { openView() }
+                        .frame(minWidth: 320, maxWidth: .infinity, minHeight: Self.leastPicture, maxHeight: .infinity)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            }
             if model.loaded, model.scene == nil {
                 empty
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.background)
             }
         }
-        .frame(minWidth: 420, minHeight: 360)
+        .frame(minWidth: building ? 490 : 420, minHeight: 400)
         .safeAreaInset(edge: .bottom, spacing: 0) { notices }
+    }
+
+    private var planHeight: CGFloat { min(max(height * planShare, Self.leastPlan), max(height - Self.leastPicture - 1, Self.leastPlan)) }
+
+    /// Between the plan and the picture. A split view would open the plan as small as it goes.
+    private var divider: some View {
+        Divider()
+            .overlay {
+                Color.clear
+                    .frame(height: 9)
+                    .contentShape(Rectangle())
+                    .pointerStyle(.rowResize)
+                    .gesture(DragGesture(coordinateSpace: .global).onChanged { drag in
+                        let from = dividerFrom ?? planHeight
+                        dividerFrom = from
+                        planShare = min(max((from + drag.translation.height) / max(height, 1), 0.1), 0.9)
+                    }.onEnded { _ in dividerFrom = nil })
+            }
+            .zIndex(1)
+            .accessibilityElement()
+            .accessibilityLabel("Plan height")
+            .accessibilityValue("\(Int(planShare * 100)) percent")
+            .accessibilityAdjustableAction { direction in planShare = min(max(planShare + (direction == .increment ? 0.1 : -0.1), 0.1), 0.9) }
+    }
+
+    private var planPane: some View {
+        StudioPreview3DPlanView(model: model)
+            .overlay {
+                if model.plan?.items.isEmpty == true {
+                    Text("Click Room to start indoors, or Ground to start outside.")
+                        .foregroundStyle(.secondary)
+                        .padding()
+                        .allowsHitTesting(false)
+                        .environment(\.colorScheme, .dark)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                HStack(spacing: StudioMetrics.spacingS) {
+                    Text(hint)
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button("Show All") { model.planView?.showAll() }
+                        .buttonStyle(.borderless)
+                        .help("Show the whole plan (0)")
+                }
+                .font(.caption)
+                .padding(.horizontal, StudioMetrics.spacingS)
+                .padding(.vertical, StudioMetrics.spacingXS)
+                .background(.bar)
+            }
+    }
+
+    /// What can be done with what's chosen, in a line.
+    private var hint: String {
+        switch (model.selection.isEmpty, model.selectedObjects.count == 1 && model.selection.count == 1) {
+        case (true, _): "From above. Click something to choose it, or drag it."
+        case (_, true): "Drag to move, a white handle to resize, the round one to turn."
+        default: "Drag to move. Double-click one of a group for just that one."
+        }
     }
 
     /// The title, toolbar and what the window listens to.
@@ -137,8 +222,14 @@ struct StudioPreview3DWindow: View {
             Button { model.view?.zoom(factor: 1.25) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
                 .help("Zoom in (+)")
                 .disabled(model.scene == nil)
-            Button { showInspector.toggle() } label: { Label("Lights", systemImage: "sidebar.trailing") }
-                .help(showInspector ? "Hide the light list" : "Show the light list")
+            Toggle(isOn: Binding(get: { model.allOn }, set: { model.allOn = $0 })) { Label("All Lights On", systemImage: "lightbulb.max") }
+                .help(model.allOn ? "Go back to the show's own colours" : "Turn every light on in warm white, to see where they shine")
+                .disabled(model.scene == nil)
+            Toggle(isOn: Binding(get: { model.editing }, set: { model.editing = $0 })) { Label("Edit Scene", systemImage: "pencil.and.ruler") }
+                .help(model.editing ? "Show only the picture" : "Add, move and resize what's in the scene")
+                .disabled(model.scene == nil)
+            Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }
+                .help(showInspector ? "Hide the inspector" : "Show the inspector")
                 .disabled(model.scene == nil)
         }
     }
@@ -164,7 +255,7 @@ struct StudioPreview3DWindow: View {
         ContentUnavailableView {
             Label("No 3D Scenes", systemImage: "cube.transparent")
         } description: {
-            Text("A 3D scene shows how your lights fill a room or a yard while a sequence plays. Start from one of these, then link its lights to your elements. Your previews and sequences don't change.")
+            Text("A 3D scene shows how your lights fill a room or a yard while a sequence plays. Start from one of these, change it to match yours, then link its lights to your elements. Your previews and sequences don't change.")
         } actions: {
             Grid {
                 GridRow {
@@ -194,7 +285,9 @@ struct StudioPreview3DWindow: View {
 
     // MARK: Test hook
 
-    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`;
+    /// `{ "action": "hook", "name": "studio.preview3d", "path": [...] }`: `state`; `create <starter>`; `link <light> <element>`; `edit on|off`; `allon on|off`; `choose <name>...`; `items`; `add <piece>` clicks its row of the Add list;
+    /// `press <item>`, `drag <item> <dx> <dz>` and `handle left|right|back|front|turn <dx> <dz>` post real clicks and drags on the plan, in metres;
+    /// `press3d <item>`, `drag3d <item> <dx> <dy>` and `raise <dy>` do in the picture, in points; `drop <piece> <x> <z>`;
     /// `view <name>|whole`; `ambient <0-1>`; `save <name>`; `undo`; `redo`; `onscreen` keeps the window visible; `appearance`; `picture <name>` writes the
     /// last frame, read back from the layer, as a PNG (needs `VIXEN_PREVIEW_READ_PIXELS`) and answers its mean colour.
     private func installTestHook() {
@@ -212,7 +305,7 @@ struct StudioPreview3DWindow: View {
                 guard args.count >= 3, let light = model.scene?.lights?.first(where: { $0.name == args[1] }) else { return "FAIL no light" }
                 let wanted = args.dropFirst(2).joined(separator: " ")
                 guard let element = await model.elements(matching: wanted)?.items.first(where: { $0.name == wanted }) else { return "FAIL no element \(wanted)" }
-                await model.link(light: light.id, to: element.id)
+                await model.link(lights: [light.id], to: element.id)
                 return model.notice.map { "FAIL \($0)" } ?? "linked"
             case "view":
                 if rest == "whole" { model.goTo(view: nil); return "whole" }
@@ -225,6 +318,40 @@ struct StudioPreview3DWindow: View {
             case "save":
                 await model.saveView(name: rest)
                 return model.notice.map { "FAIL \($0)" } ?? "saved"
+            case "edit":
+                model.editing = rest != "off"
+                return rest
+            case "choose":
+                let ids = (model.plan?.items ?? []).filter { args.dropFirst().contains($0.name) }.map(\.id)
+                model.selection = Set(ids)
+                return ids.count == args.count - 1 ? "\(ids.count)" : "FAIL found \(ids.count)"
+            case "items":
+                return (model.plan?.items ?? []).map { "\($0.name)@\(String(format: "%.2f,%.2f", $0.at[0], $0.at[1]))[\($0.text)]\(model.selection.contains($0.id) ? "*" : "")" }.joined(separator: " | ")
+            case "add":
+                // A real click on that row of the Add list. SwiftUI's rows aren't in the in-process accessibility tree.
+                guard let row = model.addRows[rest], let window = model.canvas?.window, let content = window.contentView else { return "FAIL no row \(rest)" }
+                let at = content.convert(NSPoint(x: row.midX, y: content.isFlipped ? row.midY : content.bounds.height - row.midY), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+                    NSApp.postEvent(event, atStart: false)
+                }
+                let before = model.plan?.items.count
+                for _ in 0..<40 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if model.plan?.items.count != before { return "added" }
+                }
+                return "FAIL nothing was added: \(model.notice ?? "no notice")"
+            case "drag", "handle", "drag3d", "raise", "press", "press3d":
+                return await pointer(args)
+            case "drop":
+                // A piece from the Add list let go at a place on the plan. The drag itself belongs to the window server.
+                guard args.count == 4, let x = Double(args[2]), let z = Double(args[3]), let plan = model.planView else { return "FAIL drop <piece> <x> <z>" }
+                plan.drop(piece: args[1], at: plan.place([x, z]))
+                return "dropped"
+            case "allon":
+                model.allOn = rest != "off"
+                return rest
             case "undo", "redo":
                 guard let canvas = model.canvas else { return "FAIL no canvas" }
                 let redo = args.first == "redo"
@@ -267,148 +394,107 @@ struct StudioPreview3DWindow: View {
             }
         }
     }
-}
 
-/// The scene's room light and its lights, each with the element it shows.
-private struct StudioPreview3DInspector: View {
-    let model: StudioPreview3DModel
-    @State private var ambient = 0.0
-    @State private var adjusting = false
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Form {
-            if let scene = model.scene {
-                Section("Room Light") {
-                    Slider(value: $ambient, in: 0...1) {
-                        Text("With every light off")
-                    } minimumValueLabel: {
-                        Image(systemName: "moon").accessibilityLabel("Dark")
-                    } maximumValueLabel: {
-                        Image(systemName: "sun.max").accessibilityLabel("Bright")
-                    } onEditingChanged: { editing in
-                        adjusting = editing
-                        if !editing { Task { await model.set(ambient: ambient) } }
-                    }
-                    .labelsHidden()
-                    .accessibilityLabel("Room light with every light off")
-                    .help("How bright the scene is with every light off")
-                    .onChange(of: ambient) { if adjusting { model.view?.previewAmbient(ambient: Float(ambient)) } }
-                    Toggle("Night sky", isOn: Binding(get: { scene.sky == "night" }, set: { on in Task { await model.set(nightSky: on) } }))
-                }
-                .disabled(model.readOnly)
-                Section {
-                    ForEach(scene.lights ?? []) { light in
-                        StudioPreview3DLightRow(light: light, model: model)
-                    }
-                    if scene.lights?.isEmpty != false {
-                        Text("This scene has no lights yet.").foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Lights")
-                } footer: {
-                    Text("Each light shows the live colour of the element you link it to, in every sequence, whenever Live Output is on. The glow is an approximation, not a measurement of real brightness.")
-                }
-                if !scene.problems.isEmpty {
-                    Section("Needs Attention") {
-                        ForEach(Array(scene.problems.enumerated()), id: \.offset) { _, item in
-                            Label(item.problem, systemImage: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
-                        }
-                    }
-                }
-            }
+    /// Posts the mouse events of a click or drag to the canvas, through the window, so hit testing and all are real.
+    private func pointer(_ args: [String]) async -> String {
+        let numbers = args.compactMap(Double.init)
+        let (dx, dy) = numbers.count == 2 ? (numbers[0], numbers[1]) : (0, numbers.last ?? 0)
+        let item = model.plan?.items.first { args.count > 1 && $0.name == args[1] }
+        let canvas: NSView
+        var from: NSPoint
+        var to: NSPoint
+        switch args[0] {
+        case "drag", "press":
+            guard let plan = model.planView, let item else { return "FAIL no item" }
+            canvas = plan
+            // A room by its back left corner, clear of what's in it.
+            let at = item.kind == "room" ? [item.outline[0][0] + 0.35, item.outline[0][1] + 0.35] : item.at
+            from = plan.place(at)
+            to = plan.place([at[0] + dx, at[1] + dy])
+        case "handle":
+            guard let plan = model.planView, args.count > 1, let handle = plan.handles().first(where: { args[1] == "turn" ? $0.edges == nil : $0.edges == [args[1]] }) else { return "FAIL no handle" }
+            canvas = plan
+            let (a, b) = (plan.place([0, 0]), plan.place([dx, dy]))
+            from = handle.point
+            to = NSPoint(x: from.x + b.x - a.x, y: from.y + b.y - a.y)
+        case "raise":
+            guard let picture = model.canvas, let knob = picture.overlay.knob else { return "FAIL no knob" }
+            canvas = picture
+            from = knob
+            to = NSPoint(x: knob.x, y: knob.y - dy)
+        default:
+            guard let picture = model.canvas, let item, let text = model.view?.outlines(ids: [item.id], widthPt: Float(picture.bounds.width)),
+                  let lines = try? JSONDecoder().decode(StudioPreview3DOverlay.Outlines.self, from: Data(text.utf8)).lines, !lines.isEmpty else { return "FAIL no item" }
+            canvas = picture
+            let n = CGFloat(lines.count * 2)
+            from = lines.reduce(NSPoint.zero) { NSPoint(x: $0.x + ($1[0] + $1[2]) / n, y: $0.y + ($1[1] + $1[3]) / n) }
+            to = NSPoint(x: from.x + dx, y: from.y + dy)
         }
-        .formStyle(.grouped)
-        .onAppear { ambient = model.scene?.ambient ?? 0 }
-        .onChange(of: colorScheme, initial: true) { model.inspectorScheme = colorScheme == .dark ? "dark" : "light" }
-        .onChange(of: model.scene) { if !adjusting { ambient = model.scene?.ambient ?? 0 } }
-    }
-}
-
-private struct StudioPreview3DLightRow: View {
-    let light: Studio3DScene.Light
-    let model: StudioPreview3DModel
-    @State private var picking = false
-
-    private var link: String {
-        light.elementName ?? (light.elementId == nil ? "Not linked" : "Element is gone")
-    }
-
-    var body: some View {
-        LabeledContent {
-            Button { picking = true } label: {
-                Text(link)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .help(light.elementName.map { "Shows the colour of \($0). Click to change." } ?? "Choose the element or group whose colour it shows")
-            .accessibilityLabel("Link \(light.name): \(link)")
-            .disabled(model.readOnly)
-            .popover(isPresented: $picking, arrowEdge: .leading) {
-                StudioPreview3DElementPicker(light: light, model: model) { picking = false }
-            }
-        } label: {
-            Text(light.name)
-                .fontWeight(model.selectedLight == light.id ? .semibold : .regular)
-                .foregroundStyle(model.selectedLight == light.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+        guard let window = canvas.window else { return "FAIL no window" }
+        guard canvas.bounds.contains(from) else { return "FAIL \(from) is out of sight" }
+        (from, to) = (canvas.convert(from, to: nil), canvas.convert(to, to: nil))
+        var events: [(NSEvent.EventType, NSPoint)] = [(.leftMouseDown, from)]
+        if from != to { events += (1...6).map { (.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * CGFloat($0) / 6, y: from.y + (to.y - from.y) * CGFloat($0) / 6)) } }
+        events.append((.leftMouseUp, to))
+        for (type, p) in events {
+            guard let event = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .milliseconds(25))
         }
+        try? await Task.sleep(for: .milliseconds(500))
+        return (model.notice.map { "FAIL \($0)" }) ?? "done"
     }
 }
 
-/// Finds an element or group by name. Rust searches; at most 100 rows come back.
-private struct StudioPreview3DElementPicker: View {
-    let light: Studio3DScene.Light
+/// Everything that can go in a scene. A click puts it where it makes sense; dragging it onto the plan puts it there.
+private struct StudioPreview3DAddList: View {
     let model: StudioPreview3DModel
-    let done: () -> Void
-    @State private var search = ""
-    @State private var found: Studio3DElements?
-    @FocusState private var searching: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: StudioMetrics.spacingS) {
-            Text("Link \(light.name)").font(.headline)
-            TextField("Search elements and groups", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .focused($searching)
-                .onSubmit { if let first = found?.items.first { choose(first.id) } }
-            List(found?.items ?? []) { element in
-                Button { choose(element.id) } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(element.name).lineLimit(1)
-                            Text([element.parent, element.lights == 1 ? "1 light" : "\(element.lights.formatted()) lights"].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if element.id == light.elementId { Image(systemName: "checkmark").accessibilityLabel("Linked") }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .overlay {
-                if let found, found.items.isEmpty { Text("Nothing matches").foregroundStyle(.secondary) }
-            }
-            HStack {
-                if let found, found.total > found.items.count {
-                    Text("Showing \(found.items.count) of \(found.total.formatted()). Search to narrow it down.")
-                        .font(.caption)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(sections, id: \.0) { title, pieces in
+                    Text(title)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .padding(.top, StudioMetrics.spacingS)
+                        .padding(.leading, StudioMetrics.spacingS)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(pieces) { piece in
+                        Button { Task { await model.add(piece: piece.id) } } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: piece.symbol).frame(width: 20)
+                                Text(piece.title).lineLimit(1)
+                            }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, StudioMetrics.spacingS)
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.accessoryBar)
+                        .help(piece.help)
+                        .accessibilityLabel("Add \(piece.title)")
+                        .draggable(StudioPreview3DPlan.dragPrefix + piece.id)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { if UITestHarness.isActive { model.addRows[piece.id] = $0 } }
+                    }
                 }
-                Spacer()
-                if light.elementId != nil { Button("Unlink") { choose(nil) } }
             }
+            .padding(.horizontal, StudioMetrics.spacingXS)
+            .padding(.bottom, StudioMetrics.spacingS)
         }
-        .padding(StudioMetrics.spacingM)
-        .frame(width: 320, height: 360)
-        .task(id: search) { found = await model.elements(matching: search) }
-        .onAppear { searching = true }
+        // The system draws a scroll view a little past its own edges, which at the window's smallest is past the window's.
+        .padding(.vertical, 6)
+        .disabled(model.readOnly)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Add to the scene")
     }
 
-    private func choose(_ element: String?) {
-        done()
-        Task { await model.link(light: light.id, to: element) }
+    private var sections: [(String, [Studio3DPiece])] {
+        var out: [(String, [Studio3DPiece])] = []
+        for piece in StudioPreview3DModel.pieces {
+            if out.last?.0 == piece.section { out[out.count - 1].1.append(piece) } else { out.append((piece.section, [piece])) }
+        }
+        return out
     }
 }

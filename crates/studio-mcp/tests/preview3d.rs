@@ -121,6 +121,21 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
         call!("display_undo", json!({}));
     }
 
+    // Building as the window does: a third room beside the others, joined on, and its light. Each is one step to undo.
+    let add = |try_call: &mut dyn FnMut(&str, Value) -> Result<Value, String>, args: Value| try_call("preview3d_add", args).unwrap()["result"]["ids"].clone();
+    let room = add(&mut try_call, json!({"sceneId": scene, "piece": "room"}));
+    let door = add(&mut try_call, json!({"sceneId": scene, "piece": "doorway", "near": room[0]}));
+    add(&mut try_call, json!({"sceneId": scene, "piece": "ceiling_bulb", "near": room[0]}));
+    call!("preview3d_arrange", json!({"sceneId": scene, "ids": room, "action": "resize", "edges": ["front"], "by": [0, 0, 1], "snap": 0.1}));
+    let built = call!("preview3d_get", json!({"sceneId": scene}));
+    assert_eq!((built["problems"].clone(), built["lights"].as_array().unwrap().len()), (json!([]), 6));
+    assert!(built["objects"].as_array().unwrap().iter().any(|o| o["id"] == door[0] && o["kind"] == "opening"));
+    assert!(try_call("preview3d_arrange", json!({"sceneId": scene, "ids": room, "action": "resize"})).is_err());
+    for _ in 0..4 {
+        call!("display_undo", json!({}));
+    }
+    assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["objects"], got["objects"]);
+
     assert!(try_call("preview3d_edit", json!({"sceneId": scene, "lights": [{"brightness": 900}]})).unwrap_err().contains("brightness"));
     call!("display_undo", json!({}));
     assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 0);

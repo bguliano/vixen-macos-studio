@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
+#[path = "studio_scene3d_builder.rs"]
+pub mod builder;
 #[path = "studio_scene3d_frame.rs"]
 pub mod frame;
 #[path = "studio_scene3d_geometry.rs"]
@@ -29,12 +31,12 @@ const VERSION: u64 = 1;
 const MAX_SCENES: usize = 50;
 const MAX_ITEMS: usize = 5000;
 
-pub const OBJECT_KINDS: [&str; 9] = ["room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere"];
+pub const OBJECT_KINDS: [&str; 11] = ["room", "wall", "floor", "ceiling", "ground", "opening", "box", "cylinder", "sphere", "roof", "tree"];
 pub const ROOM_PARTS: [&str; 6] = ["left", "right", "back", "front", "floor", "ceiling"];
 /// The three lists of a scene, with what one of each is called.
 const LISTS: [(&str, &str); 3] = [("objects", "object"), ("lights", "light"), ("cameras", "camera")];
 
-pub const COMMANDS: [&str; 4] = ["preview3d_create", "preview3d_settings", "preview3d_edit", "preview3d_delete"];
+pub const COMMANDS: [&str; 6] = ["preview3d_create", "preview3d_settings", "preview3d_edit", "preview3d_delete", "preview3d_add", "preview3d_arrange"];
 
 pub fn is_command(command: &str) -> bool {
     COMMANDS.contains(&command)
@@ -47,6 +49,7 @@ pub fn label(command: &str, args: &Value) -> &'static str {
         "preview3d_create" => "Add 3D Scene",
         "preview3d_delete" => "Delete 3D Scene",
         "preview3d_settings" => "Change 3D Scene",
+        "preview3d_add" | "preview3d_arrange" => builder::label(command, args),
         _ if given("cameras") && !given("objects") && !given("lights") => "Save 3D View",
         _ if given("lights")
             && !given("objects")
@@ -212,6 +215,7 @@ pub(crate) fn check_item(list: &str, item: &Value) -> Result<(), String> {
     text(item, "name")?;
     vector(&item["position"], "position", -1000.0, 1000.0)?;
     let optional = |key: &str, check: &dyn Fn(&Value) -> Result<(), String>| object.get(key).map_or(Ok(()), check);
+    optional("group", &|v| v.as_str().map(|_| ()).ok_or("group must be a string".into()))?;
     match list {
         "objects" => {
             let kind = item["kind"].as_str().filter(|k| OBJECT_KINDS.contains(k)).ok_or(format!("kind must be one of {}", OBJECT_KINDS.join(", ")))?;
@@ -255,6 +259,8 @@ fn defaults(list: &str, item: &Map<String, Value>) -> Value {
                 "opening" => ("Doorway", [0.9, 2.05, 0.5], "#D9D2C5"),
                 "cylinder" => ("Cylinder", [0.5, 1.0, 0.5], "#A8A29A"),
                 "sphere" => ("Ball", [0.5, 0.5, 0.5], "#A8A29A"),
+                "roof" => ("Roof", [5.0, 1.3, 5.0], "#4A4442"),
+                "tree" => ("Tree", [2.4, 3.6, 2.4], "#3E5A34"),
                 _ => ("Box", [1.0, 1.0, 1.0], "#A8A29A"),
             };
             json!({"kind": kind, "name": name, "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "size": size, "color": color})
@@ -309,8 +315,15 @@ pub(crate) fn edit(core: &AppCore, library: &Library, command: &str, args: &Valu
                 scene[key] = value.clone();
             }
         }
-    } else {
+    } else if command == "preview3d_edit" {
         edit_items(core, scene, args, &mut result)?;
+    } else {
+        let done = match command {
+            "preview3d_add" => builder::add(scene, args)?,
+            _ if args["action"] == "link" => builder::link(core, scene, args)?,
+            _ => builder::arrange(scene, args)?,
+        };
+        result["ids"] = done["ids"].clone();
     }
     if next.scenes()[index] == library.scenes()[index] {
         return Ok((result, None));
@@ -474,21 +487,22 @@ pub fn tools() -> Vec<Value> {
     let string = json!({"type":"string","minLength":1,"maxLength":256});
     let color = json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"});
     let object = json!({"type":"object","additionalProperties":false,"properties":{
-        "id":string,"name":string,"kind":{"type":"string","enum":OBJECT_KINDS},
+        "id":string,"name":string,"group":string,"kind":{"type":"string","enum":OBJECT_KINDS},
         "position":point("middle of the base; the walking surface for floor and ground"),"rotation":point("degrees about x, y and z; y turns it on the spot"),"size":point("width (x), height (y), depth (z); a room's inside"),
         "color":color,"floorColor":color,"ceilingColor":color,"without":{"type":"array","items":{"type":"string","enum":ROOM_PARTS},"maxItems":6}}});
     let light = json!({"type":"object","additionalProperties":false,"properties":{
-        "id":string,"name":string,"position":point("middle of the bulb"),"radius":{"type":"number","minimum":0.005,"maximum":2},
+        "id":string,"name":string,"group":string,"position":point("middle of the bulb"),"radius":{"type":"number","minimum":0.005,"maximum":2},
         "brightness":{"type":"number","minimum":0,"maximum":50,"description":"1 is about an ordinary room bulb; 0.05 a string light"},"elementId":{"type":"string","maxLength":64,"description":"element or group whose live colour it shows; empty unlinks"}}});
     let camera = json!({"type":"object","additionalProperties":false,"properties":{
         "id":string,"name":string,"position":point("where the viewer's eye is"),"target":point("what they look at"),"fieldOfView":{"type":"number","minimum":10,"maximum":120}}});
     vec![
         ("preview3d_create","Add a scene to the 3D preview, a second way of watching the show in which lights shine on walls, floors and yards; the 2D previews stay as they are. starter: two_rooms (default; four kitchen ceiling bulbs, a living room lamp, an archway between), one_room, house (outside at night, with a yard) or empty. Its lights aren't linked: link them to elements with preview3d_edit. Scenes are kept in a file of Studio's own, which regular Vixen ignores. Metres, y up.",json!({"name":string,"starter":{"type":"string","enum":starters::NAMES},"units":{"type":"string","enum":["feet","metres"]}}),vec![],false),
         ("preview3d_settings","Change a 3D scene: its name, units (what the window shows lengths in; tools always use metres), ambient (the light there is with every bulb off, 0 dark to 1 bright) or sky (none or night).",json!({"sceneId":string,"name":string,"units":{"type":"string","enum":["feet","metres"]},"ambient":{"type":"number","minimum":0,"maximum":1},"sky":{"type":"string","enum":["none","night"]}}),vec!["sceneId"],false),
-        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. Lengths in metres, position the middle of an object's base. Everything is checked first; one bad item changes nothing.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
+        ("preview3d_edit","Add, change and remove a 3D scene's objects, lights and saved cameras in one undo step. An item with an id changes only the fields given; one without is added, with sensible defaults. Objects: room (walls, floor and ceiling in one; without leaves parts out: left is -x, back is -z), wall, floor, ceiling, ground, box, cylinder, sphere, roof (a gable, its ridge along x), tree, and opening (a doorway, window or archway), which cuts through every room, wall, floor or ceiling it overlaps and lets light through; nothing ties a scene to rooms or a house. A light with an elementId shows that element's live colour (a group's average), in every sequence, with no patching. Lengths in metres, position the middle of an object's base. Items with the same group are picked and moved together in the window. Everything is checked first; one bad item changes nothing. preview3d_add and preview3d_arrange place, snap and line things up for you.",json!({"sceneId":string,"objects":{"type":"array","items":object,"maxItems":1000},"lights":{"type":"array","items":light,"maxItems":1000},"cameras":{"type":"array","items":camera,"maxItems":100},"remove":{"type":"array","items":string,"maxItems":1000,"description":"ids of any objects, lights or cameras"}}),vec!["sceneId"],false),
         ("preview3d_delete","Delete a 3D scene. Undo brings it back. Requires explicit confirmation.",json!({"sceneId":string,"confirm":{"type":"boolean"}}),vec!["sceneId","confirm"],true),
     ]
     .into_iter()
+    .chain(builder::tools(&string, point))
     .map(|(name, description, mut properties, required, destructive)| {
         properties["expectedRevision"] = json!({"type":"integer","minimum":0});
         json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":destructive,"openWorldHint":false}})
