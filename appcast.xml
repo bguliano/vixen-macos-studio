@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 21</title>
+      <pubDate>Thu, 24 Dec 2026 02:32:59 GMT</pubDate>
+      <sparkle:version>9036</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 21</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.21</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B177: Agent Chat tells what&amp;#x27;s open, shows pictures, undoes a reply&amp;#x27;s changes and reopens past chats (2363665fc)&lt;/li&gt;&lt;li&gt;effect_curve_from_points: curves from timed points, smooth, stepped or hit-and-decay (f400c1127)&lt;/li&gt;&lt;li&gt;render_analyze: does the motion flow, and what each kick adds to brightness (c682db73d)&lt;/li&gt;&lt;li&gt;Backlog B176: Agent Chat, chat with an AI agent inside Studio over ACP (2ace619a0)&lt;/li&gt;&lt;li&gt;Upstream VIX-4065: one merged property descriptor, no behaviour to port (67c1758a5)&lt;/li&gt;&lt;li&gt;VIX-4065 Share one merged property descriptor (45fe2f211)&lt;/li&gt;&lt;li&gt;Backlog B173: UI checks say when text recognition is down (205de2355)&lt;/li&gt;&lt;li&gt;Backlog B172: 3D Preview, stage S5: import a scanned room (f6a1bf78d)&lt;/li&gt;&lt;li&gt;Backlog B171: 3D Preview: no dark dashes in a room&amp;#x27;s corners (047b1ea57)&lt;/li&gt;&lt;li&gt;Backlog B170: the 3D Preview check looks at several moments of the song (c34c72921)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.21/Vixen-Studio-3.13.4-studio-alpha.21.zip" sparkle:edSignature="nY5roTiBoOasGojEOyeJy3ZwE/QP5lM9A3cX61hkPCDCaY3JL76eNO21YlY8jBjZQL5xi/OfRow6zaL09hp6Bw==" length="52820525" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 20</title>
       <pubDate>Wed, 23 Dec 2026 04:47:09 GMT</pubDate>
       <sparkle:version>9023</sparkle:version>
