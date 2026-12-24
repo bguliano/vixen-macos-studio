@@ -49,8 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppHooks.openFiles?(urls)
     }
 
-    // STUDIO-BEGIN plugins-shutdown: stop every plugin process when Studio quits
+    // STUDIO-BEGIN plugins-shutdown: stop every plugin process, and Agent Chat's agent, when Studio quits
     func applicationWillTerminate(_ notification: Notification) {
+        studioChatShutdown()
         studioPluginsShutdown()
     }
     // STUDIO-END plugins-shutdown

@@ -37,6 +37,20 @@ public struct AdministrationScene: Scene {
             AdministrationCommands(admin: admin, state: MenuState(admin: admin))
         }
 
+        // STUDIO-BEGIN agent-chat-window: chat with an AI agent that changes the open show (studio/AGENT-CHAT-DESIGN.md)
+        Window("Agent Chat", id: WindowID.studioAgentChat) {
+            StudioAgentChatWindow()
+                .environment(admin)
+                .studioAppearance()
+        }
+        .defaultSize(width: 460, height: 720)
+        .defaultPosition(.trailing)
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .keyboardShortcut("a", modifiers: [.command, .control])
+        // STUDIO-END agent-chat-window
+
         Settings {
             StudioSettingsView() // STUDIO: Studio's tabbed Settings, with Vixen's options as the Engine tab
                 .environment(admin)

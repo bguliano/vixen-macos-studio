@@ -3,6 +3,10 @@
   "file": "app/Sources/VixenAdmin/SmallWindows.swift",
   "hash": "3cbabf3c31db6ca7"
  },
+ "block:agent-chat-window": {
+  "file": "app/Sources/VixenAdmin/AdministrationScene.swift",
+  "hash": "266d0684118fcd46"
+ },
  "block:agent-flash": {
   "file": "crates/vixen-ffi/src/timeline.rs",
   "hash": "2eae4df753899dca"
@@ -74,6 +78,10 @@
  "block:build-tags-undo": {
   "file": "crates/vixen-session/src/undo.rs",
   "hash": "ee4d83e6fc4c165b"
+ },
+ "block:chat-lock-entry": {
+  "file": "Cargo.lock",
+  "hash": "76296d9f285d46b0"
  },
  "block:coarse-fine-always-live": {
   "file": "app/Sources/VixenDialogs/FilterSheets.swift",
@@ -493,7 +501,7 @@
  },
  "block:plugins-shutdown": {
   "file": "app/Sources/VixenApp/VixenApp.swift",
-  "hash": "857d07c643198b8f"
+  "hash": "7756256d1a44d15d"
  },
  "block:plugins-store-config": {
   "file": "crates/vixen-session/src/dialogs/store.rs",
@@ -895,6 +903,10 @@
   "file": "Cargo.lock",
   "hash": "e45ea5646186e6bc"
  },
+ "line:Cargo.lock:e73c824416bab61c": {
+  "file": "Cargo.lock",
+  "hash": "e73c824416bab61c"
+ },
  "line:Cargo.lock:ea365013a34562c4": {
   "file": "Cargo.lock",
   "hash": "ea365013a34562c4"
@@ -902,6 +914,10 @@
  "line:Cargo.toml:230f6039ffff686f": {
   "file": "Cargo.toml",
   "hash": "230f6039ffff686f"
+ },
+ "line:Cargo.toml:4ee5c998ac94602b": {
+  "file": "Cargo.toml",
+  "hash": "4ee5c998ac94602b"
  },
  "line:Cargo.toml:83431c5fc24abc71": {
   "file": "Cargo.toml",
@@ -939,6 +955,10 @@
   "file": "app/Sources/VixenAdmin/AdminModel.swift",
   "hash": "4be54dbaa4dcf5c9"
  },
+ "line:app/Sources/VixenAdmin/AdminModel.swift:4f610642fc5a5060": {
+  "file": "app/Sources/VixenAdmin/AdminModel.swift",
+  "hash": "4f610642fc5a5060"
+ },
  "line:app/Sources/VixenAdmin/AdminModel.swift:513060f03030b238": {
   "file": "app/Sources/VixenAdmin/AdminModel.swift",
   "hash": "513060f03030b238"
@@ -954,10 +974,6 @@
  "line:app/Sources/VixenAdmin/AdminModel.swift:9c965e5f2bffb967": {
   "file": "app/Sources/VixenAdmin/AdminModel.swift",
   "hash": "9c965e5f2bffb967"
- },
- "line:app/Sources/VixenAdmin/AdminModel.swift:a9cd1a69b4407d12": {
-  "file": "app/Sources/VixenAdmin/AdminModel.swift",
-  "hash": "a9cd1a69b4407d12"
  },
  "line:app/Sources/VixenAdmin/AdministrationCommands.swift:14a0a69bfbff0862": {
   "file": "app/Sources/VixenAdmin/AdministrationCommands.swift",
@@ -1398,6 +1414,10 @@
  "line:app/Sources/VixenKit/UITestHarness.swift:ff2bb74b7c228e36": {
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "ff2bb74b7c228e36"
+ },
+ "line:app/Sources/VixenKit/WindowID.swift:78b78a07311c3ecd": {
+  "file": "app/Sources/VixenKit/WindowID.swift",
+  "hash": "78b78a07311c3ecd"
  },
  "line:app/Sources/VixenKit/WindowID.swift:99cf77b38dd11867": {
   "file": "app/Sources/VixenKit/WindowID.swift",
@@ -2163,6 +2183,10 @@
   "file": "crates/vixen-ffi/Cargo.toml",
   "hash": "5148ba7228e2664a"
  },
+ "line:crates/vixen-ffi/Cargo.toml:9ed9b12adefb58be": {
+  "file": "crates/vixen-ffi/Cargo.toml",
+  "hash": "9ed9b12adefb58be"
+ },
  "line:crates/vixen-ffi/Cargo.toml:aad71a28b7bfa14e": {
   "file": "crates/vixen-ffi/Cargo.toml",
   "hash": "aad71a28b7bfa14e"
@@ -2230,6 +2254,10 @@
  "line:crates/vixen-ffi/src/lib.rs:d1100fa74313d8ae": {
   "file": "crates/vixen-ffi/src/lib.rs",
   "hash": "d1100fa74313d8ae"
+ },
+ "line:crates/vixen-ffi/src/lib.rs:d4ad0172f43763f6": {
+  "file": "crates/vixen-ffi/src/lib.rs",
+  "hash": "d4ad0172f43763f6"
  },
  "line:crates/vixen-ffi/src/marks.rs:0b02a6fb1052dbce": {
   "file": "crates/vixen-ffi/src/marks.rs",

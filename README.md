@@ -13,7 +13,7 @@ modern Mac design and workflows, and lets AI agents operate it through MCP.
 | Interface | Matches Windows Vixen's layout | Redesigned for macOS: one show window, sidebars, inspectors, native toolbars |
 | Workflows | Same as Windows Vixen | Reworked where Vixen's are confusing or slow |
 | Show files | Vixen 3.13 format | The same format: shows move freely between both apps and Windows Vixen |
-| AI agents | — | Full control through a built-in MCP server |
+| AI agents | — | Full control through a built-in MCP server, and a chat window for Claude, Codex or any [ACP](https://agentclientprotocol.com) agent |
 | Plugins | — | Add controller types (any light or protocol), agent tools and menu commands in any language: [docs/plugins](docs/plugins/README.md) |
 
 Both apps can be installed side by side.

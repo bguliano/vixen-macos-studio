@@ -1917,6 +1917,17 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
+# STUDIO-BEGIN chat-lock-entry: generated Agent Chat crate entry
+[[package]]
+name = "studio-chat"
+version = "3.13.4"
+dependencies = [
+ "libc",
+ "serde_json",
+ "studio-plugins",
+]
+# STUDIO-END chat-lock-entry
+
 # STUDIO-BEGIN mcp-lock-dependency: generated local MCP crate dependency entry
 [[package]]
 name = "studio-mcp"
@@ -2570,6 +2581,7 @@ version = "3.13.4"
 dependencies = [
  "parking_lot",
  "serde_json", # STUDIO: Studio command JSON boundary
+ "studio-chat", # STUDIO: Agent Chat
  "studio-mcp", # STUDIO: in-app local MCP transport
  "studio-plugins", # STUDIO: plugin host for Settings ▸ Plugins
  "thiserror 2.0.21",

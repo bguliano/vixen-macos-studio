@@ -146,8 +146,8 @@ struct StudioAgentSettings: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            Section("Connect an Agent") {
-                Text("Point any MCP client at the helper inside Studio, with your show folder:")
+            Section("Connect Another App’s Agent") {
+                Text("To chat inside Vixen Studio, choose Window ▸ Agent Chat; it needs none of this. To use an agent in another app, point its MCP client at the helper inside Studio, with your show folder:")
                     .font(.callout)
                 Text(connectCommand)
                     .font(.system(.caption, design: .monospaced))

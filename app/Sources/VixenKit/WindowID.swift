@@ -12,6 +12,7 @@ public enum WindowID {
     public static let previewSetup = "preview-setup"
     public static let livePreview = "live-preview"
     public static let studioPreview3D = "studio-preview-3d" // STUDIO: the 3D Preview window
+    public static let studioAgentChat = "studio-agent-chat" // STUDIO: the Agent Chat window
     public static let sequencer = "sequencer"
     public static let about = "about"
     public static let releaseNotes = "release-notes"

@@ -1,5 +1,7 @@
 # Connect agents to Vixen Studio
 
+To chat with an agent inside Studio, open Window ▸ Agent Chat (⌃⌘A): it finds or installs the agent and connects it, with none of the setup below ([design](AGENT-CHAT-DESIGN.md)). The rest of this page is for agents running in other apps.
+
 Use the bridge inside the installed app bundle, Contents/Helpers/vixen-studio-mcp. During development the admitted build produces target/build-mcp/Vixen.app/Contents/Helpers/vixen-studio-mcp; focused tests also build target/debug/vixen-studio-mcp.
 
 Use absolute executable/profile paths. The profile must be writable and must not be the original archive. Prefer opening that profile in Studio first: agents then share its live sessions and undo. Without the app, the bridge takes the profile lock and runs muted headless, serving that session to later bridges and scripts on the profile (see Scripts). Unsaved headless edits disappear on disconnect: explicitly save first. Existing broken socket endpoints or profile locks fail closed; investigate rather than blindly deleting them.

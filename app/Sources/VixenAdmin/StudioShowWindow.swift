@@ -257,6 +257,12 @@ struct StudioShowWindow: View {
             StudioAgentStatusButton(activity: agents)
         }
         ToolbarItem(placement: .primaryAction) {
+            Button { openWindow(id: WindowID.studioAgentChat) } label: {
+                Label("Agent Chat", systemImage: "bubble.left.and.text.bubble.right")
+            }
+            .help("Ask an AI agent for changes to your show (⌃⌘A)")
+        }
+        ToolbarItem(placement: .primaryAction) {
             StudioLiveOutputToggle()
         }
     }
