@@ -25,8 +25,13 @@ pub struct WindowChrome {
     pub render_help: String,
 }
 
+/// The song's file name, when the sequence has audio.
+pub fn song_file(s: &SequenceSession) -> Option<String> {
+    s.document().media.first().map(|m| m.file_name.clone()).filter(|n| !n.trim().is_empty())
+}
+
 pub fn window_chrome(s: &SequenceSession, media_dir: &Path) -> WindowChrome {
-    let song = s.document().media.first().map(|m| m.file_name.clone()).filter(|n| !n.trim().is_empty());
+    let song = song_file(s);
     let song_missing = song.as_ref().is_some_and(|n| !media_dir.join(n).is_file());
     let subtitle = match &song {
         None => "No audio".to_string(),
@@ -136,8 +141,13 @@ mod tests {
         silent_wav(&song);
         let run = |name: &str, args: Value| crate::studio_sequence::execute(&core, name, &args, false).unwrap();
         run("library_new_from_audio", json!({"audio": song.to_string_lossy(), "name": "Front Yard"}));
-        let id = run("sequence_open", json!({"file": "Front Yard.tim"}))["sequenceId"].clone();
+        let opened = run("sequence_open", json!({"file": "Front Yard.tim"}));
+        let id = opened["sequenceId"].clone();
         let status = || run("sequence_status", json!({"sequenceId": id}));
+
+        // Opening already says how long it is and which song it plays, as the status does (#95).
+        assert_eq!((opened["lengthMs"].as_f64(), opened["song"].as_str()), (Some(1000.0), Some("Carol of the Bells.wav")), "{opened}");
+        assert_eq!((&opened["lengthMs"], &opened["song"]), (&status()["lengthMs"], &status()["song"]));
 
         // The title is the sequence, the subtitle the song (not the profile folder).
         let s = status();
@@ -148,6 +158,9 @@ mod tests {
         // An edit shows as unsaved until it's saved.
         run("sequence_length", json!({"sequenceId": id, "lengthMs": 4000}));
         assert_eq!(status()["modified"], true);
+        // Attaching to the open document gives its length now, not the file's.
+        let attached = run("sequence_open", json!({"file": "Front Yard.tim"}));
+        assert_eq!((attached["alreadyOpen"].as_bool(), attached["lengthMs"].as_f64()), (Some(true), Some(4000.0)), "{attached}");
         run("sequence_save", json!({"sequenceId": id, "file": "Front Yard.tim", "confirm": true}));
         assert_eq!(status()["modified"], false);
 

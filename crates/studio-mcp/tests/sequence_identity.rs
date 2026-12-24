@@ -109,6 +109,8 @@ fn sequence_ids_are_stable_across_connections_and_reopens() {
     assert_eq!(a["sharedWithApp"], true);
     assert_eq!(a["file"], "Song.tim");
     assert_eq!(a["modified"], false);
+    assert_eq!(a["lengthMs"], 10000.0);
+    assert_eq!(a["song"], Value::Null, "no audio: {a}");
     assert!(a["path"].as_str().unwrap().ends_with("Sequence/Song.tim"));
     assert_eq!(
         core.open_sequence_sessions().len(),
