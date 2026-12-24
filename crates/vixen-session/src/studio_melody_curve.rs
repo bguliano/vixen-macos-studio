@@ -3,7 +3,9 @@
 use super::{
     analyse_to_edit,
     melody::{self, pitch},
-    parameter_values, record,
+    parameter_values,
+    point_curve::{on_readings, sampling, Sampling, Shape},
+    record,
     rhythm::round,
     seq_palette, string, Gate,
 };
@@ -68,6 +70,18 @@ fn curve(notes: &[Note], start: f64, span: f64, glide: bool, low: f64, high: f64
         }
     }
     Some((kept, inside.len()))
+}
+
+/// Steps for an effect of `length` ms at `start`, and how far a jump was moved: when the effect reads its curve only every so
+/// often (`by`), each goes to the nearest reading instead of showing up to a whole one late.
+fn step_curve(notes: &[Note], start: f64, length: f64, by: Option<Sampling>, low: f64, high: f64) -> (Option<(Vec<(f64, f64)>, usize)>, f64) {
+    let Some(by) = by else {
+        return (curve(notes, start, length, false, low, high), 0.0);
+    };
+    // From the effect's start, as it counts its readings.
+    let timed: Vec<Note> = notes.iter().map(|n| (n.0 - start, n.1)).collect();
+    let (timed, moved) = on_readings(&timed, Shape::Step, by, length);
+    (curve(&timed, 0.0, by.span, false, low, high), moved)
 }
 
 /// The curve over [start, start + span] ms along the lead's pitch (sorted (ms, height) readings with none in a rest), and
@@ -216,6 +230,7 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
         None if follow => analyse_to_edit(core, shared, agent, gate, || melody::pitch_heights(core, a, shared, from, to))?,
         None => analyse_to_edit(core, shared, agent, gate, || melody::heights(core, a, shared))?,
     };
+    let frame_ms = f64::from(core.session_environment().frame_ms.max(1));
     let mut s = shared.lock();
     // Plan every effect first; an error leaves them all alone.
     let (mut plans, mut rows, mut skipped, mut unused) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -223,10 +238,19 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
         let (descriptor, name) = target(&s, *id, parameter)?;
         let node = &s.effect(*id).unwrap().node;
         let (start, span) = (node.start.total_ms(), node.time_span.total_ms());
+        let by = sampling(descriptor, name, span, frame_ms).filter(|_| !follow && !glide);
+        let mut moved = 0.0;
         let made = if follow {
             pitch_curve(&notes, start, span, low, high).map(|(points, within)| (points, 0, Some(within)))
         } else {
-            curve(&notes, start, span, glide, low, high).map(|(points, count)| (points, count, None))
+            let made = if glide {
+                curve(&notes, start, span, true, low, high)
+            } else {
+                let (made, by_up_to) = step_curve(&notes, start, span, by, low, high);
+                moved = by_up_to;
+                made
+            };
+            made.map(|(points, count)| (points, count, None))
         };
         let Some((points, count, within)) = made else {
             skipped.push(json!({"effectId":id.0,"reason":if follow { "no lead pitch sounds inside it" } else { "no lead note starts inside it" }}));
@@ -243,6 +267,10 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
         match within {
             Some(within) => row["withinPercent"] = json!(round(within, 1)),
             None => row["notes"] = json!(count),
+        }
+        if let Some(by) = by {
+            row["sampledEveryMs"] = json!(round(by.step, 3));
+            row["movedUpToMs"] = json!(round(moved, 1));
         }
         rows.push(row);
         let (values, used) = with_curve(descriptor, name, &node.params, a, points)?;
@@ -269,7 +297,7 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
     Ok(seq_palette::warn(&s, out, &edited))
 }
 
-pub(super) const DESCRIPTION: &str = "Make effects follow the tune: writes the heights of the song's lead notes (music_melody's height, 0..1 over the song's lead range) over each effect's own time span into one of its curves, in one undo step. For a Curtain's PositionCurve (the default parameter) and any other curve parameter: a Wipe's MovementCurve, a LevelCurve, a position or size curve. effectIds are the effects, all in one call (the song is analysed once, a few seconds). shape: glide (default) runs straight from each note's start to the next one's; step holds each note and jumps at the next; pitch follows the lead's continuous pitch (music_melody's pitch part), for a violin or a voice whose slides, bends and vibrato should show: it listens within pitchRange [low, high] MIDI notes, and heights then run from that range's low to its high (without pitchRange, over the song's lead range). Through a rest, pitch and step holds the last note and glide moves on to the next. range [low,high] is the percent for the lowest and the highest note, default [0,100]; [100,0] turns it upside down. params sets other parameters in the same step, e.g. {\"Edge\":\"Top\"} so a Curtain's light rises from the bottom; a warning says when the effect's settings leave the curve unused. The lead can be read wrong in a dense mix, so check music_melody's rows for the passage first; to correct it pass notes [{timeMs, height}] (times in the sequence), which are used instead and need no song, or put one stretch right with corrections [{rangeMs, points [{timeMs, midi}]}] and keep the rest (with shape pitch a correction can instead give a pitchRange to listen in there). Notes just before and after an effect count, so a tune split over effects end to end joins up; a curve holds at most 128 points (128 changing notes in a glide, 64 in steps), and a longer passage is refused with nothing changed; shape pitch never is, but fits the curve more loosely (withinPercent, how far it may be off), so split a long solo over effects end to end. subdivision and trackedBeats as in music_melody. Returns each effect's note count and points, and effects with no lead note, left alone, in skipped. dryRun:true only returns them. Example: {sequenceId, effectIds:[12], shape:\"step\", range:[10,100], params:{\"Edge\":\"Top\"}}.";
+pub(super) const DESCRIPTION: &str = "Make effects follow the tune: writes the heights of the song's lead notes (music_melody's height, 0..1 over the song's lead range) over each effect's own time span into one of its curves, in one undo step. For a Curtain's PositionCurve (the default parameter) and any other curve parameter: a Wipe's MovementCurve, a LevelCurve, a position or size curve. effectIds are the effects, all in one call (the song is analysed once, a few seconds). shape: glide (default) runs straight from each note's start to the next one's; step holds each note and jumps at the next; pitch follows the lead's continuous pitch (music_melody's pitch part), for a violin or a voice whose slides, bends and vibrato should show: it listens within pitchRange [low, high] MIDI notes, and heights then run from that range's low to its high (without pitchRange, over the song's lead range). Pixel effects (Curtain, Bars...) read their curves once per update interval of the show (sampledEveryMs, usually 50), counted from the effect's start, and a Wipe its MovementCurve every 50 ms, so with step each jump is moved to the nearest reading, at most half an interval away (movedUpToMs; more only in the last moments of an effect whose length isn't whole intervals), instead of showing late; of two notes on one reading the later counts. glide and pitch aren't moved, nor are curves that play continuously (Pulse, a Wipe's LevelCurve). Moving or resizing the effect afterwards, or changing the update interval, needs the call again. Through a rest, pitch and step holds the last note and glide moves on to the next. range [low,high] is the percent for the lowest and the highest note, default [0,100]; [100,0] turns it upside down. params sets other parameters in the same step, e.g. {\"Edge\":\"Top\"} so a Curtain's light rises from the bottom; a warning says when the effect's settings leave the curve unused. The lead can be read wrong in a dense mix, so check music_melody's rows for the passage first; to correct it pass notes [{timeMs, height}] (times in the sequence), which are used instead and need no song, or put one stretch right with corrections [{rangeMs, points [{timeMs, midi}]}] and keep the rest (with shape pitch a correction can instead give a pitchRange to listen in there). Notes just before and after an effect count, so a tune split over effects end to end joins up; a curve holds at most 128 points (128 changing notes in a glide, 64 in steps), and a longer passage is refused with nothing changed; shape pitch never is, but fits the curve more loosely (withinPercent, how far it may be off), so split a long solo over effects end to end. subdivision and trackedBeats as in music_melody. Returns each effect's note count and points, and effects with no lead note, left alone, in skipped. dryRun:true only returns them. Example: {sequenceId, effectIds:[12], shape:\"step\", range:[10,100], params:{\"Edge\":\"Top\"}}.";
 
 pub(super) fn schema() -> Value {
     json!({
@@ -313,6 +341,29 @@ mod tests {
         let dense: Vec<Note> = (0..40).map(|i| (i as f64 * 1.5, f64::from(i % 2))).collect();
         let points = curve(&dense, 0.0, 60.0, false, 0.0, 100.0).unwrap().0;
         assert!(points.windows(2).all(|w| w[0].0 < w[1].0), "{points:?}");
+    }
+
+    #[test]
+    fn rendered_steps_show_on_the_reading_nearest_each_note() {
+        // Notes late in the Wipe's 50 ms steps, in an effect that starts at an odd time.
+        let notes = [(1013.0, 0.2), (1633.0, 0.5), (2243.0, 0.8), (2853.0, 0.3)];
+        let wipe = vixen_effect_registry::all().iter().find(|d| d.name == "Wipe").unwrap();
+        let changes = |points: Vec<(f64, f64)>| -> Vec<usize> {
+            let params = [("WipeMovement", ParamValue::Enum("Movement".into())), ("MovementCurve", ParamValue::Curve(Curve::from_points(points)))];
+            let frames = super::super::point_curve::tests::rendered("Wipe", 1980, &params);
+            (1..frames.len()).filter(|k| frames[*k] != frames[*k - 1]).map(|k| k * 5).collect()
+        };
+        let by = sampling(wipe, "MovementCurve", 1980.0, 50.0);
+        let (made, moved) = step_curve(&notes, 1013.0, 1980.0, by, 0.0, 100.0);
+        // The notes are 620, 1230 and 1840 ms in.
+        assert_eq!((changes(made.unwrap().0), moved), (vec![600, 1250, 1850], 20.0));
+        let before = changes(curve(&notes, 1013.0, 1980.0, false, 0.0, 100.0).unwrap().0);
+        assert_eq!(before[0], 650, "at its own time the first shows 30 ms late: {before:?}");
+        // A note just before a join is on the next effect's first reading, not lost between the two.
+        let notes = [(0.0, 0.2), (1980.0, 0.9)];
+        let part = |start: f64| step_curve(&notes, start, 2000.0, sampling(wipe, "MovementCurve", 2000.0, 50.0), 0.0, 100.0).0;
+        assert_eq!(part(0.0), Some((vec![(0.0, 20.0), (100.0, 20.0)], 1)));
+        assert_eq!(part(2000.0), Some((vec![(0.0, 90.0), (100.0, 90.0)], 1)));
     }
 
     #[test]
@@ -377,6 +428,19 @@ mod tests {
         assert_eq!(run("effect_curve_from_melody", args.clone())["unusedIn"], json!([wipe]));
         args["params"] = json!({"WipeMovement":"Movement"});
         assert!(run("effect_curve_from_melody", args.clone()).get("warning").is_none());
+
+        // Steps go to a pixel effect's readings, and the answer says how far; glides and a Pulse's steps stay where they are.
+        let pulse = add("Pulse", 0.0, json!({}));
+        for (effect, parameter, shape, x, told) in [
+            (&one, "PositionCurve", "step", 50.0, [json!(50.0), json!(13.0)]),
+            (&one, "PositionCurve", "glide", 49.35, [Value::Null, Value::Null]),
+            (&pulse, "LevelCurve", "step", 49.35, [Value::Null, Value::Null]),
+        ] {
+            let args = json!({"sequenceId":id,"effectIds":[effect],"parameter":parameter,"shape":shape,"notes":[{"timeMs":0,"height":0},{"timeMs":987,"height":1}],"dryRun":true});
+            let out = run("effect_curve_from_melody", args)["effects"][0].clone();
+            assert!(out["points"].as_array().unwrap().contains(&json!([x, 100.0])), "{out}");
+            assert_eq!([out["sampledEveryMs"].clone(), out["movedUpToMs"].clone()], told);
+        }
 
         // Refusals change nothing.
         let steps = undo();

@@ -15,7 +15,7 @@ use vixen_effects::framework::{EffectDescriptor, EffectGroup};
 type Point = (f64, f64);
 
 #[derive(Clone, Copy, PartialEq)]
-enum Shape {
+pub(super) enum Shape {
     Smooth,
     Step,
     /// Falls to `lo` (0..1) of each hit's level over `fall_ms`.
@@ -24,15 +24,15 @@ enum Shape {
 
 /// The moments an effect reads its curve: every `step` ms from its start, `frames` times, holding each reading until the next.
 #[derive(Clone, Copy)]
-struct Sampling {
-    step: f64,
+pub(super) struct Sampling {
+    pub(super) step: f64,
     frames: usize,
     /// The time the curve's 0..100 covers.
-    span: f64,
+    pub(super) span: f64,
 }
 
 /// How an effect of `span` ms reads its curve `name`; None when it plays the curve continuously, as Pulse does.
-fn sampling(descriptor: &EffectDescriptor, name: &str, span: f64, frame_ms: f64) -> Option<Sampling> {
+pub(super) fn sampling(descriptor: &EffectDescriptor, name: &str, span: f64, frame_ms: f64) -> Option<Sampling> {
     let made = match (descriptor.name, name) {
         // Its own 50 ms steps, whatever the update interval, spread evenly over the curve.
         ("Wipe", "MovementCurve") => {
@@ -51,7 +51,7 @@ fn sampling(descriptor: &EffectDescriptor, name: &str, span: f64, frame_ms: f64)
 /// at most half a step off instead of up to a whole step late, and the furthest one inside moved. Points on one reading
 /// become one: the strongest hit, or the last step. One nearer the effect's end than its last reading is left to the effect
 /// that follows. `length` is the effect's own.
-fn on_readings(points: &[Point], shape: Shape, by: Sampling, length: f64) -> (Vec<Point>, f64) {
+pub(super) fn on_readings(points: &[Point], shape: Shape, by: Sampling, length: f64) -> (Vec<Point>, f64) {
     let last = by.frames as f64 - 1.0;
     let (mut out, mut moved): (Vec<Point>, f64) = (Vec::with_capacity(points.len()), 0.0);
     for p in points {
@@ -336,4 +336,4 @@ pub(super) fn schema() -> Value {
 
 #[cfg(test)]
 #[path = "studio_point_curve_tests.rs"]
-mod tests;
+pub(super) mod tests;

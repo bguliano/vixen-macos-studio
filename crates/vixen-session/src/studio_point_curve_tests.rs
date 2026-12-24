@@ -126,7 +126,7 @@ fn jumps_move_to_the_nearest_reading() {
 }
 
 /// Each light's level (or on and off) every 5 ms, as `effect` really renders over `ms`.
-fn rendered(effect: &str, ms: i64, params: &[(&'static str, vixen_effects::framework::ParamValue)]) -> Vec<Vec<f64>> {
+pub(crate) fn rendered(effect: &str, ms: i64, params: &[(&'static str, vixen_effects::framework::ParamValue)]) -> Vec<Vec<f64>> {
     use vixen_core::{ElementTree, StateValue, TimeSpan};
     let mut tree = ElementTree::new();
     let strings: Vec<_> = (0..11).map(|i| tree.add_string(&format!("S{i}"), 1)).collect();
