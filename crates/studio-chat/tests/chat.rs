@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use studio_chat::chat::{Limits, Status};
-use studio_chat::{Chat, Launch, Session};
+use studio_chat::{Chat, Launch, Part, Session};
 
 fn launch(args: &[&str]) -> Launch {
     Launch {
@@ -233,4 +233,94 @@ fn nothing_is_left_running() {
     chat.shutdown();
     assert!(!alive() && began.elapsed() < Duration::from_secs(3), "quitting is quick and leaves no process");
     assert_eq!(chat.status(), Status::Idle);
+}
+
+#[test]
+fn what_is_open_goes_along_and_stays_out_of_the_message() {
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let begun = replies.clone();
+    let chat = Chat::new(limits(), |_| {}).on_reply(move |reply| begun.lock().unwrap().push(reply));
+    chat.start(launch(&[]), session());
+    let part = Part { label: "Carol".into(), text: "Sequence “Carol” (sequenceId 1)".into() };
+    chat.send_with("context", vec![part]).unwrap();
+    let end = wait(&chat, "answered", |s| s["status"] == "ready" && !of(s, "agent").is_empty());
+    let said = of(&end, "agent")[0]["text"].as_str().unwrap().to_string();
+    assert!(said.contains("Sequence “Carol” (sequenceId 1)") && said.contains("not a request"), "{said}");
+    assert_eq!((&of(&end, "user")[0]["text"], &of(&end, "user")[0]["context"], &of(&end, "user")[0]["reply"]), (&json!("context"), &json!(["Carol"]), &json!(1)));
+    // Nothing open, nothing sent.
+    chat.send("context").unwrap();
+    let end = wait(&chat, "answered again", |s| s["status"] == "ready" && of(s, "agent").len() == 2);
+    assert_eq!(of(&end, "agent")[1]["text"], "nothing");
+    // Replies are counted over every chat, so an earlier chat's changes are never taken for this one's.
+    chat.start(launch(&[]), session());
+    chat.send("hi").unwrap();
+    wait(&chat, "answered", |s| s["status"] == "ready" && !of(s, "agent").is_empty());
+    assert_eq!(*replies.lock().unwrap(), [1, 2, 3]);
+    // Signing in halfway sends the same message, with what came along.
+    chat.send_with("signout\ncontext", vec![Part { label: "Garden".into(), text: "3D scene “Garden”".into() }]).unwrap();
+    status(&chat, "signIn");
+    chat.sign_in("web").unwrap();
+    wait(&chat, "sent again", |s| s["status"] == "ready" && of(s, "agent").iter().any(|i| i["text"].as_str().unwrap().contains("Garden")));
+    chat.shutdown();
+}
+
+#[test]
+fn pictures_are_kept_as_they_came() {
+    let chat = started(&[]);
+    status(&chat, "ready");
+    chat.send("picture").unwrap();
+    let end = wait(&chat, "shown", |s| s["status"] == "ready" && !of(s, "picture").is_empty());
+    let (call, alone) = (of(&end, "tool")[0], of(&end, "picture")[0]);
+    assert_eq!(call["output"], "Here", "the picture isn't in the details as text");
+    for item in [call, alone] {
+        let id = item["pictures"][0]["id"].as_u64().unwrap();
+        assert!(chat.picture(id).unwrap().starts_with(b"\x89PNG"));
+    }
+    let id = alone["pictures"][0]["id"].as_u64().unwrap();
+    chat.start(launch(&[]), session());
+    assert!(chat.picture(id).is_none(), "New Chat lets them go");
+    chat.shutdown();
+}
+
+#[test]
+fn past_chats_come_from_the_agent_and_open_with_their_messages() {
+    let chat = Chat::new(limits(), |_| {});
+    assert!(chat.list_past().is_err());
+    chat.start(launch(&[]), session());
+    assert!(status(&chat, "ready")["past"]["supported"] == false);
+    chat.start(launch(&["--past"]), session());
+    chat.list_past().unwrap(); // Before it's ready: asked as soon as it is.
+    let listed = wait(&chat, "listed", |s| s["past"]["chats"].as_array().unwrap().len() == 2 && s["past"]["loading"] == false);
+    // Newest first, over both pages; not the open chat, nor another folder's; no context in a title.
+    assert_eq!(listed["past"]["chats"], json!([
+        {"id": "past-2", "title": "Blue roof", "updated": "2026-12-20T10:00:00Z"},
+        {"id": "past-1", "title": "Older chat", "updated": "2026-12-01T10:00:00Z"},
+    ]));
+    chat.send("hello").unwrap();
+    wait(&chat, "answered", |s| s["status"] == "ready" && !of(s, "agent").is_empty());
+    let number = chat.snapshot(0, 0)["chat"].as_u64().unwrap();
+    chat.reopen(launch(&["--past"]), session(), "past-2");
+    assert!(chat.send("too soon").unwrap_err().contains("opened"));
+    let open = status(&chat, "ready");
+    assert!(open["chat"].as_u64().unwrap() > number && open["opening"] == false);
+    let kinds: Vec<&str> = open["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "tool", "agent", "user", "agent"]);
+    assert_eq!((&of(&open, "user")[0]["text"], &of(&open, "user")[0]["reply"]), (&json!("Make the roof blue"), &json!(0)));
+    // It goes on from there.
+    chat.send("more please").unwrap();
+    wait(&chat, "answered", |s| s["status"] == "ready" && of(s, "agent").last().is_some_and(|i| i["text"] == "more please"));
+
+    // One that can't be opened says so; Try Again tries the same chat.
+    chat.reopen(launch(&["--past-broken"]), session(), "past-1");
+    assert_eq!(status(&chat, "failed")["problem"]["title"], "The agent couldn’t open this chat");
+    chat.retry(launch(&["--past"]), session());
+    assert_eq!(of(&status(&chat, "ready"), "user").len(), 2);
+    chat.reopen(launch(&[]), session(), "past-1");
+    assert_eq!(status(&chat, "failed")["problem"]["title"], "This agent can’t reopen chats");
+    // Signing in first is no way around it.
+    chat.reopen(launch(&["--past", "--sign-in"]), session(), "past-1");
+    status(&chat, "signIn");
+    chat.sign_in("web").unwrap();
+    assert_eq!(of(&status(&chat, "ready"), "agent").len(), 2);
+    chat.shutdown();
 }

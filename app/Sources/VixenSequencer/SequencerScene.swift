@@ -38,6 +38,7 @@ final class SequencerRegistry {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     init() {
+        offerToStudioChat() // STUDIO: Agent Chat can say which sequence and effects are meant (StudioChatSource.swift)
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

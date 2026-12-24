@@ -4,15 +4,20 @@
 //!   JSON is the value of `name` last seen in a tool's answer.
 //! - `shell TEXT`: asks to run a command of its own (and never runs it); `slow`: talks until stopped; `stuck`: ignores Stop;
 //!   `crash`, `limit`, `refuse`, `client-file`: what they say; `signout`: once, the account is signed out.
+//! - `picture`: sends one, alone and with a tool call; `context`: says what came along with the message.
 //! - anything else is said back in pieces, with a thought and a plan first.
 //!
 //! Arguments: `--sign-in` and `--sign-in-terminal` want signing in first, `--version-2` speaks another ACP, `--silent` never
-//! answers, `--fail` exits at once.
+//! answers, `--fail` exits at once, `--past` has two past chats in this folder (on two pages) and one in another, and `--past-broken`
+//! can list them but not open them.
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
+
+/// A plain blue PNG, 160 by 160.
+const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAIAAAAErfB6AAABCklEQVR42u3RQQ0AAAjEsBOBHPwHWbjgQZpMwZrq0eNiAWABFmABFmABFmDAAizAAizAAizAgAVYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmDAAizAAizAAizAAgxYgAVYgAVYgAUYsAALsAALsAALMGAXAAuwAAuwAAuwAAMWYAEWYAEWYAEGLMACLMACLMACLMCABViABViABViAAQuwAAuwAAuwAAMWYAEWYAEWYAEWYMACLMACLMACLMCABViABViABViAAbsAWIAFWIAFWIAFGLAAC7AAC7AACzBgARZgARZgARZgAQYswAIswAIswAIMWIAFWIAFWIAFGLAAC7AA67YFX3RmZBUoUKcAAAAASUVORK5CYII=";
 
 struct Fixture {
     input: Receiver<Value>,
@@ -22,6 +27,7 @@ struct Fixture {
     cancelled: bool,
     signed_out: bool,
     seen: Map<String, Value>,
+    context: String,
 }
 
 struct Mcp {
@@ -36,8 +42,15 @@ fn send(message: Value) {
     writeln!(out, "{message}").and_then(|_| out.flush()).unwrap_or_else(|_| std::process::exit(0));
 }
 
+/// The open session: `s1`, or the past chat that was loaded.
+static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn session() -> String {
+    SESSION.lock().unwrap().clone()
+}
+
 fn update(update: Value) {
-    send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}}));
+    send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session(), "update": update}}));
 }
 
 fn say(text: &str) {
@@ -98,7 +111,7 @@ impl Fixture {
     }
 
     fn allowed(&mut self, call: Value) -> bool {
-        let answer = self.ask("session/request_permission", json!({"sessionId": "s1", "toolCall": call, "options": [
+        let answer = self.ask("session/request_permission", json!({"sessionId": session(), "toolCall": call, "options": [
             {"optionId": "always", "name": "Always Allow", "kind": "allow_always"},
             {"optionId": "allow", "name": "Allow Once", "kind": "allow_once"},
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
@@ -124,6 +137,8 @@ impl Fixture {
         let result = self.mcp.get_or_insert_with(|| Mcp::start(&server)).request("tools/call", json!({"name": tool, "arguments": arguments}));
         let text = result["content"][0]["text"].as_str().unwrap_or("").to_string();
         if let Ok(Value::Object(answer)) = serde_json::from_str(&text) {
+            // Display commands put what they made under `result`.
+            self.seen.extend(answer.get("result").and_then(Value::as_object).cloned().unwrap_or_default());
             self.seen.extend(answer);
         }
         let status = if result["isError"] == true { "failed" } else { "completed" };
@@ -163,12 +178,19 @@ impl Fixture {
                     eprintln!("fixture: out of glitter");
                     std::process::exit(3);
                 }
+                "picture" => {
+                    let image = json!({"type": "image", "data": PICTURE, "mimeType": "image/png"});
+                    update(json!({"sessionUpdate": "tool_call", "toolCallId": "look", "title": "Look", "kind": "read", "status": "completed", "content": [
+                        {"type": "content", "content": {"type": "text", "text": "Here"}}, {"type": "content", "content": image}]}));
+                    update(json!({"sessionUpdate": "agent_message_chunk", "content": image}));
+                }
+                "context" => say(&self.context.clone()),
                 "limit" => return Ok("max_tokens"),
                 "refuse" => return Ok("refusal"),
                 "signout" if !std::mem::replace(&mut self.signed_out, true) => return Err(-32000),
                 "signout" => say("Welcome back"),
                 "client-file" => {
-                    let answer = self.ask("fs/read_text_file", json!({"sessionId": "s1", "path": "/etc/hosts"}));
+                    let answer = self.ask("fs/read_text_file", json!({"sessionId": session(), "path": "/etc/hosts"}));
                     say(&format!("error {}", answer["error"]["code"]));
                 }
                 _ => {
@@ -207,7 +229,7 @@ fn main() {
             }
         }
     });
-    let mut fixture = Fixture { input, mcp: None, server: Value::Null, next: 0, cancelled: false, signed_out: false, seen: Map::new() };
+    let mut fixture = Fixture { input, mcp: None, server: Value::Null, next: 0, cancelled: false, signed_out: false, seen: Map::new(), context: String::new() };
     let mut signed_in = !has("--sign-in") && !has("--sign-in-terminal");
     while let Ok(message) = fixture.input.recv() {
         let id = &message["id"];
@@ -222,7 +244,8 @@ fn main() {
                     json!([{"id": "web", "name": "Glitter Account", "description": "Opens your browser"}, {"id": "bad", "name": "Broken"},
                            {"id": "key", "name": "API Key", "_meta": {"api-key": {"provider": "glitter"}}}])
                 };
-                answer(json!({"protocolVersion": if has("--version-2") { 2 } else { 1 }, "agentCapabilities": {}, "authMethods": methods}));
+                let capabilities = if has("--past") || has("--past-broken") { json!({"loadSession": true, "sessionCapabilities": {"list": {}}}) } else { json!({}) };
+                answer(json!({"protocolVersion": if has("--version-2") { 2 } else { 1 }, "agentCapabilities": capabilities, "authMethods": methods}));
             }
             "authenticate" if message["params"]["methodId"] == "web" => {
                 signed_in = true;
@@ -232,10 +255,37 @@ fn main() {
             "session/new" if !signed_in => refuse(-32000, "Authentication required"),
             "session/new" => {
                 fixture.server = message["params"]["mcpServers"][0].clone();
+                *SESSION.lock().unwrap() = "s1".into();
                 answer(json!({"sessionId": "s1"}));
+            }
+            "session/list" => {
+                let cwd = &message["params"]["cwd"];
+                if message["params"]["cursor"] == "more" {
+                    answer(json!({"sessions": [{"sessionId": "past-2", "cwd": cwd, "title": "Blue roof <vixen-studio-context> What", "updatedAt": "2026-12-20T10:00:00Z"}]}));
+                } else {
+                    answer(json!({"nextCursor": "more", "sessions": [
+                        {"sessionId": "past-1", "cwd": cwd, "title": "Older chat", "updatedAt": "2026-12-01T10:00:00Z"},
+                        {"sessionId": "elsewhere", "cwd": "/", "title": "Not Studio's", "updatedAt": "2026-12-22T10:00:00Z"},
+                        {"sessionId": "s1", "cwd": cwd, "title": "This one"}]}));
+                }
+            }
+            "session/load" if !signed_in => refuse(-32000, "Authentication required"),
+            "session/load" if has("--past-broken") => refuse(-32002, "No such chat"),
+            "session/load" => {
+                fixture.server = message["params"]["mcpServers"][0].clone();
+                *SESSION.lock().unwrap() = message["params"]["sessionId"].as_str().unwrap().to_string();
+                let text = |kind: &str, text: &str| update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
+                text("user_message_chunk", "Make the roof blue");
+                text("user_message_chunk", "<vixen-studio-context>\nSequence “Old”\n</vixen-studio-context>");
+                update(json!({"sessionUpdate": "tool_call", "toolCallId": "old", "title": "mcp__vixen-studio__effect_add", "status": "completed"}));
+                text("agent_message_chunk", "The roof is blue.");
+                text("user_message_chunk", "Thanks");
+                text("agent_message_chunk", "Any time.");
+                answer(json!({}));
             }
             "session/prompt" => {
                 fixture.cancelled = false;
+                fixture.context = message["params"]["prompt"][1]["text"].as_str().unwrap_or("nothing").to_string();
                 let text = message["params"]["prompt"][0]["text"].as_str().unwrap_or("").to_string();
                 match fixture.turn(&text) {
                     Ok(reason) => answer(json!({"stopReason": reason})),

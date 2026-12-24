@@ -1,6 +1,6 @@
 # Connect agents to Vixen Studio
 
-To chat with an agent inside Studio, open Window ▸ Agent Chat (⌃⌘A): it finds or installs the agent and connects it, with none of the setup below ([design](AGENT-CHAT-DESIGN.md)). The rest of this page is for agents running in other apps.
+To chat with an agent inside Studio, open Window ▸ Agent Chat (⌃⌘A): it finds or installs the agent and connects it, with none of the setup below. It tells the agent what you have open, shows the pictures it draws, lists what each reply changed with an Undo, and reopens past chats ([design](AGENT-CHAT-DESIGN.md)). The rest of this page is for agents running in other apps.
 
 Use the bridge inside the installed app bundle, Contents/Helpers/vixen-studio-mcp. During development the admitted build produces target/build-mcp/Vixen.app/Contents/Helpers/vixen-studio-mcp; focused tests also build target/debug/vixen-studio-mcp.
 

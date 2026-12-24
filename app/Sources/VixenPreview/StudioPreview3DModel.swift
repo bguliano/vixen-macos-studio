@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import StudioAgent
 import UniformTypeIdentifiers
 import VixenBridge
 import VixenKit
@@ -315,6 +316,10 @@ final class StudioPreview3DModel {
     func open(core: VixenCore) {
         guard view == nil, let canvas else { return }
         self.core = core
+        StudioChatOpenDocuments.shared.scene = { [weak self] in
+            guard let self, self.view != nil, let scene = self.scene else { return nil }
+            return (scene.id, self.selection.sorted())
+        }
         let metal = canvas.metal
         metal.metalLayer?.contentsScale = canvas.window?.backingScaleFactor ?? 2
         let size = metal.pixelSize

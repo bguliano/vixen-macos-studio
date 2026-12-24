@@ -1116,7 +1116,7 @@ impl SequenceSession {
         for _ in 0..steps {
             let Some(entry) = self.undo.pop_undo() else { break };
             let action = self.apply_inverse(entry.action);
-            self.undo.push_redo(UndoEntry { action, description: entry.description });
+            self.undo.push_redo(UndoEntry { action, description: entry.description, studio_reply: entry.studio_reply }); // STUDIO: Agent Chat's changes
             done += 1;
         }
         if done > 0 {
@@ -1131,7 +1131,7 @@ impl SequenceSession {
         for _ in 0..steps {
             let Some(entry) = self.undo.pop_redo() else { break };
             let action = self.apply_inverse(entry.action);
-            self.undo.push_undo_keeping_redo(UndoEntry { action, description: entry.description });
+            self.undo.push_undo_keeping_redo(UndoEntry { action, description: entry.description, studio_reply: entry.studio_reply }); // STUDIO: Agent Chat's changes
             done += 1;
         }
         if done > 0 {

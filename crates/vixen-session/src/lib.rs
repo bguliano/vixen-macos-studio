@@ -15,6 +15,8 @@ pub mod studio_mark_ticks; // STUDIO: marks as ruler and waveform ticks, lines a
 pub mod studio_row_height; // STUDIO: View ▸ Row Height, compact or regular, remembered per sequence (R36)
 pub mod studio_effects_library; // STUDIO: the Effects library's Favorites and Recently Used, per user (R38)
 pub mod studio_agent_flash; // STUDIO: agent edits flash on the timeline (R39)
+pub mod studio_chat_changes; // STUDIO: what each Agent Chat reply changed, and its Undo (B177)
+pub mod studio_chat_context; // STUDIO: what is open, for an Agent Chat message (B177)
 pub mod studio_access; // STUDIO: VoiceOver labels and keyboard navigation for the timeline, patching graph and designer (R43)
 pub mod studio_updates; // STUDIO: automatic updates (Sparkle): the updater's state, its MCP tools and whether a show is running (B49)
 pub mod archive;

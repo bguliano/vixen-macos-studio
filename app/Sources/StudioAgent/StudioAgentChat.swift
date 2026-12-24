@@ -19,6 +19,15 @@ public final class StudioAgentChatModel {
     public private(set) var auth: [StudioChatSignIn] = []
     public private(set) var permission: StudioChatPermission?
     public private(set) var items: [StudioChatItem] = []
+    /// A past chat is being opened.
+    public private(set) var opening = false
+    public private(set) var past = StudioChatPast()
+    /// What the user has open, as the agent would be told.
+    public private(set) var open: [StudioChatOpenPart] = []
+    /// What each reply changed that Undo still knows of, by reply number.
+    public private(set) var changes: [UInt64: [StudioChatChange]] = [:]
+    /// The last item of each reply, with the reply's number: what it changed is shown after it.
+    public private(set) var replyEnds: [UInt64: UInt64] = [:]
     /// What the setup screen lists; nil until it has been read.
     public private(set) var setup: StudioChatSetup?
     /// The user is choosing an agent.
@@ -30,8 +39,20 @@ public final class StudioAgentChatModel {
     private var revision: UInt64 = 0
     private var observing = false
     private var refreshing = false
+    /// Parts of `open` the user took out. One about something else, such as another selection, is a new part.
+    private var removed: Set<String> = []
 
     private init() {}
+
+    /// What goes along with the next message.
+    public var context: [StudioChatOpenPart] {
+        let sequenceOut = open.contains { $0.kind == "sequence" && removed.contains($0.id) }
+        return open.filter { !removed.contains($0.id) && !($0.kind == "selection" && sequenceOut) }
+    }
+    /// Something open was taken out.
+    public var leavesOut: Bool { context.count < open.count }
+    /// The reply being given now.
+    public var currentReply: UInt64? { isBusy ? items.last { $0.kind == "user" }?.reply : nil }
 
     /// The agent the user picked last, now or in an earlier launch.
     public var chosen: String? { setup?.chosen }
@@ -46,6 +67,35 @@ public final class StudioAgentChatModel {
         refresh()
         await loadSetup()
         if setup?.chosen == nil { choosing = true }
+    }
+
+    /// Keeps what's open and what replies changed up to date for as long as the window shows the chat. Both can change in any
+    /// window, so this looks twice a second, as the sequencer does.
+    public func follow(core: VixenCore) async {
+        while !Task.isCancelled {
+            await look(core: core)
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    private func look(core: VixenCore) async {
+        let sequence = StudioChatOpenDocuments.shared.sequence?()
+        let scene = StudioChatOpenDocuments.shared.scene?()
+        let replied = items.contains { ($0.reply ?? 0) > 0 }
+        // Off the main thread: an agent's edit can hold a sequence for a moment.
+        let (texts, changed) = await Task.detached {
+            ([sequence.map { $0.session.studioChatContext(selected: $0.selected) },
+              scene.map { core.studioChatSceneContext(scene: $0.id, selected: $0.selected) }],
+             replied ? core.studioChatChanges() : "[]")
+        }.value
+        let parts = texts.compactMap { $0 }.flatMap { (try? JSONDecoder().decode([StudioChatOpenPart].self, from: Data($0.utf8))) ?? [] }
+        if parts != open {
+            open = parts
+            removed.formIntersection(parts.map(\.id))
+        }
+        let replies = (try? JSONDecoder().decode([StudioChatReplyChanges].self, from: Data(changed.utf8))) ?? []
+        let next = Dictionary(replies.map { ($0.reply, $0.places) }, uniquingKeysWith: { first, _ in first })
+        if next != changes { changes = next }
     }
 
     public func loadSetup() async {
@@ -77,6 +127,17 @@ public final class StudioAgentChatModel {
             // Changes are nearly always to the newest messages.
             if let at = items.lastIndex(where: { $0.id == item.id }) { items[at] = item } else { items.append(item) }
         }
+        if !next.items.isEmpty || items.isEmpty {
+            var ends: [UInt64: UInt64] = [:]
+            var reply: UInt64 = 0
+            for (index, item) in items.enumerated() {
+                if item.kind == "user" { reply = item.reply ?? 0 }
+                if reply > 0, index + 1 == items.count || items[index + 1].kind == "user" { ends[item.id] = reply }
+            }
+            if ends != replyEnds { replyEnds = ends }
+        }
+        if opening != next.opening { opening = next.opening }
+        if past != next.past { past = next.past }
         if status != next.status { status = next.status }
         if agentName != next.agent { agentName = next.agent }
         if problem != next.problem { problem = next.problem }
@@ -100,7 +161,32 @@ public final class StudioAgentChatModel {
             await start(agent, core: core)
             guard error == nil else { return false }
         }
-        return await perform { try studioChatSend(text: text) }
+        // Exactly what the window shows, not what may have been opened since.
+        let parts = context.map { StudioChatPart(label: $0.label, text: $0.text) }
+        return await perform { try studioChatSend(text: text, context: parts) }
+    }
+
+    /// Leaves a part out of the messages, until it's about something else.
+    public func leaveOut(_ part: StudioChatOpenPart) { removed.insert(part.id) }
+    public func includeAll() { removed = [] }
+
+    /// Asks for the agent's past chats, starting the chosen agent first when none is running.
+    public func loadPast(core: VixenCore) async {
+        if status == .idle, items.isEmpty, let agent = chosen {
+            await start(agent, core: core)
+            guard error == nil else { return }
+        }
+        await perform { try studioChatListPast() }
+    }
+
+    public func reopen(_ chat: StudioChatPast.Chat, core: VixenCore) async {
+        guard let agent = chosen else { return }
+        await perform { try core.studioChatReopen(agent: agent, chat: chat.id) }
+    }
+
+    public func undo(_ change: StudioChatChange, of reply: UInt64, core: VixenCore) async {
+        await perform { _ = try core.studioChatUndo(reply: reply, place: change.place) }
+        await look(core: core)
     }
 
     public func stop() { try? studioChatStop() }
@@ -159,6 +245,8 @@ public final class StudioAgentChatModel {
         let agent: String
         let problem: StudioChatProblem?
         let queued: Bool
+        let opening: Bool
+        let past: StudioChatPast
         let cost: String?
         let auth: [StudioChatSignIn]
         let permission: StudioChatPermission?
@@ -223,6 +311,59 @@ nonisolated public struct StudioChatItem: Decodable, Equatable, Identifiable, Se
     public let outcome: String?
     public let input: String?
     public let output: String?
+    public let pictures: [StudioChatPicture]?
+    /// The user's messages: what went along, and the number of the reply, or 0 in a chat that was reopened.
+    public let context: [String]?
+    public let reply: UInt64?
+}
+
+/// `studioChatPicture` gives the file.
+nonisolated public struct StudioChatPicture: Decodable, Equatable, Identifiable, Sendable {
+    public let id: UInt64
+    public let name: String
+}
+
+nonisolated public struct StudioChatPast: Decodable, Equatable, Sendable {
+    public struct Chat: Decodable, Equatable, Identifiable, Sendable {
+        public let id: String
+        public let title: String
+        /// ISO 8601.
+        public let updated: String?
+    }
+    /// Whether the agent can reopen chats; nil until it has said.
+    public var supported: Bool?
+    public var loading = false
+    public var problem: String?
+    public var chats: [Chat] = []
+}
+
+/// Something open: `sequence`, `selection` or `scene`.
+nonisolated public struct StudioChatOpenPart: Decodable, Equatable, Identifiable, Sendable {
+    public let kind: String
+    public let id: String
+    public let label: String
+    /// What the agent is told.
+    public let text: String
+}
+
+/// What one reply changed in one place: a sequence, or the show.
+nonisolated public struct StudioChatChange: Decodable, Equatable, Identifiable, Sendable {
+    public struct Label: Decodable, Equatable, Sendable {
+        public let label: String
+        public let count: Int
+    }
+    public let place: String
+    public let title: String
+    public let labels: [Label]
+    public let undone: Bool
+    /// Why Undo can't take it back now.
+    public let blocked: String?
+    public var id: String { place }
+}
+
+nonisolated private struct StudioChatReplyChanges: Decodable, Sendable {
+    let reply: UInt64
+    let places: [StudioChatChange]
 }
 
 nonisolated public struct StudioChatSetup: Decodable, Equatable, Sendable {

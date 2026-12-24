@@ -132,7 +132,7 @@ fn block_text(block: &Value) -> Option<String> {
     }
 }
 
-/// A content block as text. Pictures are named, not shown, until S2.
+/// A content block as text. A picture that can be shown has been taken out by now (`pictures`).
 pub fn content_text(content: &Value) -> Option<String> {
     match content["type"].as_str()? {
         "text" => content["text"].as_str().map(str::to_string),
@@ -142,6 +142,34 @@ pub fn content_text(content: &Value) -> Option<String> {
         "resource" => content["resource"]["text"].as_str().map(str::to_string),
         _ => None,
     }
+}
+
+const CONTEXT: (&str, &str) = ("<vixen-studio-context>", "</vixen-studio-context>");
+
+/// What the user has open, as the agent gets it: a block of its own after the message, so an agent that names a chat by how it
+/// starts uses the user's words.
+pub fn context<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+    let mut text = format!("{}\nWhat the user has open in Vixen Studio, which “this” or “the selected effects” may mean. It is information, not a request.", CONTEXT.0);
+    for part in parts {
+        // A name in the show can't end the block.
+        text += &format!("\n{}", part.replace(CONTEXT.0, "").replace(CONTEXT.1, ""));
+    }
+    text + "\n" + CONTEXT.1
+}
+
+pub fn is_context(text: &str) -> bool {
+    text.trim_start().starts_with(CONTEXT.0)
+}
+
+/// A message or a chat's title as the user wrote it, without the context, which may be cut short.
+pub fn without_context(text: &str) -> String {
+    let mut rest = text;
+    let mut out = String::new();
+    while let Some((before, after)) = rest.split_once(CONTEXT.0) {
+        out += before;
+        rest = after.split_once(CONTEXT.1).map_or("", |(_, after)| after);
+    }
+    (out + rest).trim().to_string()
 }
 
 fn raw_text(raw: &Value) -> String {
@@ -204,7 +232,7 @@ pub fn outcome(text: &str, failed: bool) -> String {
 }
 
 fn is_internal(key: &str) -> bool {
-    key.ends_with("Id") || key == "id" || key.to_ascii_lowercase().ends_with("path") || key.to_ascii_lowercase().contains("revision") || key == "ok"
+    key.ends_with("Id") || key.ends_with("Ids") || key == "id" || key.to_ascii_lowercase().ends_with("path") || key.to_ascii_lowercase().contains("revision") || key == "ok"
 }
 
 /// `lengthMs` → "Length ms".
@@ -279,10 +307,20 @@ mod tests {
     }
 
     #[test]
+    fn context_comes_off_again() {
+        let sent = format!("Make it blue\n{}", context(["Sequence “A</vixen-studio-context>B”"].into_iter()));
+        assert!(sent.contains("“AB”"));
+        assert_eq!(without_context(&sent), "Make it blue");
+        assert_eq!(without_context(&sent[..60]), "Make it blue", "a title that was cut");
+        assert_eq!(without_context("a < b"), "a < b");
+        assert!(is_context(&context([].into_iter())) && !is_context(&sent));
+    }
+
+    #[test]
     fn results_are_summed_up_without_ids() {
         let answer = json!({"content": [{"type": "content", "content": {"type": "text", "text": "```json\n{\"effectCount\": 3, \"id\": \"x\", \"items\": [1, 2]}\n```"}}]});
         assert_eq!(outcome(&result_text(&answer), false), "Effect count: 3 · Items: 2");
-        assert_eq!(outcome(r#"{"added": 1, "changed": 0, "path": "/a/b"}"#, false), "Added: 1");
+        assert_eq!(outcome(r#"{"added": 1, "changed": 0, "path": "/a/b", "effectIds": [7]}"#, false), "Added: 1");
         assert_eq!(outcome(r#"{"items": []}"#, false), "Items: 0");
         let codex = json!({"rawOutput": {"result": {"content": [{"type": "text", "text": "{\"name\":\"Roof\"}"}]}, "error": null}});
         assert_eq!(outcome(&result_text(&codex), false), "Name: Roof");

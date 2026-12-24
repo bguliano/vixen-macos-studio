@@ -1,7 +1,7 @@
 # Agent Chat: design
 
 Chat with an AI agent inside Vixen Studio, over ACP (Agent Client Protocol). Studio-only; vanilla never gets it. Requested by
-Braden on 2026-12-23. Stage S1 (backlog B176) is in; S2 is next. This file is the living design: keep it current.
+Braden on 2026-12-23. Stages S1 (backlog B176) and S2 (B177) are in. This file is the living design: keep it current.
 
 Only "Braden asked for" is his. The rest is a proposal that changes, with the reason recorded, where the code or the protocol
 shows a better way.
@@ -30,13 +30,17 @@ shows a better way.
   audio or playback while used. The child process ends with the app.
 - Follow `docs/UI_GUIDE.md`, including VoiceOver and keyboard access.
 
-## Technical design (S1)
+## Technical design
 
 | Part | Where |
 |---|---|
 | Finding, installing and starting agents | `crates/studio-chat/src/agents.rs` |
 | The ACP client and the chat's state | `crates/studio-chat/src/chat.rs` |
 | Tool calls and results in plain words | `crates/studio-chat/src/words.rs` |
+| Pictures, kept while the chat is open | `crates/studio-chat/src/pictures.rs` |
+| What each reply changed, and its Undo | `crates/vixen-session/src/studio_chat_changes.rs` |
+| What's open, in words for the agent | `crates/vixen-session/src/studio_chat_context.rs` |
+| Asking the sequence and 3D windows what's open | `app/Sources/StudioAgent/StudioChatOpenDocuments.swift` |
 | Swift boundary | `crates/vixen-ffi/src/studio_chat.rs` |
 | The window's model | `app/Sources/StudioAgent/StudioAgentChat.swift` |
 | The window | `app/Sources/VixenAdmin/StudioAgentChatWindow.swift` |
@@ -63,6 +67,22 @@ shows a better way.
   has a bare one) or installed on a click: `npm install` of a pinned version with install scripts off, into
   `Agent Chat/Agents/<id>`, swapped in only when whole. Both are 350 to 400 MB, which the button's row says. Raise the versions in
   `KNOWN` deliberately; people with an older copy are offered Update.
+- **What's open goes along as text (S2).** The active sequence, its selected effects and the 3D Preview's scene, with the ids the
+  tools take, are shown above the message field; a click shows the exact text, and ✕ leaves a part out until it's about something
+  else. It's a block of its own after the user's words, because agents name a chat by how its first message starts, and it's
+  tagged so it can be taken off titles and reopened messages. Plain text works with every agent; ACP's embedded resources need a
+  capability. The chat asks the windows, twice a second and only while it shows, so a closed chat costs nothing.
+- **Pictures (S2)** come from the agent's own image blocks, and from the file a Studio tool says it wrote. Files are read as soon as
+  the call ends, since the next frame often has the same name, and only from the show's `Export` folder, because the path comes by
+  way of the agent. Up to 128 MB is kept in memory for one chat, the oldest going first. A click opens Quick Look.
+- **What a reply changed is read off the Undo lists (S2)**, not recorded beside them. The chat's MCP helper is started with
+  `--chat`, and a step recorded while that connection is served carries the reply's number. A reply's Undo takes back all of its
+  steps in one place (a sequence, or the show's own history), and only when nothing else came on top: never another edit along
+  the way. A closed sequence's changes, and files a tool wrote, aren't listed.
+- **Past chats are the agent's (S2).** Studio stores no messages. It asks with `session/list` for the chats of its own workspace
+  folder and reopens one with `session/load` in a fresh process, so the rule of one chat per process holds. Both Claude's and
+  Codex's adapters offer the two; for an agent that doesn't, the window says so. A reopened chat's picture files aren't shown,
+  since something else may have been drawn over them, and its old changes have no Undo of their own.
 
 ### Safety
 
@@ -88,8 +108,12 @@ shows a better way.
 - `scripts/check_studio_agent_chat.py`: the same in the app on a copy of a show. The scripted agent adds an effect to the open
   sequence and a 3D scene through the real MCP helper, and Undo takes both back; Live Output stays refused.
 - `VIXEN_STUDIO_CHAT=<folder>` keeps a test's settings and agents apart from the user's.
+- `scripts/check_studio_agent_chat_context.py` (S2): what's open and leaving it out, pictures, a reply's changes with Undo around an edit
+  of the user's, and past chats, in the app on a copy of a show.
+- `cargo test -p vixen-session studio_chat` and `-p studio-mcp --test agent_chat`: whose changes are whose.
 - **Not tested:** a real agent. None with an ACP adapter was installed and signed in on the build Mac, and S1 didn't install one.
-  The Claude (0.119.2) and Codex (2.17.0) adapters' source was read for how they name tools, sign in, ask permission and cancel.
+  The Claude (0.119.2) and Codex (2.17.0) adapters' source was read for how they name tools, sign in, ask permission and cancel, and for S2 how they
+  list, title and replay chats and send pictures.
   The real npm downloads weren't run either; the tests use a stand-in for npm.
 
 ## Stages
@@ -98,7 +122,7 @@ shows a better way.
   permission prompts, Stop, error states. Proof on a copy of a show: ask for a 3D scene or an effect, see it appear in the
   app, and undo it. Automated tests use a fake ACP agent, so they need no account and cost nothing. Test with a real agent
   only if one is already installed and signed in; otherwise report that as untested.
-- **S2, polish:** context from what's open (current sequence, selection, 3D scene) that the user can see and remove before
+- **S2, polish (done, B177):** context from what's open (current sequence, selection, 3D scene) that the user can see and remove before
   sending; pictures such as `preview3d_frame` and `preview_frame` shown in the chat; past chats reopened where the agent
   supports it; a changed-items summary with undo.
 

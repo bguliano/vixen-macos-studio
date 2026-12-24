@@ -2,10 +2,12 @@
 //! nothing. There are deliberately no MCP tools for any of this: an agent must not start agents, spend the user's money or
 //! answer a permission question meant for them.
 use crate::core::{FfiError, VixenCore};
+use crate::sequence::SequencerSession;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use studio_chat::chat::Limits;
-use studio_chat::{Agents, Chat, Session};
+use studio_chat::{Agents, Chat, Part, Session};
+use vixen_session::{studio_chat_changes as changes, studio_chat_context as context};
 
 const LOGGER: &str = "Vixen.Studio.AgentChat";
 
@@ -22,7 +24,7 @@ fn shared() -> Result<&'static Shared, FfiError> {
     SHARED
         .get_or_init(|| {
             let root = studio_chat::default_root()?;
-            let chat = Chat::new(Limits::default(), |line| vixen_session::logging::info(LOGGER, line));
+            let chat = Chat::new(Limits::default(), |line| vixen_session::logging::info(LOGGER, line)).on_reply(changes::begin_reply);
             Ok(Shared { agents: Agents::new(&root), root, chat, observer: Default::default() })
         })
         .as_ref()
@@ -91,10 +93,30 @@ pub fn studio_chat_remove(agent: String) -> Result<(), FfiError> {
     shared.agents.remove(&agent).map_err(FfiError::new)
 }
 
-/// Sends the user's message, or says why it can't go.
+/// Something the user has open, that goes along with a message.
+#[derive(uniffi::Record)]
+pub struct StudioChatPart {
+    pub label: String,
+    pub text: String,
+}
+
+/// Sends the user's message with what they have open, or says why it can't go.
 #[uniffi::export]
-pub fn studio_chat_send(text: String) -> Result<(), FfiError> {
-    shared()?.chat.send(&text).map_err(FfiError::new)
+pub fn studio_chat_send(text: String, context: Vec<StudioChatPart>) -> Result<(), FfiError> {
+    let context = context.into_iter().map(|p| Part { label: p.label, text: p.text }).collect();
+    shared()?.chat.send_with(&text, context).map_err(FfiError::new)
+}
+
+/// Asks the agent for its past chats; they come in the snapshot.
+#[uniffi::export]
+pub fn studio_chat_list_past() -> Result<(), FfiError> {
+    shared()?.chat.list_past().map_err(FfiError::new)
+}
+
+/// A picture of the chat as the file it came as, or nil once it's no longer kept.
+#[uniffi::export]
+pub fn studio_chat_picture(id: u64) -> Option<Vec<u8>> {
+    shared().ok()?.chat.picture(id).map(|bytes| bytes.to_vec())
 }
 
 #[uniffi::export]
@@ -134,7 +156,45 @@ pub fn studio_chat_shutdown() {
 }
 
 #[uniffi::export]
+impl SequencerSession {
+    /// The sequence and the effects selected in its window, for the chat (`studio_chat_context`): JSON `[{kind, id, label, text}]`.
+    pub fn studio_chat_context(&self, selected: Vec<u64>) -> String {
+        let selected: Vec<_> = selected.into_iter().map(vixen_session::sequence::EffectId).collect();
+        context::sequence(&self.session.lock(), &selected).to_string()
+    }
+}
+
+#[uniffi::export]
 impl VixenCore {
+    /// The 3D Preview's scene and what's chosen in it, for the chat, as `studioChatContext` gives a sequence.
+    pub fn studio_chat_scene_context(&self, scene: String, selected: Vec<String>) -> String {
+        context::scene(&self.inner, &scene, &selected).to_string()
+    }
+    /// What each reply changed (`studio_chat_changes::changes`), with command names in plain words.
+    pub fn studio_chat_changes(&self) -> String {
+        let mut all = changes::changes(&self.inner);
+        for place in all.as_array_mut().into_iter().flatten().flat_map(|c| c["places"].as_array_mut().into_iter().flatten()) {
+            for label in place["labels"].as_array_mut().into_iter().flatten().map(|l| &mut l["label"]) {
+                // The show's history names display edits by their command.
+                if let Some(command) = label.as_str().filter(|l| l.contains('_') && !l.contains(' ')) {
+                    *label = studio_chat::words::plain_tool(command).into();
+                }
+            }
+        }
+        all.to_string()
+    }
+    /// Takes back everything `reply` changed in one place, or says why it can't. The steps are the ones on Edit ▸ Undo, so agents
+    /// have this as `sequence_undo` and `display_undo`.
+    pub fn studio_chat_undo(&self, reply: u64, place: String) -> Result<u64, FfiError> {
+        changes::undo(&self.inner, reply, &place).map(|n| n as u64).map_err(FfiError::new)
+    }
+    /// Opens one of the agent's past chats in place of this one. May wait on the login shell, as `studio_chat_start`.
+    pub fn studio_chat_reopen(&self, agent: String, chat: String) -> Result<(), FfiError> {
+        let shared = shared()?;
+        let launch = shared.agents.launch(&agent).map_err(FfiError::new)?;
+        shared.chat.reopen(launch, Session { helper: helper()?, profile: self.data_root() }, &chat);
+        Ok(())
+    }
     /// Starts agent `agent` ("claude", "codex" or "custom") in a new chat on this show, and remembers the choice. With
     /// `keep`, the messages stay (Try Again). The agent gets the app's own MCP helper, so it joins this session. May wait on
     /// the login shell, so call it off the main actor.

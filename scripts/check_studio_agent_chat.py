@@ -55,7 +55,7 @@ CHROME = {"action": "hook", "name": "sequencer.chrome"}
 
 
 def discover(app, profile, env):
-    """An effect type, an element and a controller to use, read from the copy before the app opens it."""
+    """An effect type, an element, a controller and a 2D preview to use, and how many effects the sequence has, read from the copy before the app opens it."""
     bridge = subprocess.Popen([str(app / "Contents/Helpers/vixen-studio-mcp"), "--profile", str(profile)], env=env, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
@@ -70,13 +70,14 @@ def discover(app, profile, env):
         found = json.loads(request(3, "tools/call", {"name": "sequence_effects", "arguments": {"sequenceId": opened["sequenceId"]}})["content"][0]["text"])
         effect = found["effects"][0]
         controllers = json.loads(request(4, "tools/call", {"name": "controller_list", "arguments": {}})["content"][0]["text"])
-        return effect["typeId"], effect["targets"][0], controllers["items"][0]["id"]
+        previews = json.loads(request(5, "tools/call", {"name": "preview_list", "arguments": {}})["content"][0]["text"])
+        return effect["typeId"], effect["targets"][0], controllers["items"][0]["id"], max(previews["items"], key=lambda p: len(p["linkedNodeIds"]))["id"], found["total"]
     finally:
         bridge.stdin.close()
         bridge.wait(timeout=20)
 
 
-def script(type_id, target, controller):
+def script(type_id, target, controller, *_):
     batch = {"sequenceId": "$sequenceId", "ops": [{"op": "add", "typeId": type_id, "targetId": target, "startMs": 1000, "durationMs": 1500}]}
     return [
         wait(4), focus("Vixen Studio"), {"action": "studioSection", "name": "sequences"}, wait(1),
@@ -119,12 +120,14 @@ def script(type_id, target, controller):
     ]
 
 
-def main():
+def launch(steps_for, arguments, name):
+    """Runs the app on a copy of the show with the scripted agent as the custom one. `steps_for(app, profile, env)` gives the steps.
+    Returns the steps, their results, the work folder and the profile."""
     app = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build/Vixen.app"
     show = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "target/show-copy"
     fixture = ROOT / "target/debug/studio-chat-fixture"
     subprocess.run(["cargo", "build", "-q", "-p", "studio-chat", "--bin", "studio-chat-fixture"], cwd=ROOT, check=True)
-    work = ROOT / "target" / ("studio-agent-chat-" + uuid.uuid4().hex[:8])
+    work = ROOT / "target" / (name + "-" + uuid.uuid4().hex[:8])
     out, profile, chat = work / "out", work / "show", work / "chat"
     out.mkdir(parents=True)
     chat.mkdir()
@@ -132,9 +135,9 @@ def main():
     # A copy with a name of its own, so a leftover can be told from any other.
     agent = work / f"agent-{work.name[-8:]}"
     shutil.copy(fixture, agent)
-    (chat / "settings.json").write_text(json.dumps({"custom": f"'{agent}' --glitter"}))
+    (chat / "settings.json").write_text(json.dumps({"custom": f"'{agent}' {arguments}"}))
     env = dict(os.environ, VIXEN_MUTE="1", VIXEN_STUDIO_PLUGINS=str(work / "plugins"), VIXEN_STUDIO_CHAT=str(chat))
-    steps = script(*discover(app, profile, env))
+    steps = steps_for(app, profile, env)
     (work / "script.json").write_text(json.dumps({"steps": steps}))
     env.update(VIXEN_DATA=str(profile), VIXEN_UI_TEST=str(work / "script.json"), VIXEN_UI_TEST_OUT=str(out))
     leftovers = lambda: subprocess.run(["pgrep", "-f", agent.name], capture_output=True, text=True).stdout.split()
@@ -152,8 +155,17 @@ def main():
     assert not failed, failed
     assert len(results) == len(steps) - 1, (len(results), len(steps))  # quit exits before it's recorded
     assert not left, f"the agent outlived the app: {left}"
+    return steps, results, work, profile
 
-    details = lambda name, *path: [r["detail"] for s, r in zip(steps, results) if s.get("name") == name and (s.get("path") or [])[:len(path)] == list(path)]
+
+def details_of(steps, results):
+    """`details(hook, *path)`: what each step of that hook, whose path starts so, answered."""
+    return lambda name, *path: [r["detail"] for s, r in zip(steps, results) if s.get("name") == name and (s.get("path") or [])[:len(path)] == list(path)]
+
+
+def main():
+    steps, results, work, profile = launch(lambda *given: script(*discover(*given)), "--glitter", "studio-agent-chat")
+    details = details_of(steps, results)
     states = [dict(part.split("=", 1) for part in re.split(r" (?=\w+=)", d)) for d in details("studio.chat", "state")]
     items = details("studio.chat", "items")
     effects = [json.loads(d)["effects"] for d in details("sequencer.chrome")]

@@ -46,6 +46,9 @@ pub struct Server {
     listed_plugin_tools: Option<Vec<Value>>,
     /// The build of the vixen-studio-mcp bridge relaying this client, as it announced it (`BRIDGE_NOTIFICATION`).
     bridge: Option<Value>,
+    /// The bridge was started for Agent Chat (`--chat`), so what this client changes belongs to the chat's current reply
+    /// (`studio_chat_changes`). Only a label for the chat's own window: it allows nothing.
+    chat: bool,
     /// Whether this client has disconnected, asked while a render wait runs.
     hang_up: Option<cancel::HangUp>,
     /// The request being served, which the client can withdraw.
@@ -82,6 +85,7 @@ impl Server {
             plugins: None,
             listed_plugin_tools: None,
             bridge: None,
+            chat: false,
             hang_up: None,
             token: None,
         })
@@ -110,6 +114,7 @@ impl Server {
             plugins: None,
             listed_plugin_tools: None,
             bridge: None,
+            chat: false,
             hang_up: None,
             token: None,
         }
@@ -164,6 +169,7 @@ impl Server {
         let Some(id) = id else {
             if method == Some(BRIDGE_NOTIFICATION) {
                 self.bridge = request.get("params").and_then(|p| p.get("build")).and_then(announced_build);
+                self.chat = request["params"]["chat"] == true;
             }
             return None;
         };
@@ -214,6 +220,7 @@ impl Server {
             }
             "tools/call" => {
                 let name = p["name"].as_str().unwrap_or("");
+                let _reply = self.chat.then(vixen_session::studio_chat_changes::serve);
                 if let Some(answer) = self.call_plugin_tool(name, &p) {
                     return Some(json!({"jsonrpc":"2.0","id":id,"result":answer}));
                 }
@@ -581,8 +588,8 @@ pub fn build() -> Value {
 }
 
 /// `BRIDGE_NOTIFICATION`'s line for this binary.
-pub fn bridge_notification() -> String {
-    json!({"jsonrpc":"2.0","method":BRIDGE_NOTIFICATION,"params":{"build":build()}}).to_string()
+pub fn bridge_notification(chat: bool) -> String {
+    json!({"jsonrpc":"2.0","method":BRIDGE_NOTIFICATION,"params":{"build":build(),"chat":chat}}).to_string()
 }
 
 /// A bridge's announced build, kept only in `build()`'s shape: a hex commit, a short date and a flag.

@@ -5,12 +5,13 @@
 //! nothing runs while there's no agent. Calls from the app never wait for the agent. Each process has a generation number,
 //! and whatever a replaced one still says is ignored.
 use crate::agents::{signal_group, Launch};
+use crate::pictures::{self, Pictures};
 use crate::words;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -28,12 +29,23 @@ const MAX_TEXT: usize = 400_000;
 const MAX_DETAIL: usize = 6_000;
 const MAX_ITEMS: usize = 5_000;
 const STDERR_LINES: usize = 30;
+/// Past chats are asked for a page at a time, this many pages at most.
+const MAX_PAGES: usize = 10;
 
 /// What a chat's session is given: the app's MCP helper on the open show.
 #[derive(Clone, Debug)]
 pub struct Session {
     pub helper: PathBuf,
     pub profile: String,
+}
+
+/// Something the user has open, sent along with a message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// What the message shows of it.
+    pub label: String,
+    /// What the agent is told.
+    pub text: String,
 }
 
 /// How long the agent gets for each step.
@@ -82,6 +94,8 @@ impl Status {
 enum Asked {
     Initialize,
     NewSession,
+    LoadSession,
+    ListSessions,
     Authenticate,
     Prompt,
 }
@@ -97,6 +111,24 @@ struct Item {
     ended: bool,
     /// The agent's id for the message, when it gives one: a new id starts a new item.
     message: Option<String>,
+    /// `(id, name)` of the pictures to show.
+    pictures: Vec<(u64, String)>,
+    /// A tool call's answer has been looked at for a picture file.
+    looked: bool,
+    /// The user's messages: what went along, and the number of the reply, which what the agent changes is known by.
+    context: Vec<Part>,
+    reply: u64,
+}
+
+/// The agent's own list of the chats it can reopen. Studio keeps none.
+#[derive(Default)]
+struct Past {
+    /// Asked for before the agent was ready.
+    wanted: bool,
+    loading: bool,
+    pages: usize,
+    chats: Vec<Value>,
+    problem: Option<String>,
 }
 
 struct Permission {
@@ -117,6 +149,8 @@ struct Agent {
     next_request: u64,
     session_id: Option<String>,
     auth: Vec<Value>,
+    /// What it said it can do; null until it has.
+    capabilities: Value,
     /// Set while a step has a time limit.
     deadline: Option<Instant>,
 }
@@ -134,8 +168,15 @@ struct State {
     items: Vec<Item>,
     next_item: u64,
     permissions: VecDeque<Permission>,
-    /// A message sent before the session was ready; it goes as soon as it is.
-    queued: Option<String>,
+    /// The last message was sent before the session was ready; it goes as soon as it is.
+    queued: bool,
+    /// Counts the user's messages over every chat.
+    reply: u64,
+    begin_reply: Box<dyn Fn(u64) + Send + Sync>,
+    /// The past chat being reopened, until the agent has.
+    opening: Option<String>,
+    past: Past,
+    pictures: Pictures,
     cost: Option<String>,
     limits: Limits,
 }
@@ -169,11 +210,22 @@ impl Chat {
             items: Vec::new(),
             next_item: 1,
             permissions: VecDeque::new(),
-            queued: None,
+            queued: false,
+            reply: 0,
+            begin_reply: Box::new(|_| {}),
+            opening: None,
+            past: Past::default(),
+            pictures: Pictures::default(),
             cost: None,
             limits,
         };
         Chat { inner: Arc::new(Inner { state: Mutex::new(state), observer: Mutex::default(), told: AtomicBool::new(false), log: Box::new(log) }) }
+    }
+
+    /// `begin` gets a message's reply number just before the agent gets the message, under the chat's lock.
+    pub fn on_reply(self, begin: impl Fn(u64) + Send + Sync + 'static) -> Chat {
+        self.lock().begin_reply = Box::new(begin);
+        self
     }
 
     /// Called on any thread when something changed, once until the next `snapshot`.
@@ -202,8 +254,9 @@ impl Chat {
         result
     }
 
-    /// What the panel shows: `{revision, chat, status, agent, problem?, queued, cost?, auth, permission?, items}`, with only
-    /// the items changed after revision `after` of chat `chat` (0, 0: all of them).
+    /// What the panel shows: `{revision, chat, status, agent, problem?, queued, opening, cost?, auth, permission?, past, items}`,
+    /// with only the items changed after revision `after` of chat `chat` (0, 0: all of them). `past` is `{supported?, loading,
+    /// problem?, chats: [{id, title, updated?}]}`, newest first; `supported` is null until an agent has said.
     pub fn snapshot(&self, chat: u64, after: u64) -> Value {
         self.inner.told.store(false, Ordering::SeqCst);
         let state = self.lock();
@@ -219,10 +272,12 @@ impl Chat {
         let auth = state.agent.as_ref().map(|a| a.auth.iter().map(|m| json!({
             "id": m["id"], "name": m["name"], "description": m["description"], "terminal": m["type"] == "terminal",
         })).collect::<Vec<_>>()).unwrap_or_default();
+        let supported = state.agent.as_ref().filter(|a| !a.capabilities.is_null()).map(Agent::reopens);
+        let past = json!({"supported": supported, "loading": state.past.loading || state.past.wanted, "problem": state.past.problem, "chats": state.past.chats});
         json!({
             "revision": state.revision, "chat": state.chat, "status": state.status.name(), "agent": state.agent_name,
             "problem": state.problem.as_ref().map(|(title, detail)| json!({"title": title, "detail": detail})),
-            "queued": state.queued.is_some(), "cost": state.cost, "auth": auth, "permission": permission, "items": items,
+            "queued": state.queued, "opening": state.opening.is_some(), "past": past, "cost": state.cost, "auth": auth, "permission": permission, "items": items,
         })
     }
 
@@ -232,14 +287,42 @@ impl Chat {
 
     /// Clears the chat and starts `launch` (New Chat, or picking an agent). Returns at once.
     pub fn start(&self, launch: Launch, session: Session) {
+        self.clear(None);
+        self.spawn(launch, session);
+    }
+
+    /// Clears the chat and starts `launch` on one of its past chats, `id` from `snapshot`'s `past`. The agent tells the messages
+    /// again and remembers them.
+    pub fn reopen(&self, launch: Launch, session: Session, id: &str) {
+        self.clear(Some(id.to_string()));
+        self.spawn(launch, session);
+    }
+
+    fn clear(&self, opening: Option<String>) {
         self.end_agent();
         self.change(|state| {
-            state.items.clear();
-            state.queued = None;
+            state.clear_items();
+            state.queued = false;
             state.cost = None;
-            state.chat += 1;
+            state.opening = opening;
         });
-        self.spawn(launch, session);
+    }
+
+    /// Asks the agent for its past chats; they come in `snapshot`. Before the agent is ready, it's asked as soon as it is.
+    pub fn list_past(&self) -> Result<(), String> {
+        self.change(|state| {
+            match state.status {
+                Status::Idle | Status::Failed => return Err("The agent isn’t running. Start a new chat.".into()),
+                Status::Starting | Status::SignIn => state.past.wanted = true,
+                Status::Ready | Status::Working | Status::Stopping => state.ask_past(None),
+            }
+            Ok(())
+        })
+    }
+
+    /// A picture from an item's `pictures`, as the file it came as. `None` once newer ones have taken its room.
+    pub fn picture(&self, id: u64) -> Option<Arc<Vec<u8>>> {
+        self.lock().pictures.get(id)
     }
 
     /// Starts an agent under the messages already shown.
@@ -248,6 +331,7 @@ impl Chat {
             state.generation += 1;
             state.status = Status::Starting;
             state.problem = None;
+            state.past = Past { wanted: state.past.wanted, ..Past::default() };
             state.permissions.clear();
             state.agent_name = launch.name.clone();
             state.generation
@@ -292,7 +376,7 @@ impl Chat {
             let deadline = Some(Instant::now() + state.limits.start);
             state.agent = Some(Agent {
                 launch, session, pid, child: child.clone(), outbox, stderr: tail, pending: HashMap::new(), next_request: 1,
-                session_id: None, auth: Vec::new(), deadline,
+                session_id: None, auth: Vec::new(), capabilities: Value::Null, deadline,
             });
             // No file-system or terminal capability: Studio offers the agent nothing but its MCP tools. `auth.terminal` only
             // says that Studio can open the agent's own sign-in in Terminal.
@@ -411,6 +495,11 @@ impl Chat {
 
     /// Sends the user's message. Before the agent is ready it waits, and goes when the agent is. `Err` while it's working.
     pub fn send(&self, text: &str) -> Result<(), String> {
+        self.send_with(text, Vec::new())
+    }
+
+    /// `send`, telling the agent what the user has open too.
+    pub fn send_with(&self, text: &str, context: Vec<Part>) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("Type a message first.".into());
@@ -418,16 +507,20 @@ impl Chat {
         self.change(|state| {
             match state.status {
                 Status::Ready => {}
-                Status::Starting | Status::SignIn if state.queued.is_none() => {}
+                Status::Starting | Status::SignIn if state.opening.is_some() => return Err("Wait until the chat has opened.".to_string()),
+                Status::Starting | Status::SignIn if !state.queued => {}
                 Status::Starting | Status::SignIn => return Err("Your last message is still waiting for the agent.".to_string()),
                 Status::Working | Status::Stopping => return Err("The agent is still working. Stop it, or wait for it to finish.".to_string()),
                 Status::Idle | Status::Failed => return Err("The agent isn’t running. Start a new chat.".to_string()),
             }
-            state.add("user", text.to_string());
+            state.reply += 1;
+            let reply = state.reply;
+            let item = state.add("user", text.to_string());
+            (item.context, item.reply) = (context, reply);
             if state.status == Status::Ready {
-                state.prompt(text);
+                state.prompt();
             } else {
-                state.queued = Some(text.to_string());
+                state.queued = true;
             }
             Ok(())
         })
@@ -506,9 +599,9 @@ impl Chat {
     }
 
     fn received(&self, generation: u64, message: Incoming) {
-        self.change(|state| {
+        let files = self.change(|state| {
             if state.generation != generation || state.agent.is_none() {
-                return;
+                return Vec::new();
             }
             match message {
                 Incoming::Response { id, result } => {
@@ -524,7 +617,24 @@ impl Chat {
                     state.agent.as_mut().expect("checked").send(rpc::response(&id, Err(error)));
                 }
             }
+            state.picture_files()
         });
+        // Read now, before the agent goes on and maybe draws over it, but not under the lock.
+        for (item, path, profile) in files {
+            if let Some(bytes) = pictures::read(&path, Path::new(&profile)) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.change(|state| {
+                    let revision = state.revision;
+                    if state.generation != generation {
+                        return;
+                    }
+                    if let Some(item) = state.items.iter_mut().rfind(|i| i.id == item) {
+                        item.pictures.push((state.pictures.add(bytes), name));
+                        item.revision = revision;
+                    }
+                });
+            }
+        }
         // `answered` may have found the agent unusable.
         let broken = {
             let state = self.lock();
@@ -540,6 +650,11 @@ impl Agent {
     fn send(&mut self, bytes: Vec<u8>) {
         // The writer only goes away with the process, which the watch thread reports.
         let _ = self.outbox.send(bytes);
+    }
+
+    /// It can say which chats it has, and open one again with its messages.
+    fn reopens(&self) -> bool {
+        self.capabilities["loadSession"] == true && self.capabilities["sessionCapabilities"]["list"].is_object()
     }
 }
 
@@ -562,22 +677,97 @@ impl State {
         self.problem = Some((title.into(), why));
     }
 
+    /// The panel starts over.
+    fn clear_items(&mut self) {
+        self.items.clear();
+        self.pictures.clear();
+        self.chat += 1;
+    }
+
+    /// Starts the session: a new one, or the past chat being reopened.
     fn new_session(&mut self) {
         let Some(agent) = &mut self.agent else { return };
         agent.deadline = Some(Instant::now() + self.limits.start);
-        let params = json!({
+        let mut params = json!({
             "cwd": agent.launch.workspace,
-            "mcpServers": [{"name": words::SERVER, "command": agent.session.helper, "args": ["--profile", agent.session.profile], "env": []}],
+            "mcpServers": [{"name": words::SERVER, "command": agent.session.helper, "args": ["--profile", agent.session.profile, "--chat"], "env": []}],
         });
         self.status = Status::Starting;
+        if let Some(id) = self.opening.clone() {
+            if agent.capabilities["loadSession"] != true {
+                return self.broken("This agent can’t reopen chats", "Start a new chat instead.".into());
+            }
+            params["sessionId"] = json!(id);
+            // Its messages come before the answer.
+            agent.session_id = Some(id);
+            self.clear_items();
+            return self.request(Asked::LoadSession, "session/load", params);
+        }
         self.request(Asked::NewSession, "session/new", params);
     }
 
-    fn prompt(&mut self, text: &str) {
+    /// Sends the user's last message.
+    fn prompt(&mut self) {
+        let Some(item) = self.items.iter().rfind(|i| i.kind == "user") else { return };
+        let mut blocks = vec![json!({"type": "text", "text": item.text})];
+        if !item.context.is_empty() {
+            blocks.push(json!({"type": "text", "text": words::context(item.context.iter().map(|p| p.text.as_str()))}));
+        }
+        (self.begin_reply)(item.reply);
         let session = self.agent.as_ref().and_then(|a| a.session_id.clone());
+        self.queued = false;
         self.status = Status::Working;
         self.problem = None;
-        self.request(Asked::Prompt, "session/prompt", json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}));
+        self.request(Asked::Prompt, "session/prompt", json!({"sessionId": session, "prompt": blocks}));
+    }
+
+    /// The session is there.
+    fn ready(&mut self) {
+        self.status = Status::Ready;
+        if std::mem::take(&mut self.past.wanted) {
+            self.ask_past(None);
+        }
+        if self.queued {
+            self.prompt();
+        }
+    }
+
+    fn ask_past(&mut self, cursor: Option<&str>) {
+        let Some(agent) = self.agent.as_ref().filter(|a| a.reopens()) else { return };
+        // The chats of Studio's own folder: the agent may have many others.
+        let mut params = json!({"cwd": agent.launch.workspace});
+        match cursor {
+            Some(cursor) => params["cursor"] = json!(cursor),
+            None if self.past.loading => return,
+            None => self.past.pages = 0,
+        }
+        self.past.loading = true;
+        self.past.problem = None;
+        self.request(Asked::ListSessions, "session/list", params);
+    }
+
+    fn listed(&mut self, answer: &Value) {
+        let Some(agent) = &self.agent else { return };
+        let folder = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let ours = folder(&agent.launch.workspace);
+        let mut chats = if self.past.pages == 0 { Vec::new() } else { std::mem::take(&mut self.past.chats) };
+        for chat in answer["sessions"].as_array().into_iter().flatten() {
+            let (Some(id), Some(cwd)) = (chat["sessionId"].as_str(), chat["cwd"].as_str()) else { continue };
+            // Not the open one, nor another folder's from an agent that ignores the filter.
+            if agent.session_id.as_deref() == Some(id) || folder(Path::new(cwd)) != ours || chats.iter().any(|c| c["id"] == id) {
+                continue;
+            }
+            let title = words::one_line(&words::without_context(chat["title"].as_str().unwrap_or("")), 120);
+            chats.push(json!({"id": id, "title": if title.is_empty() { "Untitled chat".into() } else { title }, "updated": chat["updatedAt"].as_str()}));
+        }
+        // ISO 8601, so the text sorts as the time does.
+        chats.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
+        self.past.chats = chats;
+        self.past.pages += 1;
+        match answer["nextCursor"].as_str() {
+            Some(cursor) if self.past.pages < MAX_PAGES => self.ask_past(Some(cursor)),
+            _ => self.past.loading = false,
+        }
     }
 
     fn needs_sign_in(&mut self) {
@@ -588,15 +778,22 @@ impl State {
     }
 
     fn answered(&mut self, asked: Asked, result: Result<Value, RpcError>) {
-        if let Some(agent) = &mut self.agent {
+        // Listing goes on beside the rest: its answer says nothing about a step with a time limit.
+        if let Some(agent) = self.agent.as_mut().filter(|_| asked != Asked::ListSessions) {
             agent.deadline = None;
         }
         match (asked, result) {
+            (Asked::ListSessions, Ok(answer)) => self.listed(&answer),
+            (Asked::ListSessions, Err(error)) => {
+                self.past.loading = false;
+                self.past.problem = Some(error_text(&error));
+            }
             (Asked::Initialize, Ok(answer)) => {
                 if answer["protocolVersion"].as_u64() != Some(PROTOCOL) {
                     return self.broken("This agent speaks a different version of ACP", "Vixen Studio needs an agent that supports ACP version 1. Updating the agent may help.".into());
                 }
                 if let Some(agent) = &mut self.agent {
+                    agent.capabilities = json!({"loadSession": answer["agentCapabilities"]["loadSession"], "sessionCapabilities": answer["agentCapabilities"]["sessionCapabilities"]});
                     // Methods that want Studio to hand over a key are left out: Studio never handles credentials.
                     agent.auth = answer["authMethods"].as_array().cloned().unwrap_or_default().into_iter()
                         .filter(|m| m["id"].is_string() && m["name"].is_string() && m["_meta"].get("api-key").is_none()).collect();
@@ -608,13 +805,16 @@ impl State {
                     if let Some(agent) = &mut self.agent {
                         agent.session_id = Some(id.to_string());
                     }
-                    self.status = Status::Ready;
-                    if let Some(text) = self.queued.take() {
-                        self.prompt(&text);
-                    }
+                    self.ready();
                 }
                 None => self.broken("The agent didn’t start a chat", "It answered without a session.".into()),
             },
+            (Asked::LoadSession, Ok(_)) => {
+                self.opening = None;
+                self.finish_turn();
+                self.ready();
+            }
+            (Asked::LoadSession, Err(error)) if error.code != AUTH_REQUIRED => self.broken("The agent couldn’t open this chat", error_text(&error)),
             (Asked::Authenticate, Ok(_)) => self.new_session(),
             (Asked::Authenticate, Err(error)) => {
                 self.needs_sign_in();
@@ -638,7 +838,7 @@ impl State {
                 self.finish_turn();
                 if asked == Asked::Prompt {
                     // Nothing came of it, so it goes again after signing in.
-                    self.queued = self.items.iter().rev().find(|i| i.kind == "user").map(|i| i.text.clone());
+                    self.queued = self.items.iter().any(|i| i.kind == "user");
                 }
                 self.needs_sign_in();
             }
@@ -648,7 +848,7 @@ impl State {
                 self.status = Status::Ready;
                 self.add("note", if stopping { "Stopped.".into() } else { format!("The agent couldn’t finish: {}", error_text(&error)) });
             }
-            (Asked::Initialize | Asked::NewSession, Err(error)) => self.broken("The agent could not start a chat", error_text(&error)),
+            (Asked::Initialize | Asked::NewSession | Asked::LoadSession, Err(error)) => self.broken("The agent could not start a chat", error_text(&error)),
         }
     }
 
@@ -688,12 +888,20 @@ impl State {
         }
         let id = self.next_item;
         self.next_item += 1;
-        self.items.push(Item { id, revision: self.revision, kind, text, call: Value::Null, ended: false, message: None });
+        self.items.push(Item { id, revision: self.revision, kind, text, call: Value::Null, ended: false, message: None, pictures: Vec::new(), looked: false, context: Vec::new(), reply: 0 });
         self.items.last_mut().expect("just added")
     }
 
     fn updated(&mut self, update: &Value) {
+        if self.opening.is_some() {
+            // A long chat takes a while to tell; each message says it's getting there.
+            if let Some(agent) = &mut self.agent {
+                agent.deadline = Some(Instant::now() + self.limits.start);
+            }
+        }
         match update["sessionUpdate"].as_str().unwrap_or("") {
+            // Only a chat being reopened: the user's own are there already.
+            "user_message_chunk" if self.opening.is_some() => self.append("user", update),
             "agent_message_chunk" => self.append("agent", update),
             "agent_thought_chunk" => self.append("thought", update),
             "tool_call" | "tool_call_update" => self.tool(update),
@@ -726,10 +934,17 @@ impl State {
     }
 
     fn append(&mut self, kind: &'static str, update: &Value) {
+        if kind == "agent" {
+            if let Some(bytes) = pictures::in_block(&update["content"]) {
+                let id = self.pictures.add(bytes);
+                self.add("picture", String::new()).pictures.push((id, "Picture".into()));
+                return;
+            }
+        }
         let Some(text) = words::content_text(&update["content"]).filter(|t| !t.is_empty()) else { return };
         let message = update["messageId"].as_str().map(str::to_string);
         let revision = self.revision;
-        if let Some(last) = self.items.last_mut().filter(|i| i.kind == kind && i.message == message) {
+        if let Some(last) = self.items.last_mut().filter(|i| i.kind == kind && (i.message == message || (kind == "user" && words::is_context(&text)))) {
             if last.text.len() < MAX_TEXT {
                 last.text.push_str(&text);
                 last.revision = revision;
@@ -745,13 +960,42 @@ impl State {
     fn tool(&mut self, update: &Value) {
         let Some(id) = update["toolCallId"].as_str() else { return };
         let revision = self.revision;
-        let found = self.items.iter().rposition(|i| i.kind == "tool" && i.call["toolCallId"] == id);
-        let item = match found {
-            Some(at) => &mut self.items[at],
-            None => self.add("tool", String::new()),
-        };
+        let at = self.items.iter().rposition(|i| i.kind == "tool" && i.call["toolCallId"] == id).unwrap_or_else(|| {
+            self.add("tool", String::new());
+            self.items.len() - 1
+        });
+        let item = &mut self.items[at];
         item.revision = revision;
         merge_call(&mut item.call, update);
+        // Pictures leave the call, which is copied often. New content replaces the old, pictures too.
+        if let Some(blocks) = item.call["content"].as_array_mut().filter(|_| update["content"].is_array()) {
+            let mut shown = Vec::new();
+            blocks.retain(|block| match pictures::in_block(&block["content"]) {
+                Some(bytes) => {
+                    shown.push((self.pictures.add(bytes), "Picture".to_string()));
+                    false
+                }
+                None => true,
+            });
+            if !shown.is_empty() {
+                item.pictures = shown;
+            }
+        }
+    }
+
+    /// The picture files that Studio's tools have just said they wrote, as `(item, file, profile)`, each once. A reopened chat's
+    /// are left out: something else may have been drawn over them since.
+    fn picture_files(&mut self) -> Vec<(u64, PathBuf, String)> {
+        let Some(agent) = &self.agent else { return Vec::new() };
+        let reopening = self.opening.is_some();
+        let mut files = Vec::new();
+        for item in self.items.iter_mut().rev().take_while(|i| i.kind != "user").filter(|i| i.kind == "tool" && !i.looked && i.call["status"] == "completed") {
+            item.looked = true;
+            if !reopening && item.pictures.is_empty() && words::studio_tool(&item.call).is_some() {
+                files.extend(pictures::named_in(&words::result_text(&item.call)).map(|path| (item.id, path, agent.session.profile.clone())));
+            }
+        }
+        files
     }
 
     /// `session/request_permission`: always put to the user, never answered here.
@@ -790,10 +1034,16 @@ fn merge_call(call: &mut Value, update: &Value) {
 }
 
 fn item_json(item: &Item) -> Value {
+    let pictures: Vec<Value> = item.pictures.iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
+    if item.kind == "user" {
+        let context: Vec<&str> = item.context.iter().map(|p| p.label.as_str()).collect();
+        return json!({"id": item.id, "kind": "user", "text": words::without_context(&item.text), "context": context, "reply": item.reply});
+    }
     if item.kind != "tool" {
-        return json!({"id": item.id, "kind": item.kind, "text": item.text});
+        return json!({"id": item.id, "kind": item.kind, "text": item.text, "pictures": pictures});
     }
     let mut json = call_json(&item.call, item.ended);
+    json["pictures"] = json!(pictures);
     json["id"] = json!(item.id);
     json["kind"] = json!("tool");
     json

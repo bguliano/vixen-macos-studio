@@ -79,9 +79,13 @@
   "file": "crates/vixen-session/src/undo.rs",
   "hash": "ee4d83e6fc4c165b"
  },
+ "block:chat-changes-stack": {
+  "file": "crates/vixen-session/src/undo.rs",
+  "hash": "c3fb6648f7eec594"
+ },
  "block:chat-lock-entry": {
   "file": "Cargo.lock",
-  "hash": "76296d9f285d46b0"
+  "hash": "35fab1696e52cdf3"
  },
  "block:coarse-fine-always-live": {
   "file": "app/Sources/VixenDialogs/FilterSheets.swift",
@@ -1807,6 +1811,10 @@
   "file": "app/Sources/VixenSequencer/SequencerScene.swift",
   "hash": "288860d93ff8cd0d"
  },
+ "line:app/Sources/VixenSequencer/SequencerScene.swift:58dabcba05baa2f8": {
+  "file": "app/Sources/VixenSequencer/SequencerScene.swift",
+  "hash": "58dabcba05baa2f8"
+ },
  "line:app/Sources/VixenSequencer/SequencerScene.swift:6de271cff069801d": {
   "file": "app/Sources/VixenSequencer/SequencerScene.swift",
   "hash": "6de271cff069801d"
@@ -2539,6 +2547,10 @@
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "3f8cc9b14ed9d558"
  },
+ "line:crates/vixen-session/src/lib.rs:46b7ae2131aeeb1f": {
+  "file": "crates/vixen-session/src/lib.rs",
+  "hash": "46b7ae2131aeeb1f"
+ },
  "line:crates/vixen-session/src/lib.rs:490209645eeceaa4": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "490209645eeceaa4"
@@ -2566,6 +2578,10 @@
  "line:crates/vixen-session/src/lib.rs:695eaa8b0d0336c4": {
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "695eaa8b0d0336c4"
+ },
+ "line:crates/vixen-session/src/lib.rs:6b58f2a3c1b004e8": {
+  "file": "crates/vixen-session/src/lib.rs",
+  "hash": "6b58f2a3c1b004e8"
  },
  "line:crates/vixen-session/src/lib.rs:71eeca2dd233139f": {
   "file": "crates/vixen-session/src/lib.rs",
@@ -2655,6 +2671,10 @@
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "278a68c0b8de1c3d"
  },
+ "line:crates/vixen-session/src/sequence.rs:2baaf8b146925e00": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "2baaf8b146925e00"
+ },
  "line:crates/vixen-session/src/sequence.rs:64772f39f145b378": {
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "64772f39f145b378"
@@ -2662,6 +2682,10 @@
  "line:crates/vixen-session/src/sequence.rs:655abb5874355daa": {
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "655abb5874355daa"
+ },
+ "line:crates/vixen-session/src/sequence.rs:68721c11749368ba": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "68721c11749368ba"
  },
  "line:crates/vixen-session/src/sequence.rs:c4f258362eb26588": {
   "file": "crates/vixen-session/src/sequence.rs",
@@ -2766,6 +2790,14 @@
  "line:crates/vixen-session/src/tools/polygon/morph.rs:298f9df185f98fb7": {
   "file": "crates/vixen-session/src/tools/polygon/morph.rs",
   "hash": "298f9df185f98fb7"
+ },
+ "line:crates/vixen-session/src/undo.rs:2657e1efca72e0e5": {
+  "file": "crates/vixen-session/src/undo.rs",
+  "hash": "2657e1efca72e0e5"
+ },
+ "line:crates/vixen-session/src/undo.rs:3cc3295008e28c55": {
+  "file": "crates/vixen-session/src/undo.rs",
+  "hash": "3cc3295008e28c55"
  },
  "line:crates/vixen-session/src/undo.rs:68f9eacc46d03920": {
   "file": "crates/vixen-session/src/undo.rs",

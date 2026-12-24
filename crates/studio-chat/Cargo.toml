@@ -12,6 +12,7 @@ name = "studio-chat-fixture"
 path = "src/bin/studio-chat-fixture.rs"
 
 [dependencies]
+base64 = "0.22"
 libc = "0.2"
 serde_json.workspace = true
 studio-plugins = { path = "../studio-plugins" }

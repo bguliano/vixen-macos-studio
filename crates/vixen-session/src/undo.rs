@@ -201,6 +201,7 @@ pub struct UndoStack {
 pub(crate) struct UndoEntry {
     pub(crate) action: UndoAction,
     pub(crate) description: String,
+    pub(crate) studio_reply: u64, // STUDIO: the Agent Chat reply that made the step, 0 for anyone else (studio_chat_changes.rs)
 }
 
 impl UndoStack {
@@ -208,7 +209,7 @@ impl UndoStack {
     pub fn push(&mut self, action: UndoAction) {
         self.redo.clear();
         let description = action.description();
-        self.push_undo_keeping_redo(UndoEntry { action, description });
+        self.push_undo_keeping_redo(UndoEntry { action, description, studio_reply: crate::studio_chat_changes::current() }); // STUDIO: Agent Chat's changes
     }
 
     pub(crate) fn push_undo_keeping_redo(&mut self, entry: UndoEntry) {
@@ -237,6 +238,13 @@ impl UndoStack {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+
+    // STUDIO-BEGIN chat-changes-stack: which steps an Agent Chat reply made (studio_chat_changes.rs)
+    /// `(reply, description)` of every step to undo and to redo, the next one last.
+    pub(crate) fn studio_steps(&self) -> [Vec<(u64, &str)>; 2] {
+        [&self.undo, &self.redo].map(|list| list.iter().map(|e| (e.studio_reply, e.description.as_str())).collect())
+    }
+    // STUDIO-END chat-changes-stack
 
     /// Descriptions, newest first, for the Undo button's list.
     pub fn undo_descriptions(&self) -> Vec<String> {

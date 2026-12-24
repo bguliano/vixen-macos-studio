@@ -3,13 +3,14 @@
 //! Studio is the ACP client. It runs an agent the user picked as a child process, speaks JSON-RPC 2.0 with it over
 //! stdin/stdout (`chat`), and hands it the app's own MCP helper, so the agent changes the open show with the same tools,
 //! documents and undo as any other MCP client. Nothing here edits a show. `agents` finds, installs and starts agents;
-//! `words` turns tool calls into plain words. See `studio/AGENT-CHAT-DESIGN.md`.
+//! `pictures` keeps the pictures shown, and `words` turns tool calls into plain words. See `studio/AGENT-CHAT-DESIGN.md`.
 pub mod agents;
 pub mod chat;
+pub mod pictures;
 pub mod words;
 
 pub use agents::{Agents, Launch};
-pub use chat::{Chat, Session};
+pub use chat::{Chat, Part, Session};
 
 use std::path::PathBuf;
 

@@ -31,8 +31,9 @@ fn profile_display(root: &Path) -> Result<studio_plugins::process::DisplaySink, 
 }
 
 enum Mode {
-    /// MCP on stdio: attach to whoever serves the profile, otherwise host the session in this process.
-    Stdio,
+    /// MCP on stdio: attach to whoever serves the profile, otherwise host the session in this process. `chat` (`--chat`, which
+    /// only Agent Chat passes) says the client is the agent in its window.
+    Stdio { chat: bool },
     /// MCP on stdio, through a background session that outlives this process.
     Persist,
     /// Host the session in the foreground until it has had no clients for `idle` (zero: never).
@@ -46,17 +47,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     lock::handle_stop_signals()?;
     let mut args = std::env::args_os().skip(1).map(|a| a.into_string().map_err(|_| USAGE));
     let mut profile = None;
-    let mut mode = Mode::Stdio;
+    let mut mode = Mode::Stdio { chat: false };
     let mut idle = None;
     while let Some(arg) = args.next() {
         match arg?.as_str() {
             "--profile" if profile.is_none() => profile = Some(args.next().ok_or(USAGE)??),
-            "--persist" if matches!(mode, Mode::Stdio) => mode = Mode::Persist,
-            "--serve" if matches!(mode, Mode::Stdio) => mode = Mode::Serve { idle: Duration::ZERO },
+            "--chat" if matches!(mode, Mode::Stdio { .. }) => mode = Mode::Stdio { chat: true },
+            "--persist" if matches!(mode, Mode::Stdio { chat: false }) => mode = Mode::Persist,
+            "--serve" if matches!(mode, Mode::Stdio { chat: false }) => mode = Mode::Serve { idle: Duration::ZERO },
             "--idle" if idle.is_none() => {
                 idle = Some(Duration::from_secs(args.next().ok_or(USAGE)??.parse().map_err(|_| USAGE)?))
             }
-            "call" if matches!(mode, Mode::Stdio) => {
+            "call" if matches!(mode, Mode::Stdio { chat: false }) => {
                 let tool = args.next().ok_or(USAGE)??;
                 mode = Mode::Call { tool, arguments: args.next().transpose()? };
                 if args.next().is_some() {
@@ -77,8 +79,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (Mode::Serve { .. }, Some(idle)) => serve(&root, idle),
         (_, Some(_)) => Err(USAGE.into()),
         (Mode::Serve { idle }, None) => serve(&root, idle),
-        (Mode::Stdio, None) => stdio(&root),
-        (Mode::Persist, None) => proxy(persistent(&root)?),
+        (Mode::Stdio { chat }, None) => stdio(&root, chat),
+        (Mode::Persist, None) => proxy(persistent(&root)?, false),
         (Mode::Call { tool, arguments }, None) => call(persistent(&root)?, &tool, arguments),
     }
 }
@@ -139,21 +141,21 @@ fn client_gone() -> bool {
     studio_mcp::socket::hung_up(&std::io::stdout())
 }
 
-fn proxy(mut socket: UnixStream) -> Result<(), Box<dyn std::error::Error>> {
+fn proxy(mut socket: UnixStream, chat: bool) -> Result<(), Box<dyn std::error::Error>> {
     // Tell the session this bridge's own build, which can differ from the app's (studio_status' bridge).
-    writeln!(socket, "{}", studio_mcp::bridge_notification())?;
+    writeln!(socket, "{}", studio_mcp::bridge_notification(chat))?;
     studio_mcp::socket::proxy(socket, std::io::stdin().lock(), std::io::stdout(), studio_mcp::socket::KEEPALIVE, client_gone)?;
     Ok(())
 }
 
-fn stdio(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn stdio(root: &Path, chat: bool) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(socket) = attach(root)? {
-        return proxy(socket);
+        return proxy(socket, chat);
     }
     let host = match host(root) {
         Ok(host) => host,
         // Another bridge may have taken the lock a moment ago and be about to serve.
-        Err(error) => return proxy(attach_within(root, Duration::from_secs(3))?.ok_or(error)?),
+        Err(error) => return proxy(attach_within(root, Duration::from_secs(3))?.ok_or(error)?, chat),
     };
     let mut server = studio_mcp::Server::attach(host.core.clone(), false).with_hang_up(Arc::new(client_gone));
     studio_mcp::serve(&mut server, BufReader::new(std::io::stdin()), std::io::stdout().lock())?;
@@ -226,7 +228,7 @@ fn call(stream: UnixStream, tool: &str, arguments: Option<String>) -> Result<(),
     }
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    writeln!(writer, "{}", studio_mcp::bridge_notification())?;
+    writeln!(writer, "{}", studio_mcp::bridge_notification(false))?;
     for message in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","clientInfo":{"name":"vixen-studio-mcp call","version":env!("CARGO_PKG_VERSION")},"capabilities":{}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),

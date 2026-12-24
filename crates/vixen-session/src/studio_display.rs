@@ -22,6 +22,8 @@ struct Entry {
     label: String,
     system: SystemData,
     kind: Kind,
+    /// The Agent Chat reply that made the step, 0 for anyone else (`studio_chat_changes`).
+    reply: u64,
     /// An image map step's picture folders as they were (`studio_lipsync`).
     pictures: Option<crate::studio_lipsync::Pictures>,
     /// A user dictionary step's file as it was (`studio_phoneme_mappings`).
@@ -48,6 +50,18 @@ enum Kind {
     Face,
 }
 impl Kind {
+    /// What a step of this kind changed, in the interface's words.
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Display => "Display",
+            Kind::Preview => "Previews",
+            Kind::Schedule => "Schedule",
+            Kind::LipSync => "LipSync image maps",
+            Kind::Dictionary => "LipSync dictionary",
+            Kind::Scene3d => "3D scenes",
+            Kind::Face => "Face mapping",
+        }
+    }
     fn of(command: &str) -> Kind {
         if crate::studio_previews::is_command(command) {
             Kind::Preview
@@ -223,6 +237,11 @@ impl StudioDisplay {
         let s = self.state.lock();
         json!({"revision":s.revision,"undo":s.undo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"redo":s.redo.iter().rev().map(|e|&e.label).collect::<Vec<_>>(),"undoPreviewOnly":s.undo.last().is_some_and(|e|e.kind!=Kind::Display),"redoPreviewOnly":s.redo.last().is_some_and(|e|e.kind!=Kind::Display),"undoScene3d":s.undo.last().is_some_and(|e|e.kind==Kind::Scene3d),"redoScene3d":s.redo.last().is_some_and(|e|e.kind==Kind::Scene3d)})
     }
+    /// `(reply, label, what it changed)` of every step to undo and to redo, the next one last (`studio_chat_changes`).
+    pub(crate) fn chat_steps(&self) -> [Vec<(u64, String, &'static str)>; 2] {
+        let state = self.state.lock();
+        [&state.undo, &state.redo].map(|list| list.iter().map(|e| (e.reply, e.label.clone(), e.kind.title())).collect())
+    }
     /// One validated, undoable transaction; no filesystem writes or controller starts.
     /// expected_revision prevents stale inspectors from overwriting newer agent/UI work.
     pub fn execute(
@@ -356,6 +375,7 @@ impl StudioDisplay {
                     label: entry.label.clone(),
                     system: before,
                     kind,
+                    reply: entry.reply,
                     pictures,
                     dictionary,
                     scenes,
@@ -387,6 +407,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Preview,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
             dictionary: None,
                     scenes: None,
@@ -409,6 +430,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Schedule,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
             dictionary: None,
                     scenes: None,
@@ -435,6 +457,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::LipSync,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: Some(pictures),
                     dictionary: None,
                     scenes: None,
@@ -456,6 +479,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Face,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
                     dictionary: None,
                     scenes: None,
@@ -477,6 +501,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Scene3d,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
                     dictionary: None,
                     scenes: Some(scenes),
@@ -500,6 +525,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Dictionary,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
                     dictionary: Some(saved),
                     scenes: None,
@@ -528,6 +554,7 @@ impl StudioDisplay {
                     label,
                     system: before,
                     kind: Kind::Display,
+                    reply: crate::studio_chat_changes::current(),
                     pictures: None,
             dictionary: None,
                     scenes: None,
@@ -634,6 +661,7 @@ impl StudioDisplay {
             label: label.into(),
             system: before,
             kind: Kind::Display,
+            reply: crate::studio_chat_changes::current(),
             pictures: None,
             dictionary: None,
             scenes: None,
@@ -678,6 +706,7 @@ impl StudioDisplay {
             label: label.into(),
             system: before,
             kind: Kind::Preview,
+            reply: crate::studio_chat_changes::current(),
             pictures: None,
             dictionary: None,
             scenes: None,
@@ -741,6 +770,7 @@ impl StudioDisplay {
                 label: crate::studio_face_mapping::LABEL.into(),
                 system: start.system,
                 kind: Kind::Face,
+                reply: crate::studio_chat_changes::current(),
                 pictures: None,
                 dictionary: None,
                 scenes: None,
