@@ -58,6 +58,10 @@ shows a better way.
   window (Window ▸ Agent Chat, ⌃⌘A, or the show window's toolbar) stays beside whichever that is.
 - **One chat, one process.** New Chat starts the agent afresh, so nothing leaks from one chat into the next and there is one way
   out of any trouble. Try Again starts it afresh under the same messages and says it doesn't remember them.
+- **Signing in again goes on with the same chat (B179).** When the agent signs the user out in the middle, its session is loaded
+  again with `session/load`: in the same process, or after a Terminal sign-in (all of Claude's are) in the one Try Again starts.
+  The messages it tells again are dropped, since the ones shown carry the reply numbers Undo goes by. An agent that can't load,
+  or fails to, gets a new session and the chat says it doesn't remember.
 - **Threads, not polling.** A reader, a writer and a watch thread live as long as the process; with no agent there are none.
   Calls from the app never wait for the agent. The window reads changes at most 30 times a second, and only the changed items.
 - **A folder of its own.** The session's `cwd` is `Agent Chat/Workspace` in Studio's Application Support folder, never the show

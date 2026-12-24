@@ -175,6 +175,8 @@ struct State {
     begin_reply: Box<dyn Fn(u64) + Send + Sync>,
     /// The past chat being reopened, until the agent has.
     opening: Option<String>,
+    /// This chat's own session, being loaded again after signing in, until the agent has. Its messages are already shown.
+    resuming: Option<String>,
     past: Past,
     pictures: Pictures,
     cost: Option<String>,
@@ -214,6 +216,7 @@ impl Chat {
             reply: 0,
             begin_reply: Box::new(|_| {}),
             opening: None,
+            resuming: None,
             past: Past::default(),
             pictures: Pictures::default(),
             cost: None,
@@ -305,6 +308,7 @@ impl Chat {
             state.queued = false;
             state.cost = None;
             state.opening = opening;
+            state.resuming = None;
         });
     }
 
@@ -587,14 +591,18 @@ impl Chat {
         })
     }
 
-    /// Try Again after signing in elsewhere or a failure: starts the agent afresh. The messages and an unsent one stay.
+    /// Try Again after signing in elsewhere or a failure: starts the agent afresh. The messages and an unsent one stay. After
+    /// signing in, the same agent is asked to go on with its session; after a failure it isn't, as that may be what failed.
     pub fn retry(&self, launch: Launch, session: Session) {
-        self.end_agent();
         self.change(|state| {
-            if state.items.iter().any(|i| !matches!(i.kind, "user" | "note")) {
-                state.add("note", "The agent started again. It doesn’t remember the messages above.".into());
+            let signed_out = state.status == Status::SignIn && state.opening.is_none();
+            let open = state.agent.as_ref().filter(|a| signed_out && a.launch.id == launch.id).and_then(|a| a.session_id.clone().or(state.resuming.clone()));
+            state.resuming = open;
+            if state.resuming.is_none() {
+                state.forgotten();
             }
         });
+        self.end_agent();
         self.spawn(launch, session);
     }
 
@@ -684,7 +692,16 @@ impl State {
         self.chat += 1;
     }
 
-    /// Starts the session: a new one, or the past chat being reopened.
+    /// Says that the agent no longer knows the messages shown, if it has answered any.
+    fn forgotten(&mut self) {
+        if self.items.iter().any(|i| !matches!(i.kind, "user" | "note")) {
+            // A waiting message is above the note too, but the agent does get that one.
+            let which = if self.queued { "before your last one" } else { "above" };
+            self.add("note", format!("The agent started again. It doesn’t remember the messages {which}."));
+        }
+    }
+
+    /// Starts the session: a new one, the past chat being reopened, or this chat's own after signing in again.
     fn new_session(&mut self) {
         let Some(agent) = &mut self.agent else { return };
         agent.deadline = Some(Instant::now() + self.limits.start);
@@ -702,6 +719,16 @@ impl State {
             agent.session_id = Some(id);
             self.clear_items();
             return self.request(Asked::LoadSession, "session/load", params);
+        }
+        if let Some(id) = self.resuming.clone() {
+            if agent.capabilities["loadSession"] == true {
+                params["sessionId"] = json!(id);
+                agent.session_id = Some(id);
+                return self.request(Asked::LoadSession, "session/load", params);
+            }
+            self.resuming = None;
+            agent.session_id = None;
+            self.forgotten();
         }
         self.request(Asked::NewSession, "session/new", params);
     }
@@ -811,11 +838,26 @@ impl State {
             },
             (Asked::LoadSession, Ok(_)) => {
                 self.opening = None;
+                self.resuming = None;
                 self.finish_turn();
                 self.ready();
             }
+            (Asked::LoadSession, Err(error)) if error.code != AUTH_REQUIRED && self.resuming.take().is_some() => {
+                // The chat goes on without its memory, rather than not at all.
+                if let Some(agent) = &mut self.agent {
+                    agent.session_id = None;
+                }
+                self.forgotten();
+                self.new_session();
+            }
             (Asked::LoadSession, Err(error)) if error.code != AUTH_REQUIRED => self.broken("The agent couldn’t open this chat", error_text(&error)),
-            (Asked::Authenticate, Ok(_)) => self.new_session(),
+            (Asked::Authenticate, Ok(_)) => {
+                if self.opening.is_none() {
+                    // Signed out in the middle of a chat: its session is still the agent's.
+                    self.resuming = self.agent.as_ref().and_then(|a| a.session_id.clone()).or(self.resuming.take());
+                }
+                self.new_session();
+            }
             (Asked::Authenticate, Err(error)) => {
                 self.needs_sign_in();
                 self.problem = Some(("Signing in didn’t work".into(), error_text(&error)));
@@ -893,11 +935,15 @@ impl State {
     }
 
     fn updated(&mut self, update: &Value) {
-        if self.opening.is_some() {
+        if self.opening.is_some() || self.resuming.is_some() {
             // A long chat takes a while to tell; each message says it's getting there.
             if let Some(agent) = &mut self.agent {
                 agent.deadline = Some(Instant::now() + self.limits.start);
             }
+        }
+        if self.resuming.is_some() {
+            // Told again, but still shown, with what the agent doesn't know: each reply's number, for Undo, and its pictures.
+            return;
         }
         match update["sessionUpdate"].as_str().unwrap_or("") {
             // Only a chat being reopened: the user's own are there already.

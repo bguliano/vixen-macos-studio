@@ -218,6 +218,52 @@ fn signing_in_is_the_agents_business() {
 }
 
 #[test]
+fn signing_in_again_goes_on_with_the_same_chat() {
+    let kinds = |s: &Value| s["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let signed_out = |args: &[&str]| {
+        let chat = started(args);
+        chat.send("recall").unwrap();
+        let first = wait(&chat, "answered", |s| s["status"] == "ready" && !of(s, "agent").is_empty());
+        assert_eq!(of(&first, "agent")[0]["text"], "s1 new");
+        chat.send("signout\nrecall").unwrap();
+        status(&chat, "signIn");
+        chat
+    };
+    let answered = |chat: &Chat| wait(chat, "answered again", |s| s["status"] == "ready" && of(s, "agent").len() == 2);
+
+    // The agent loads its session, in the same process or, after signing in elsewhere, in a new one. What it tells again isn't
+    // shown twice, and the messages keep their reply numbers.
+    for elsewhere in [false, true] {
+        let chat = signed_out(&["--past"]);
+        if elsewhere {
+            chat.retry(launch(&["--past"]), session());
+        } else {
+            chat.sign_in("web").unwrap();
+        }
+        let end = answered(&chat);
+        assert_eq!(kinds(&end), ["user", "agent", "user", "agent"], "{end:#}");
+        assert!(of(&end, "agent")[1]["text"].as_str().unwrap().ends_with("s1 loaded"), "{end:#}");
+        assert_eq!(of(&end, "user").iter().map(|i| i["reply"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+        chat.shutdown();
+    }
+    // One that can't, or whose session won't load, starts another and says so.
+    for args in [&[][..], &["--past-broken"]] {
+        let chat = signed_out(args);
+        chat.sign_in("web").unwrap();
+        let end = answered(&chat);
+        assert_eq!(kinds(&end), ["user", "agent", "user", "note", "agent"], "{end:#}");
+        assert_eq!(of(&end, "note")[0]["text"], "The agent started again. It doesn’t remember the messages before your last one.");
+        assert!(of(&end, "agent")[1]["text"].as_str().unwrap().ends_with("s2 new"), "{end:#}");
+        chat.shutdown();
+    }
+    // Another agent never gets this one's session.
+    let chat = signed_out(&["--past"]);
+    chat.retry(Launch { id: "other".into(), ..launch(&["--past"]) }, session());
+    wait(&chat, "told", |s| of(s, "note").len() == 1);
+    chat.shutdown();
+}
+
+#[test]
 fn nothing_is_left_running() {
     let log = Arc::new(Mutex::new(String::new()));
     let line = log.clone();

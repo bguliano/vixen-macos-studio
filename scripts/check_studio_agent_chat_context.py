@@ -7,6 +7,7 @@ Defaults and safety as check_studio_agent_chat.py, which this shares its setup w
   one once taken out;
 - preview_frame's and preview3d_frame's pictures show in the chat, as they were even after another is drawn over them;
 - each reply lists what it changed; its Undo takes back exactly that, not an edit the user made since;
+- signing in again in the middle goes on with the same chat, its messages and their Undo as they were;
 - past chats are listed and open again with their messages, and the chat goes on from there;
 - the window at its minimum size, light and dark, has nothing cut off or overlapping.
 Look at the PNGs too.
@@ -65,6 +66,8 @@ def script(app, profile, env):
         # The first "Undo" is in "Undone".
         {"action": "click", "label": "Undo", "index": 1}, wait(1.2), hook("changes"),
         layout("size", "520", "820", "Agent Chat"),
+        # Signed out in the middle: the agent loads this chat again.
+        hook("send", "signout\\nrecall"), wait(1), click("Glitter Account"), wait(1.5), hook("changes"), hook("items", "2"), shot("signed-in"),
         # Past chats.
         hook("pastChats"), wait(1), hook("past"), focus(""), shot("past"), click("Blue roof"), wait(1.5), focus("Agent Chat"), hook("state"), hook("items"), shot("reopened"),
         *send("and on we go"), hook("items", "1"), {"action": "quit"},
@@ -99,8 +102,10 @@ def main():
     assert len(checks) == 2 and all(c.startswith("ok") for c in checks), checks
     assert details("studio.chat", "past")[0] == "supported=true Blue roof, Older chat", details("studio.chat", "past")
     assert "status=ready" in details("studio.chat", "state")[1]
-    assert items[6].splitlines() == ["user: Make the roof blue", "tool[done] Add effect | ", "agent: The roof is blue.", "user: Thanks", "agent: Any time."], items[6]
-    assert items[7] == "agent: and on we go", items[7]
+    assert items[6].startswith("user: signout\nrecall") and items[6].endswith("s1 loaded") and "note:" not in items[6], items[6]
+    assert changes[6] == changes[5], ("signing in again changed what can be undone", changes[5:7])
+    assert items[7].splitlines() == ["user: Make the roof blue", "tool[done] Add effect | ", "agent: The roof is blue.", "user: Thanks", "agent: Any time."], items[7]
+    assert items[8] == "agent: and on we go", items[8]
     print("PASS: Agent Chat tells what's open, shows pictures, undoes a reply's changes and reopens past chats")
     shutil.rmtree(profile)
 

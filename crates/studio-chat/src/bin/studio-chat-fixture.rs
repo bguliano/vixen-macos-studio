@@ -4,7 +4,8 @@
 //!   JSON is the value of `name` last seen in a tool's answer.
 //! - `shell TEXT`: asks to run a command of its own (and never runs it); `slow`: talks until stopped; `stuck`: ignores Stop;
 //!   `crash`, `limit`, `refuse`, `client-file`: what they say; `signout`: once, the account is signed out.
-//! - `picture`: sends one, alone and with a tool call; `context`: says what came along with the message.
+//! - `picture`: sends one, alone and with a tool call; `context`: says what came along with the message; `recall`: says which
+//!   session this is, and whether it was loaded.
 //! - anything else is said back in pieces, with a thought and a plan first.
 //!
 //! Arguments: `--sign-in` and `--sign-in-terminal` want signing in first, `--version-2` speaks another ACP, `--silent` never
@@ -28,6 +29,8 @@ struct Fixture {
     signed_out: bool,
     seen: Map<String, Value>,
     context: String,
+    sessions: usize,
+    loaded: bool,
 }
 
 struct Mcp {
@@ -42,7 +45,7 @@ fn send(message: Value) {
     writeln!(out, "{message}").and_then(|_| out.flush()).unwrap_or_else(|_| std::process::exit(0));
 }
 
-/// The open session: `s1`, or the past chat that was loaded.
+/// The open session: `s1` (`s2` for a second one in this process), or the chat that was loaded.
 static SESSION: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 fn session() -> String {
@@ -185,6 +188,7 @@ impl Fixture {
                     update(json!({"sessionUpdate": "agent_message_chunk", "content": image}));
                 }
                 "context" => say(&self.context.clone()),
+                "recall" => say(&format!("{} {}", session(), if self.loaded { "loaded" } else { "new" })),
                 "limit" => return Ok("max_tokens"),
                 "refuse" => return Ok("refusal"),
                 "signout" if !std::mem::replace(&mut self.signed_out, true) => return Err(-32000),
@@ -229,7 +233,7 @@ fn main() {
             }
         }
     });
-    let mut fixture = Fixture { input, mcp: None, server: Value::Null, next: 0, cancelled: false, signed_out: false, seen: Map::new(), context: String::new() };
+    let mut fixture = Fixture { input, mcp: None, server: Value::Null, next: 0, cancelled: false, signed_out: false, seen: Map::new(), context: String::new(), sessions: 0, loaded: false };
     let mut signed_in = !has("--sign-in") && !has("--sign-in-terminal");
     while let Ok(message) = fixture.input.recv() {
         let id = &message["id"];
@@ -255,8 +259,10 @@ fn main() {
             "session/new" if !signed_in => refuse(-32000, "Authentication required"),
             "session/new" => {
                 fixture.server = message["params"]["mcpServers"][0].clone();
-                *SESSION.lock().unwrap() = "s1".into();
-                answer(json!({"sessionId": "s1"}));
+                fixture.sessions += 1;
+                fixture.loaded = false;
+                *SESSION.lock().unwrap() = format!("s{}", fixture.sessions);
+                answer(json!({"sessionId": session()}));
             }
             "session/list" => {
                 let cwd = &message["params"]["cwd"];
@@ -274,6 +280,8 @@ fn main() {
             "session/load" => {
                 fixture.server = message["params"]["mcpServers"][0].clone();
                 *SESSION.lock().unwrap() = message["params"]["sessionId"].as_str().unwrap().to_string();
+                // `signout` has happened in this chat, if in an earlier process.
+                (fixture.loaded, fixture.signed_out) = (true, true);
                 let text = |kind: &str, text: &str| update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}));
                 text("user_message_chunk", "Make the roof blue");
                 text("user_message_chunk", "<vixen-studio-context>\nSequence “Old”\n</vixen-studio-context>");

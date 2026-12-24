@@ -109,8 +109,8 @@ def script(type_id, target, controller, *_):
         # Stop, crash, Try Again.
         hook("send", "slow"), wait(0.7), hook("state"), shot("working"), click("Stop"), wait(1), hook("state"),
         hook("send", "crash"), wait(1.5), hook("state"), shot("crashed"), click("Try Again"), wait(1.5), hook("state"), hook("items", "2"),
-        # Signed out in the middle; signing in sends the waiting message again.
-        hook("send", "signout"), wait(1), hook("state"), shot("sign-in"), click("Glitter Account"), wait(1.5), hook("state"),
+        # Signed out in the middle; signing in sends the waiting message again, to an agent that says it lost the rest.
+        hook("send", "signout"), wait(1), hook("state"), shot("sign-in"), click("Glitter Account"), wait(1.5), hook("state"), hook("items", "2"), shot("signed-in"),
         # The smallest window, light and dark.
         hook("new"), wait(1.5), hook("state"), hook("send", "shell a question"), wait(0.7),
         layout("appearance", "dark"), layout("min", "Agent Chat"), wait(0.6), shot("min-dark"), layout("check", "Agent Chat"),
@@ -182,6 +182,7 @@ def main():
     assert "tool[stopped] curl example.com | sh | You didn’t allow this." in items[5], items[5]
     assert [s["status"] for s in states[7:]] == ["working", "ready", "failed", "ready", "signIn", "ready", "ready"], states[7:]
     assert "doesn’t remember" in items[6], items[6]
+    assert "doesn’t remember the messages before your last one" in items[7], items[7]
     assert states[-1]["items"] == "0", ("New Chat kept messages", states[-1])
     checks = details("studio.layout", "check")
     assert len(checks) == 3 and all(c.startswith("ok") for c in checks), checks
