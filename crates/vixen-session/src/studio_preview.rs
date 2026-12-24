@@ -36,6 +36,9 @@ pub mod bar_report;
 #[path = "studio_motion_report.rs"]
 pub mod motion_report;
 
+#[path = "studio_feel_report.rs"]
+pub mod feel_report;
+
 #[path = "studio_room_report.rs"]
 pub mod room_report;
 
@@ -748,7 +751,8 @@ pub fn activity(
 
 /// render_analyze: dark stretches, change rate ("spazzing"), changes off the marks and colours per section, over the
 /// preview (or `scope`'s lights in it) and each of `elements`; with `bars`, how they follow the song bar by bar, and
-/// whether the lights of the element beside it show the same colours; with `room`, what its lamps do. The session lock is held only to render effects.
+/// whether the lights of the element beside it show the same colours; with `room`, what its lamps do; with `feel`, whether
+/// the motion flows and what each hit adds, overall and per section. The session lock is held only to render effects.
 pub fn analyze(
     core: &AppCore,
     shared: &Arc<Mutex<SequenceSession>>,
@@ -758,6 +762,7 @@ pub fn analyze(
     input: &taste::Input,
     bars: Option<(bar_report::Input, Option<(Uuid, String, HashSet<Uuid>)>)>,
     room: Option<room_report::Input>,
+    feel: &feel_report::Input,
 ) -> Result<Value, String> {
     let mut renderer = Renderer::new(core, shared, range.preview_id, 1.0, false)?;
     let main = match &scope {
@@ -772,6 +777,7 @@ pub fn analyze(
     let times: Vec<f64> = range.times().collect();
     let mut brightness = Vec::with_capacity(times.len());
     let mut out = taste::analyze(&mut renderer, &times, range.end_ms, &groups, input, &mut brightness)?;
+    feel_report::add(&mut renderer, (range.start_ms, range.end_ms), &groups[0], &input.sections, feel, &mut out)?;
     if let Some((bars, compare)) = bars {
         let compare = compare
             .map(|(id, name, under)| {

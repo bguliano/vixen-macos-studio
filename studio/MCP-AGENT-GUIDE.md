@@ -54,7 +54,9 @@ and none of them restricts what you can still do by hand.
     mostly `moved`; mostly `pumped` is one pattern flickering in place), `flashes` (never more than 3 in a second) and
     `flow` (few bars `known` and many `leapsPerBar` look random; `newBars` should fall where the music changes).
     `preview_sheet` `byBar:true` draws the same bars, one
-    per row.
+    per row. **Stuttery, or weak on the drums?** `motion:true` gives the share of time the picture stands still
+    (`paused`) and its lone `jumps`; `hitMarks` with your kick marks gives what each kick adds (`gain`) and how bright
+    it was `before`: dim the prop ahead of a kick that can't land. Both also per section.
 11. **Save: `sequence_save`** with `confirm:true`, and a `label` for milestones (`sequence_versions`,
     `sequence_version_restore`).
 
@@ -85,6 +87,7 @@ and none of them restricts what you can still do by hand.
 | The whole sequence in one read, with problems | `sequence_summary` |
 | Taste checks on the rendered show | `render_analyze`, `sequence_activity` |
 | Does the light follow the music, bar by bar; does it move or only get brighter; can you follow it | `render_analyze` `bars:true`, `preview_sheet` `byBar:true` |
+| Does the motion flow or stutter; do the kicks land | `render_analyze` `motion:true`, `hitMarks:["<kick marks>"]` |
 | See it | `preview_section_sheet`, `preview_sheet`, `preview_video`, `preview_frame`, `effect_gallery` |
 | Port an old show | `effects_port_from_sequence`, `marks_import_from_sequence` |
 

@@ -2018,7 +2018,24 @@ fn render_analyze(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Valu
             None => None,
         },
     };
-    let mut report = crate::studio_preview::analyze(core, shared, &range, scope, &elements, &input, bars, room)?;
+    let hits = match a.get("hitMarks") {
+        None => None,
+        Some(list) => {
+            let list = list.as_array().filter(|l| !l.is_empty()).ok_or("hitMarks must be a list of mark collection names or ids")?;
+            let s = shared.lock();
+            let (mut times, mut names) = (Vec::new(), Vec::new());
+            for name in list {
+                let collection = mark_effects::collection(&s, name.as_str().ok_or("hitMarks must be a list of mark collection names or ids")?, "hitMarks")?;
+                times.extend(collection.marks.iter().map(|m| m.start_time.total_ms()));
+                names.push(collection.name.clone());
+            }
+            times.sort_by(f64::total_cmp);
+            times.dedup();
+            Some((times, names))
+        }
+    };
+    let feel = crate::studio_preview::feel_report::Input { motion: a["motion"] == true, hits, lit: input.dark.level };
+    let mut report = crate::studio_preview::analyze(core, shared, &range, scope, &elements, &input, bars, room, &feel)?;
     report["paletteFrom"] = json!(palette_from);
     Ok(report)
 }

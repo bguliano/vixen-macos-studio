@@ -173,9 +173,54 @@ fn render_analyze_flags_a_dark_intro_and_spazzing_at_one_minute() {
     assert!(try_call("render_analyze", json!({"sequenceId":sequence,"previewId":preview,"marks":["Nope"]})).unwrap_err().contains("not found"));
     assert!(try_call("render_analyze", json!({"sequenceId":sequence,"previewId":preview,"sections":"Sections","sectionMs":5000})).unwrap_err().contains("not both"));
     assert!(try_call("render_analyze", json!({"sequenceId":sequence,"previewId":preview,"fps":2})).unwrap_err().contains("fps"));
+    assert!(try_call("render_analyze", json!({"sequenceId":sequence,"previewId":preview,"hitMarks":["Nope"]})).unwrap_err().contains("not found"));
+    assert!(try_call("render_analyze", json!({"sequenceId":sequence,"previewId":preview,"hitMarks":[]})).unwrap_err().contains("hitMarks"));
+    assert!(whole.get("motion").is_none() && whole.get("hits").is_none(), "opt-in: {whole}");
     let after = call!("sequence_status", json!({"sequenceId":sequence}));
     assert_eq!(after["effects"].as_u64().unwrap(), effects);
     assert_eq!(after["undo"].as_array().unwrap().len(), undo.as_array().unwrap().len() + 1, "only the Sections marks were added since: {after}");
+
+    // #87: does the motion flow, and do the kicks land. 0..4 s: a row that jumps to the other half every 500 ms and
+    // waits. 4..8 s: a row climbing every 50 ms. 8..12 s: kicks from half lit, 12..16 s: kicks from 80%. 16..18 s: dark.
+    let feel = call!("sequence_create", json!({"lengthMs":18000}))["sequenceId"].clone();
+    let kicks: Vec<f64> = (0..8).map(|i| 8250.0 + i as f64 * 1000.0).collect();
+    call!("marks_create", json!({"sequenceId":feel,"name":"Kicks","timesMs":kicks}));
+    call!("marks_create", json!({"sequenceId":feel,"name":"Sections","timesMs":[0,4000,8000,12000,16000],"texts":["Jumps","Climbs","Lands","Weak","Dark"]}));
+    let level = |start: f64, duration: f64, level: f64| {
+        json!({"op":"add","typeId":pulse,"targetId":tree,"startMs":start,"durationMs":duration,"params":{"LevelCurve":[[0,level],[100,level]],"ColorGradient":["#ff0000"]}})
+    };
+    let row = |row: usize, start: f64, duration: f64| {
+        let at = row as f64 * 100.0 / 7.0;
+        json!({"op":"add","typeId":pulse,"targetRegion":{"elementId":tree,"heightPct":[(at - 5.0).max(0.0), (at + 5.0).min(100.0)]},"startMs":start,"durationMs":duration,"params":{"LevelCurve":[[0,100],[100,100]],"ColorGradient":["#ff0000"]}})
+    };
+    let mut ops: Vec<Value> = (0..8).map(|i| row(if i % 2 == 0 { 1 } else { 6 }, i as f64 * 500.0, 500.0)).collect();
+    ops.extend((0..80).map(|i| row(i % 8, 4000.0 + i as f64 * 50.0, 50.0)));
+    for (i, kick) in kicks.iter().enumerate() {
+        let quiet = if i < 4 { 30.0 } else { 80.0 };
+        ops.extend([level(kick - 250.0, 250.0, quiet), level(*kick, 250.0, 90.0), level(kick + 250.0, 500.0, quiet)]);
+    }
+    call!("effects_batch", json!({"sequenceId":feel,"ops":ops}));
+    let report = call!("render_analyze", json!({"sequenceId":feel,"previewId":preview,"scope":tree,"sections":"Sections","motion":true,"hitMarks":["Kicks"]}));
+    if std::env::var_os("STUDIO_PRINT_FEEL").is_some() {
+        eprintln!("{} {} {}", report["motion"], report["hits"], report["sections"]);
+    }
+    let sections = report["sections"].as_array().unwrap();
+    let motion = |i: usize, k: &str| sections[i]["motion"][k].as_f64();
+    assert_eq!((motion(0, "paused"), motion(0, "jumps")), (Some(1.0), Some(7.0)), "{report}");
+    assert_eq!((motion(1, "paused"), motion(1, "jumps")), (Some(0.0), Some(0.0)), "{report}");
+    assert_eq!((motion(4, "litMs"), motion(4, "paused")), (Some(0.0), None), "dark is not a pause: {report}");
+    assert_eq!(report["motion"]["jumps"], 7, "{report}");
+    assert_eq!(report["motion"]["jumpsAt"][0]["timeMs"], 500.0, "{report}");
+    assert_eq!(report["motion"]["longestPauses"][0]["startMs"], 8000.0, "brighter in place is still: {report}");
+    let hits = |i: usize, k: &str| sections[i]["hits"][k].as_f64();
+    let near = |v: Option<f64>, want: f64| (v.unwrap() - want).abs() < 0.02;
+    assert!(near(hits(2, "gain"), 0.6) && near(hits(2, "before"), 0.3) && hits(2, "weak") == Some(0.0), "{report}");
+    assert!(near(hits(3, "gain"), 0.1) && near(hits(3, "before"), 0.8) && hits(3, "weak") == Some(4.0), "{report}");
+    assert_eq!((hits(0, "count"), hits(0, "gain")), (Some(0.0), None), "{report}");
+    assert_eq!((&report["hits"]["count"], &report["hits"]["weak"], &report["hits"]["collections"]), (&json!(8), &json!(4), &json!(["Kicks"])), "{report}");
+    assert!(report["hits"]["weakest"].as_array().unwrap().iter().all(|h| h["timeMs"].as_f64().unwrap() > 12000.0), "{report}");
+    let plain = call!("render_analyze", json!({"sequenceId":feel,"previewId":preview,"scope":tree,"sections":"Sections"}));
+    assert_eq!((&report["ok"], &report["flags"], &report["jumpTo"]), (&plain["ok"], &plain["flags"], &plain["jumpTo"]), "the other checks are unchanged");
 
     drop(try_call);
     drop(rpc);
