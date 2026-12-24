@@ -66,6 +66,7 @@ Each stage ships working on its own, with tests and screenshots checked by eye.
 | Importing: reading USDZ, making it items or a model, the models' files | `studio_scene3d_usd.rs`, `studio_scene3d_import.rs`, `studio_scene3d_models.rs` |
 | Element colours, camera movement, open views | `studio_scene3d_live.rs` |
 | `preview3d_frame`, one picture for agents | `studio_scene3d_frame.rs` |
+| `preview3d_video`, a span with its audio, and a second view beside it | `studio_scene3d_video.rs` |
 | The window's boundary | `crates/vixen-ffi/src/studio_scene3d.rs` |
 | The window | `app/Sources/VixenPreview/StudioPreview3D{Window,Canvas,Plan,Inspector,Model}.swift` |
 
@@ -173,7 +174,7 @@ the newest frame waits for it, so a slow GPU drops 3D frames and nothing else.
 
 `preview3d_create`, `preview3d_settings`, `preview3d_edit` and `preview3d_delete` are commands on the shared undo history, used by
 the window and by agents. They never publish the display, so they work with Live Output on. `preview3d_edit` checks everything
-first and changes nothing if one item is wrong. Reading: `preview3d_list`, `preview3d_get`, `preview3d_frame`. The window's
+first and changes nothing if one item is wrong. Reading: `preview3d_list`, `preview3d_get`, `preview3d_frame`, `preview3d_video`. The window's
 Edit ▸ Undo takes back only 3D steps, and only while one is the newest.
 
 `preview3d_import` reads a scanned room into a scene of its own or beside what's in one, as one step.

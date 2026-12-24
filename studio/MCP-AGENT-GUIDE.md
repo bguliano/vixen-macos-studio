@@ -91,6 +91,7 @@ and none of them restricts what you can still do by hand.
 | Does the light follow the music, bar by bar; does it move or only get brighter; can you follow it | `render_analyze` `bars:true`, `preview_sheet` `byBar:true` |
 | Does the motion flow or stutter; do the kicks land | `render_analyze` `motion:true`, `hitMarks:["<kick marks>"]` |
 | See it | `preview_section_sheet`, `preview_sheet`, `preview_video`, `preview_frame`, `effect_gallery` |
+| See it in the room, with what the room lights do to the walls | `preview3d_video`, `preview3d_frame` |
 | Port an old show | `effects_port_from_sequence`, `marks_import_from_sequence` |
 
 ## Worked example: a 3-minute show in 23 calls

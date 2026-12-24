@@ -66,7 +66,7 @@ thread_local! {
 /// The tools that look for a cancel while they work. The rest are over at once, or are edits that must finish whole. The ones that analyse
 /// music and then edit can be cancelled until the edit starts; for a plugin's tools only the wait ends.
 pub fn can_cancel(tool: &str) -> bool {
-    matches!(tool, "sequence_render" | "library_export_fseq" | "effect_gallery" | "controller_action")
+    matches!(tool, "sequence_render" | "preview3d_video" | "library_export_fseq" | "effect_gallery" | "controller_action")
         || tool.starts_with("plugin__")
         || crate::studio_sequence::is_long_output(tool)
         || crate::studio_sequence::analyses_music(tool)

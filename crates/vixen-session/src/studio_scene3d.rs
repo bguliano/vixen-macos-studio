@@ -34,6 +34,8 @@ pub mod props;
 pub mod starters;
 #[path = "studio_scene3d_usd.rs"]
 mod usd;
+#[path = "studio_scene3d_video.rs"]
+mod video;
 
 pub const FILE_NAME: &str = "Studio 3D Scenes.json";
 const FORMAT: &str = "vixen-studio-3d";
@@ -546,7 +548,7 @@ fn edit_items(core: &AppCore, scene: &mut Value, args: &Value, result: &mut Valu
 // ----- reading
 
 pub fn is_query(name: &str) -> bool {
-    matches!(name, "preview3d_list" | "preview3d_get" | "preview3d_frame")
+    matches!(name, "preview3d_list" | "preview3d_get" | "preview3d_frame" | "preview3d_video")
 }
 
 /// The tools that change no scene.
@@ -556,6 +558,7 @@ pub fn query(core: &AppCore, name: &str, args: &Value) -> Result<Value, String> 
     match name {
         "preview3d_list" => Ok(list(core)),
         "preview3d_get" => describe(core, args["sceneId"].as_str().unwrap_or("")),
+        "preview3d_video" => video::execute(core, args),
         _ => frame::execute(core, args),
     }
 }
@@ -652,7 +655,7 @@ pub fn tools() -> Vec<Value> {
         "position":point("middle of the base; the walking surface for floor and ground"),"rotation":point("degrees about x, y and z; y turns it on the spot"),"size":point("width (x), height (y), depth (z); a room's inside"),
         "color":color,"floorColor":color,"ceilingColor":color,"without":{"type":"array","items":{"type":"string","enum":ROOM_PARTS},"maxItems":6},
         "prop":{"type":"object","additionalProperties":false,"required":["previewId","propId"],"properties":{"previewId":string,"propId":{"type":"integer","minimum":0}},"description":"panel only: the 2D preview's prop it shows (ids from preview_props)"},
-        "brightness":{"type":"number","minimum":0,"maximum":50,"description":"panel only: how strongly its lights shine on what's around it; 1 is usual"}}});
+        "brightness":{"type":"number","minimum":0,"maximum":50,"description":"panel only: how strongly its lights shine on what's around it; 1 is the default, and a prop with many lights can wash out the walls of a room at that: about 0.3 suits a tree"}}});
     let light = json!({"type":"object","additionalProperties":false,"properties":{
         "id":string,"name":string,"group":string,"position":point("middle of the bulb"),"radius":{"type":"number","minimum":0.005,"maximum":2},
         "brightness":{"type":"number","minimum":0,"maximum":50,"description":"1 is about an ordinary room bulb; 0.05 a string light"},"elementId":{"type":"string","maxLength":64,"description":"element or group whose live colour it shows; empty unlinks"},
@@ -677,10 +680,13 @@ pub fn tools() -> Vec<Value> {
 
 pub fn query_tools() -> Vec<Value> {
     let string = json!({"type":"string","minLength":1,"maxLength":256});
+    let file = json!({"type":"string","minLength":1,"maxLength":1024});
+    let time = json!({"type":"number","minimum":0,"maximum":3600000});
     vec![
         ("preview3d_list","List the 3D preview's scenes: id, name, and how many objects, lights, linked lights and saved cameras each has. problem says why the scenes file couldn't be used, when it couldn't; the show is unaffected.",json!({}),vec![],true),
         ("preview3d_get","Read a whole 3D scene: objects, lights (with elementName when linked), cameras, units, ambient and sky, plus problems, such as an opening that touches no wall or a light whose element is gone. A panel's shows is the 2D prop it shows now, with its propId. Metres and degrees, y up.",json!({"sceneId":string}),vec!["sceneId"],true),
-        ("preview3d_frame","Render a 3D scene to a PNG under profile Export, with the renderer the 3D window uses. With sequenceId and timeMs the linked lights show that moment of the sequence; without, lights says whether every light is on in warm white (on, default) or off. cameraId picks a saved camera; otherwise position and target, or a view of the whole scene. The result gives how many lights are lit, of the scene's own (lights, lit) and of its 2D props' (propLights, propLightsLit), and the picture's average brightnessPct. The lighting is an approximation, not a photometric calculation. Requires confirmed output filename.",json!({"sceneId":string,"sequenceId":string,"timeMs":{"type":"number","minimum":0},"lights":{"type":"string","enum":["on","off"]},"cameraId":string,"position":point("metres"),"target":point("metres"),"width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096},"file":string,"confirm":{"type":"boolean"}}),vec!["sceneId","file","confirm"],false),
+        ("preview3d_frame","Render a 3D scene to a PNG, with the renderer the 3D window uses. With sequenceId and timeMs the linked lights show that moment of the sequence; without, lights says whether every light is on in warm white (on, default) or off. cameraId picks a saved camera; otherwise position and target, or a view of the whole scene. The result gives how many lights are lit, of the scene's own (lights, lit) and of its 2D props' (propLights, propLightsLit), and the picture's average brightnessPct. The lighting is an approximation, not a photometric calculation; if a 2D prop's panel washes out the walls, lower the panel's brightness with preview3d_edit (about 0.3 suits a tree). file is a filename under profile Export, or an absolute path to a new file in an existing folder outside the profile. Requires confirm.",json!({"sceneId":string,"sequenceId":string,"timeMs":{"type":"number","minimum":0},"lights":{"type":"string","enum":["on","off"]},"cameraId":string,"position":point("metres"),"target":point("metres"),"width":{"type":"integer","minimum":64,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096},"file":file,"confirm":{"type":"boolean"}}),vec!["sceneId","file","confirm"],false),
+        ("preview3d_video","Render a sequence span through a 3D scene as one video, with the sequence audio for that span as AAC: what preview_video is for a 2D preview, including what room lights do to the walls and ceiling. One call replaces a preview3d_frame per frame plus ffmpeg. cameraId, or position and target, as for preview3d_frame. beside puts a second view at the right of the picture, its width px wide (default a third): another view of the scene (cameraId, or position and target), or a 2D preview (previewId, framed on the lights of element id fit with padding preview units around them), for a prop that is small from across the room. Defaults: whole sequence, 25 fps, audio on, 1280x720 (width and height include beside; odd sizes grow by a pixel), H.264 High at quality high in .mp4 or .mov (standard, high or max; or bitrateKbps). codec prores writes a ProRes 4444 .mov master. Up to 15 minutes. The result gives the most lights lit in one frame (maxLit, and maxPropLightsLit of 2D props' lights) and the main view's brightnessPct, mean and max. The lighting is an approximation; if a 2D prop's panel washes out the walls, lower the panel's brightness with preview3d_edit (about 0.3 suits a tree). file is a filename under profile Export, or an absolute path to a new file in an existing folder outside the profile. Requires confirm.",json!({"sceneId":string,"sequenceId":string,"cameraId":string,"position":point("metres"),"target":point("metres"),"startMs":time,"endMs":time,"fps":{"type":"integer","minimum":1,"maximum":60},"withAudio":{"type":"boolean"},"width":{"type":"integer","minimum":128,"maximum":4096},"height":{"type":"integer","minimum":64,"maximum":4096},"beside":{"type":"object","properties":{"cameraId":string,"position":point("metres"),"target":point("metres"),"previewId":string,"fit":string,"padding":{"type":"number","minimum":0,"maximum":2000},"width":{"type":"integer","minimum":64,"maximum":4032}},"additionalProperties":false},"codec":{"type":"string","enum":["h264","prores"]},"quality":{"type":"string","enum":["standard","high","max"]},"bitrateKbps":{"type":"integer","minimum":500,"maximum":200000},"file":file,"confirm":{"type":"boolean"}}),vec!["sceneId","sequenceId","file","confirm"],false),
     ]
     .into_iter()
     .map(|(name, description, properties, required, read_only)| {

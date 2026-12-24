@@ -24,6 +24,19 @@ impl Drop for ProfileDir {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+/// Seconds of a quiet 440 Hz tone as a 16-bit mono WAV.
+fn tone(seconds: u32) -> Vec<u8> {
+    let bytes = 44_100 * seconds * 2;
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend([16u32, 1 | 1 << 16, 44_100, 88_200, 2 | 16 << 16].iter().flat_map(|v| v.to_le_bytes()));
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    wav.extend((0..bytes / 2).flat_map(|i| (((f64::from(i) * 440.0 / 44_100.0 * std::f64::consts::TAU).sin() * 8000.0) as i16).to_le_bytes()));
+    wav
+}
 fn room_named(scene: &Value, name: &str) -> Value {
     scene["objects"].as_array().unwrap().iter().find(|o| o["name"] == name).unwrap()["id"].clone()
 }
@@ -38,6 +51,8 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     let _ = std::fs::remove_dir_all(&root);
     copy_dir(&source.join("SystemData"), &root.join("SystemData"));
     copy_dir(&source.join("Module Data Files"), &root.join("Module Data Files"));
+    std::fs::create_dir_all(root.join("Media")).unwrap();
+    std::fs::write(root.join("Media/tone.wav"), tone(4)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_vixen-studio-mcp"))
         .args(["--profile", root.to_str().unwrap()])
         .env("VIXEN_MUTE", "1")
@@ -88,7 +103,7 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     assert_eq!(call!("preview3d_get", json!({"sceneId": scene}))["lights"][0]["elementName"], "L Pixel-1");
     assert_eq!(call!("preview3d_list", json!({}))["items"][0]["linkedLights"], 4);
 
-    let sequence = call!("sequence_create", json!({"lengthMs": 4000}))["sequenceId"].clone();
+    let sequence = call!("sequence_create", json!({"lengthMs": 4000, "media": "tone.wav"}))["sequenceId"].clone();
     let pulse = vixen_effect_registry::all().iter().find(|d| d.name == "Pulse").unwrap().type_id.to_string();
     call!("effect_add", json!({"sequenceId": sequence, "typeId": pulse, "targetId": pixel, "startMs": 1000, "durationMs": 1000}));
     let mut shot = |file: &str, more: Value| -> Result<(Value, f64), String> {
@@ -112,13 +127,55 @@ fn an_agent_builds_links_and_sees_a_3d_scene() {
     assert!(rest["lit"] == 0 && (quiet - dark).abs() < 0.1, "{quiet} against {dark}");
     assert!(shot("../out.png", json!({})).is_err() && shot("on.png", json!({"position": [0, 1, 0]})).is_err());
 
-    // STUDIO_KEEP_FRAMES=<folder> keeps pictures to look at.
+    // The same as one video with the song (#89), to a file the caller names outside the profile.
+    let films = ProfileDir(root.with_extension("films"));
+    std::fs::create_dir_all(&films.0).unwrap();
+    let preview = call!("preview_list", json!({}))["items"][0]["id"].clone();
+    let mut film = |file: Value, more: Value| -> Result<Value, String> {
+        let mut args = json!({"sceneId": scene, "cameraId": camera, "sequenceId": sequence, "width": 480, "height": 300, "file": file, "confirm": true});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        try_call("preview3d_video", args)
+    };
+    let room = films.0.join("room.mp4");
+    let whole = film(json!(room), json!({})).unwrap();
+    assert_eq!((&whole["frames"], &whole["width"], &whole["height"], &whole["audio"]), (&json!(100), &json!(480), &json!(300), &json!("tone.wav")), "{whole}");
+    assert_eq!((&whole["lights"], &whole["maxLit"], &whole["beside"]), (&json!(5), &json!(4), &Value::Null), "{whole}");
+    let (mean, max) = (whole["brightnessPct"]["mean"].as_f64().unwrap(), whole["brightnessPct"]["max"].as_f64().unwrap());
+    assert!(max >= playing && mean > dark && mean < max, "lit for one second of four: {whole}");
+    assert_eq!(&std::fs::read(&room).unwrap()[4..8], b"ftyp");
+    assert!(!root.join("Export/room.mp4").exists());
+    let quiet_span = film(json!("quiet.mov"), json!({"startMs": 3000, "endMs": 3500, "fps": 10, "withAudio": false, "codec": "prores"})).unwrap();
+    assert_eq!((&quiet_span["frames"], &quiet_span["maxLit"], &quiet_span["audio"]), (&json!(5), &json!(0), &Value::Null), "{quiet_span}");
+    assert!(root.join("Export/quiet.mov").is_file());
+    let second = film(json!("second.mp4"), json!({"startMs": 1000, "endMs": 2000, "beside": {}})).unwrap();
+    assert_eq!(second["beside"], json!({"shows": "scene", "x": 320, "width": 160}), "{second}");
+    let close = film(json!("close.mp4"), json!({"startMs": 1000, "endMs": 2000, "beside": {"previewId": preview, "width": 200}})).unwrap();
+    assert_eq!(close["beside"], json!({"shows": "preview", "x": 280, "width": 200}), "{close}");
+    for (file, more, why) in [
+        (json!(room), json!({}), "already exists"),
+        (json!(root.join("Media/room.mp4")), json!({}), "only in Export"),
+        (json!(films.0.join("missing/room.mp4")), json!({}), "missing"),
+        (json!(format!("{}/../room.mp4", films.0.display())), json!({}), "without . or .."),
+        (json!("../room.mp4"), json!({}), "not a path"),
+        (json!("room.png"), json!({}), ".mp4 or .mov"),
+        (json!("room.mp4"), json!({"startMs": 9000}), "inside the sequence"),
+        (json!("room.mp4"), json!({"beside": {"width": 450}}), "main view"),
+        (json!("room.mp4"), json!({"beside": {"previewId": preview, "cameraId": camera}}), "not both"),
+        (json!("room.mp4"), json!({"confirm": false}), "confirm"),
+    ] {
+        let error = film(file, more).unwrap_err();
+        assert!(error.contains(why), "{error}, not {why}");
+    }
+    assert!(!root.join("Export/room.mp4").exists());
+
+    // STUDIO_KEEP_FRAMES=<folder> keeps pictures and videos to look at.
     if let Some(keep) = std::env::var_os("STUDIO_KEEP_FRAMES").map(std::path::PathBuf::from) {
         let house = call!("preview3d_create", json!({"starter": "house"}))["result"]["sceneId"].clone();
         let street = call!("preview3d_get", json!({"sceneId": house}))["cameras"][0]["id"].clone();
         call!("preview3d_frame", json!({"sceneId": house, "cameraId": street, "file": "house.png", "confirm": true}));
         call!("preview3d_frame", json!({"sceneId": scene, "file": "overview.png", "confirm": true}));
-        for name in ["house.png", "overview.png", "playing.png"] {
+        std::fs::copy(&room, keep.join("room.mp4")).unwrap();
+        for name in ["house.png", "overview.png", "playing.png", "second.mp4", "close.mp4"] {
             std::fs::copy(root.join("Export").join(name), keep.join(name)).unwrap();
         }
         call!("display_undo", json!({}));

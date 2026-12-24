@@ -14,6 +14,22 @@ fn point(value: &Value) -> Option<[f32; 3]> {
     Some(std::array::from_fn(|i| p.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32))
 }
 
+/// The view `cameraId`, or `position` and `target`, asks for; the whole scene without either.
+pub(super) fn camera(compiled: &Compiled, args: &Value) -> Result<Camera, String> {
+    Ok(match (args.get("cameraId").and_then(Value::as_str), point(&args["position"]), point(&args["target"])) {
+        (Some(id), None, None) => compiled.cameras.iter().find(|c| c.0 == id).ok_or("That camera isn't in this scene")?.1,
+        (None, Some(eye), Some(target)) if eye != target => Camera { eye, target, field_of_view: 60.0 },
+        (None, None, None) => compiled.overview(),
+        _ => return Err("Give cameraId, or both position and target, or neither".into()),
+    })
+}
+
+/// The average of a picture's channels, in percent of full brightness.
+pub(super) fn brightness(pixels: &[u8]) -> f64 {
+    let sum: u64 = pixels.chunks_exact(4).flat_map(|p| &p[..3]).map(|c| u64::from(*c)).sum();
+    (sum as f64 / (pixels.len() as f64 / 4.0 * 3.0 * 2.55) * 10.0).round() / 10.0
+}
+
 /// Each light's colour at a moment of an open sequence, as the live view shows it.
 fn sequence_colors(core: &AppCore, compiled: &Compiled, sequence: &str, time_ms: f64) -> Result<Vec<u32>, String> {
     let id = Uuid::parse_str(sequence).map_err(|_| "sequenceId must be a UUID")?;
@@ -40,12 +56,7 @@ pub fn execute(core: &AppCore, args: &Value) -> Result<Value, String> {
     let library = core.studio_display.scene3d.library(core);
     let scene = library.scene(args["sceneId"].as_str().unwrap_or("")).ok_or("3D scene not found; preview3d_list gives the ids")?;
     let compiled = Compiled::with(scene, Some(&Props { core }));
-    let camera = match (args.get("cameraId").and_then(Value::as_str), point(&args["position"]), point(&args["target"])) {
-        (Some(id), None, None) => compiled.cameras.iter().find(|c| c.0 == id).ok_or("That camera isn't in this scene")?.1,
-        (None, Some(eye), Some(target)) if eye != target => Camera { eye, target, field_of_view: 60.0 },
-        (None, None, None) => compiled.overview(),
-        _ => return Err("Give cameraId, or both position and target, or neither".into()),
-    };
+    let camera = camera(&compiled, args)?;
     let colors = match (args["sequenceId"].as_str(), args["timeMs"].as_f64()) {
         (Some(sequence), Some(time)) if args.get("lights").is_none() => sequence_colors(core, &compiled, sequence, time)?,
         (None, None) => vec![if args["lights"] == "off" { 0 } else { WARM }; compiled.colors()],
@@ -57,12 +68,11 @@ pub fn execute(core: &AppCore, args: &Value) -> Result<Value, String> {
     if !file.to_lowercase().ends_with(".png") {
         return Err("Use .png extension".into());
     }
-    let path = crate::studio_sequence::output(core, "Export", &crate::studio_sequence::filename(args, "file")?)?;
+    let path = crate::studio_sequence::output_file(core, args, "file")?;
     let _turn = crate::studio_sequence::output_turn(core)?;
     let model = Model::build(&compiled.layout);
     let pixels = picture(&model, &camera, &colors, width, height)?;
-    let sum: u64 = pixels.chunks_exact(4).flat_map(|p| &p[..3]).map(|c| u64::from(*c)).sum();
-    let brightness = (sum as f64 / (f64::from(width) * f64::from(height) * 3.0 * 2.55) * 10.0).round() / 10.0;
+    let brightness = brightness(&pixels);
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_raw(width, height, pixels)
         .ok_or("The GPU returned no picture")?

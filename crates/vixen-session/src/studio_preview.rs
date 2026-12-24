@@ -18,7 +18,7 @@ use vixen_core::{CombinedState, TimeSpan};
 use vixen_engine::{EvalScratch, Schedule};
 
 #[path = "studio_video.rs"]
-mod video;
+pub(crate) mod video;
 pub use video::Codec;
 
 #[path = "studio_geometry.rs"]
@@ -513,7 +513,7 @@ pub struct Range {
 }
 
 impl Range {
-    fn times(&self) -> impl Iterator<Item = f64> + '_ {
+    pub(crate) fn times(&self) -> impl Iterator<Item = f64> + '_ {
         let count = ((self.end_ms - self.start_ms) * self.fps / 1000.0)
             .ceil()
             .max(1.0) as usize;
@@ -578,8 +578,8 @@ pub struct VideoOptions {
 }
 
 /// The largest frame the encoders take: H.264 tops out at 4096x2304 worth of pixels.
-const MAX_SIDE: u32 = 4096;
-const MAX_H264_PIXELS: u64 = 4096 * 2304;
+pub(crate) const MAX_SIDE: u32 = 4096;
+pub(crate) const MAX_H264_PIXELS: u64 = 4096 * 2304;
 
 /// Renders the range to an MP4 (H.264) or MOV, with the sequence audio for the same span as AAC when `audio` is given.
 /// The session lock is held only to render effects and take the schedule.
@@ -702,22 +702,27 @@ pub fn encode(
         end_ms,
         audio,
         &mut |bgra: &mut [u8], row: usize| {
-            let time = *times.get(next)?;
+            let Some(&time) = times.get(next) else { return Ok(false) };
             next += 1;
             lit = lit.max(renderer.paint(time, &mut image));
             overlay(time, &mut image);
-            for (y, line) in image.rows().enumerate() {
-                for (out, px) in bgra[y * row..y * row + width as usize * 4]
-                    .chunks_exact_mut(4)
-                    .zip(line)
-                {
-                    out.copy_from_slice(&[px[2], px[1], px[0], 255]);
-                }
-            }
-            Some(())
+            fill_bgra(&image, bgra, row);
+            Ok(true)
         },
     )?;
     Ok((written.frames, written.audio, width, height, lit))
+}
+
+/// Copies `image` into a video frame's opaque BGRA rows, `row` bytes apart.
+pub(crate) fn fill_bgra(image: &image::RgbaImage, bgra: &mut [u8], row: usize) {
+    for (y, line) in image.rows().enumerate() {
+        for (out, px) in bgra[y * row..y * row + image.width() as usize * 4]
+            .chunks_exact_mut(4)
+            .zip(line)
+        {
+            out.copy_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+    }
 }
 
 /// sequence_activity: the lit share of the preview (and of each of `elements`, with their names) at every frame of the

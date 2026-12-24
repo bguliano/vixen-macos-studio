@@ -203,8 +203,8 @@ fn pixel_buffer(width: usize, height: usize) -> Result<CFRetained<CVPixelBuffer>
         .ok_or(format!("Could not allocate a video frame ({status})"))
 }
 
-/// Writes `fill`'s frames (BGRA rows, given the row stride) at `fps` from `start_ms`, until it returns `None`. A `.mov`
-/// path gets a QuickTime file, anything else MP4.
+/// Writes `fill`'s frames (BGRA rows, given the row stride) at `fps` from `start_ms`, until it returns `false`; its error
+/// ends the video with no file written. A `.mov` path gets a QuickTime file, anything else MP4.
 /// The writer goes to a sibling temporary file renamed into place, so a failure never leaves a half-written video.
 #[allow(clippy::too_many_arguments)]
 pub fn write(
@@ -216,7 +216,7 @@ pub fn write(
     start_ms: f64,
     end_ms: f64,
     audio_path: Option<&Path>,
-    fill: &mut dyn FnMut(&mut [u8], usize) -> Option<()>,
+    fill: &mut dyn FnMut(&mut [u8], usize) -> Result<bool, String>,
 ) -> Result<Written, String> {
     let directory = path.parent().ok_or("Output has no folder")?;
     let name = path
@@ -256,7 +256,7 @@ fn encode(
     start_ms: f64,
     end_ms: f64,
     audio_path: Option<&Path>,
-    fill: &mut dyn FnMut(&mut [u8], usize) -> Option<()>,
+    fill: &mut dyn FnMut(&mut [u8], usize) -> Result<bool, String>,
 ) -> Result<Written, String> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(
         path.to_str().ok_or("Output path is not UTF-8")?,
@@ -337,16 +337,23 @@ fn encode(
             let row = CVPixelBufferGetBytesPerRow(&buffer);
             let base = CVPixelBufferGetBaseAddress(&buffer) as *mut u8;
             // The locked buffer owns `row * height` bytes until unlocked.
-            let filled = (!base.is_null())
-                .then(|| {
-                    fill(
-                        unsafe { std::slice::from_raw_parts_mut(base, row * height as usize) },
-                        row,
-                    )
-                })
-                .flatten();
+            let filled = if base.is_null() {
+                Err("Could not write to a video frame".into())
+            } else {
+                fill(
+                    unsafe { std::slice::from_raw_parts_mut(base, row * height as usize) },
+                    row,
+                )
+            };
             unsafe { CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) };
-            if filled.is_some() {
+            let filled = match filled {
+                Ok(filled) => filled,
+                Err(reason) => {
+                    unsafe { writer.cancelWriting() };
+                    return Err(reason);
+                }
+            };
+            if filled {
                 let ticks =
                     start_ticks + (frames as f64 * f64::from(TIMESCALE) / fps).round() as i64;
                 if !unsafe {

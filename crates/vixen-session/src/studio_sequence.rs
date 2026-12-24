@@ -79,7 +79,7 @@ fn string<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or(format!("{k} must be a nonempty string (max 256 bytes)"))
 }
-fn uuid(a: &Value, k: &str) -> Result<Uuid, String> {
+pub(crate) fn uuid(a: &Value, k: &str) -> Result<Uuid, String> {
     Uuid::parse_str(string(a, k)?).map_err(|_| format!("{k} must be a UUID"))
 }
 fn ms(a: &Value, k: &str) -> Result<f64, String> {
@@ -122,6 +122,37 @@ pub(crate) fn output(core: &AppCore, folder: &str, name: &str) -> Result<PathBuf
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err("Output must be an ordinary file, not a symlink".into());
         }
+    }
+    Ok(out)
+}
+/// Where the 3D pictures and videos go (#89): a filename in the profile's Export folder or, as an absolute path, a new file in
+/// a folder that exists outside the profile. Nothing outside Export is ever replaced.
+pub(crate) fn output_file(core: &AppCore, a: &Value, k: &str) -> Result<PathBuf, String> {
+    let file = string(a, k)?;
+    if !file.starts_with('/') {
+        return output(core, "Export", &filename(a, k)?);
+    }
+    let path = Path::new(file);
+    if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return Err("Use an absolute path without . or .. components".into());
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("Name a file, not a folder".into());
+    };
+    let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+    if folder.components().any(|c| c.as_os_str() == "vixen-show-original") {
+        return Err("Use a folder outside the original archive".into());
+    }
+    let root = core.paths.root().canonicalize().map_err(|e| e.to_string())?;
+    if folder == root.join("Export") {
+        return output(core, "Export", &name.to_string_lossy());
+    }
+    if folder.starts_with(&root) {
+        return Err("Inside the profile, pictures and videos go only in Export: give a filename".into());
+    }
+    let out = folder.join(name);
+    if std::fs::symlink_metadata(&out).is_ok() {
+        return Err(format!("{} already exists; outside the profile's Export folder files are never replaced", out.display()));
     }
     Ok(out)
 }
@@ -1608,21 +1639,26 @@ fn close(core: &AppCore, shared: Arc<Mutex<SequenceSession>>, a: &Value) -> Resu
     Ok(json!({"closed":others == 0,"openInApp":others > 0}))
 }
 
+/// Refuses a video filename whose extension doesn't suit its codec.
+pub(crate) fn video_name(a: &Value, file: &str) -> Result<(), String> {
+    let lower = file.to_lowercase();
+    if a["codec"] == "prores" && !lower.ends_with(".mov") {
+        return Err("Use .mov extension for codec prores".into());
+    }
+    if !(lower.ends_with(".mp4") || lower.ends_with(".mov")) {
+        return Err("Use .mp4 or .mov extension".into());
+    }
+    Ok(())
+}
+
 /// preview_video and preview_sheet: many frames from one rendered schedule, without holding the sequence lock while painting.
 fn preview_range(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, name: &str, a: &Value) -> Result<Value, String> {
     confirm(a)?;
     let video = name == "preview_video";
     let file = filename(a, "file")?;
-    let lower = file.to_lowercase();
     if video {
-        let prores = a["codec"] == "prores";
-        if prores && !lower.ends_with(".mov") {
-            return Err("Use .mov extension for codec prores".into());
-        }
-        if !(lower.ends_with(".mp4") || lower.ends_with(".mov")) {
-            return Err("Use .mp4 or .mov extension".into());
-        }
-    } else if !lower.ends_with(".png") {
+        video_name(a, &file)?;
+    } else if !file.to_lowercase().ends_with(".png") {
         return Err("Use .png extension".into());
     }
     let path = output(core, "Export", &file)?;
@@ -1766,7 +1802,7 @@ fn section_sheet(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value
 }
 
 /// An element's name and the element ids of it and everything under it.
-fn element_and_below(core: &AppCore, target: Uuid) -> Result<(String, std::collections::HashSet<Uuid>), String> {
+pub(crate) fn element_and_below(core: &AppCore, target: Uuid) -> Result<(String, std::collections::HashSet<Uuid>), String> {
     let system = core.system.read();
     let node = system.tree.find(&target).ok_or(format!("element {target} not found"))?;
     let elements = system
@@ -2045,7 +2081,7 @@ fn render_analyze(core: &AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Valu
 
 /// preview_video's framing, size, renderer and encoding.
 fn video_options(core: &AppCore, a: &Value) -> Result<crate::studio_preview::VideoOptions, String> {
-    use crate::studio_preview::{Encoding, Framing, Size, VideoOptions};
+    use crate::studio_preview::{Framing, Size, VideoOptions};
     let side = |k: &str| {
         a.get(k)
             .map(|v| v.as_u64().filter(|n| (16..=4096).contains(n)).map(|n| n as u32).ok_or(format!("{k} must be a whole number of pixels in 16..4096")))
@@ -2082,7 +2118,13 @@ fn video_options(core: &AppCore, a: &Value) -> Result<crate::studio_preview::Vid
         Some(Some("cpu")) => false,
         _ => return Err("renderer must be gpu or cpu".into()),
     };
-    let encoding = match (a.get("codec").map(|v| v.as_str()), a.get("quality").map(|v| v.as_str()), a.get("bitrateKbps")) {
+    Ok(VideoOptions { framing, size, gpu, encoding: encoding(a)? })
+}
+
+/// A video's codec, quality and bitrateKbps.
+pub(crate) fn encoding(a: &Value) -> Result<crate::studio_preview::Encoding, String> {
+    use crate::studio_preview::Encoding;
+    Ok(match (a.get("codec").map(|v| v.as_str()), a.get("quality").map(|v| v.as_str()), a.get("bitrateKbps")) {
         (Some(Some("prores")), None, None) => Encoding::ProRes4444,
         (Some(Some("prores")), _, _) => return Err("quality and bitrateKbps are for codec h264; prores is always near-lossless".into()),
         (None | Some(Some("h264")), _, Some(_)) if a.get("quality").is_some() => return Err("Give quality or bitrateKbps, not both".into()),
@@ -2096,8 +2138,7 @@ fn video_options(core: &AppCore, a: &Value) -> Result<crate::studio_preview::Vid
             _ => return Err("quality must be standard, high or max".into()),
         },
         _ => return Err("codec must be h264 or prores".into()),
-    };
-    Ok(VideoOptions { framing, size, gpu, encoding })
+    })
 }
 
 pub fn tools() -> Vec<Value> {
