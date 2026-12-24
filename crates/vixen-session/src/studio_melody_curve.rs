@@ -16,12 +16,12 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use vixen_core::Curve;
-use vixen_effects::framework::{EffectDescriptor, ParamKind, ParamValue};
+use vixen_effects::framework::{EffectDescriptor, ParamKind, ParamValue, Params};
 
 /// The most points effect_set_parameter takes, so a curve written here writes back as read.
-const MAX_POINTS: usize = 128;
+pub(super) const MAX_POINTS: usize = 128;
 /// A step's jump takes this long, since a curve's points need their own x.
-const JUMP_MS: f64 = 1.0;
+pub(super) const JUMP_MS: f64 = 1.0;
 
 /// A note's start in ms and its height, 0..1.
 type Note = (f64, f64);
@@ -116,7 +116,7 @@ fn given(list: &[Value]) -> Result<Vec<Note>, String> {
 }
 
 /// The effect's type and its curve parameter of that name.
-fn target(s: &SequenceSession, id: EffectId, parameter: &str) -> Result<(&'static EffectDescriptor, &'static str), String> {
+pub(super) fn target(s: &SequenceSession, id: EffectId, parameter: &str) -> Result<(&'static EffectDescriptor, &'static str), String> {
     let e = s.effect(id).ok_or(format!("Effect {} not found", id.0))?;
     let descriptor = e.descriptor.ok_or(format!("Effect {} has an unknown type", id.0))?;
     let curves = || descriptor.params.iter().filter(|p| matches!(p.kind, ParamKind::Curve)).map(|p| p.name);
@@ -126,7 +126,8 @@ fn target(s: &SequenceSession, id: EffectId, parameter: &str) -> Result<(&'stati
     Ok((descriptor, name))
 }
 
-pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool, gate: &mut Gate<'a>) -> Result<Value, String> {
+/// The effects a call names, each once.
+pub(super) fn effect_ids(a: &Value) -> Result<Vec<EffectId>, String> {
     let mut ids: Vec<EffectId> = Vec::new();
     for v in a["effectIds"].as_array().ok_or("effectIds must be a list of effect ids")? {
         let id = EffectId(v.as_u64().ok_or("effectIds must be whole numbers")?);
@@ -134,6 +135,51 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
             ids.push(id);
         }
     }
+    Ok(ids)
+}
+
+type Values = Vec<(&'static str, ParamValue)>;
+
+/// The call's `params` with the curve, and whether the effect uses the curve once they are set.
+pub(super) fn with_curve(
+    descriptor: &'static EffectDescriptor,
+    name: &'static str,
+    now: &Params,
+    a: &Value,
+    points: Vec<(f64, f64)>,
+) -> Result<(Values, bool), String> {
+    let mut values = a.get("params").map_or(Ok(Vec::new()), |p| parameter_values(descriptor, p)).map_err(|e| format!("params: {e}"))?;
+    values.retain(|(n, _)| *n != name);
+    values.push((name, ParamValue::Curve(Curve::from_points(points))));
+    let mut after = now.clone();
+    for (n, v) in &values {
+        after.set(n, v.clone());
+    }
+    let used = descriptor.visible_params(&after).into_iter().any(|i| descriptor.params[i].name == name);
+    Ok((values, used))
+}
+
+pub(super) fn unused_warning(out: &mut Value, parameter: &str, unused: Vec<u64>) {
+    if !unused.is_empty() {
+        out["warning"] = json!(format!("{parameter} is not in use with these effects' other settings; set the mode that uses it with params (Curtain: MovementType Position, Wipe: WipeMovement Movement)"));
+        out["unusedIn"] = json!(unused);
+    }
+}
+
+/// Sets every planned value in one undo step.
+pub(super) fn write(s: &mut SequenceSession, plans: Vec<(EffectId, Values)>, label: &str, agent: bool) {
+    let old = plans.iter().map(|(id, _)| (*id, s.effect(*id).unwrap().node.params.clone())).collect();
+    for (id, values) in plans {
+        for (name, value) in values {
+            s.set_param(id, name, value);
+        }
+    }
+    record(s, label, UndoAction::ParamsChanged { label: label.into(), params: old }, agent);
+    s.render_all_dirty();
+}
+
+pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>>, a: &Value, agent: bool, gate: &mut Gate<'a>) -> Result<Value, String> {
+    let ids = effect_ids(a)?;
     let parameter = if a.get("parameter").is_some() { string(a, "parameter")? } else { "PositionCurve" };
     let follow = a["shape"] == "pitch";
     let glide = a["shape"] != "step";
@@ -199,14 +245,8 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
             None => row["notes"] = json!(count),
         }
         rows.push(row);
-        let mut values = a.get("params").map_or(Ok(Vec::new()), |p| parameter_values(descriptor, p)).map_err(|e| format!("params: {e}"))?;
-        values.retain(|(n, _)| *n != name);
-        values.push((name, ParamValue::Curve(Curve::from_points(points))));
-        let mut after = node.params.clone();
-        for (n, v) in &values {
-            after.set(n, v.clone());
-        }
-        if !descriptor.visible_params(&after).into_iter().any(|i| descriptor.params[i].name == name) {
+        let (values, used) = with_curve(descriptor, name, &node.params, a, points)?;
+        if !used {
             unused.push(id.0);
         }
         plans.push((*id, values));
@@ -219,23 +259,13 @@ pub(super) fn execute<'a>(core: &'a AppCore, shared: &Arc<Mutex<SequenceSession>
         });
     }
     let mut out = json!({"parameter":parameter,"shape":if follow { "pitch" } else if glide { "glide" } else { "step" },"effects":rows,"skipped":skipped});
-    if !unused.is_empty() {
-        out["warning"] = json!(format!("{parameter} is not in use with these effects' other settings; set the mode that uses it with params (Curtain: MovementType Position, Wipe: WipeMovement Movement)"));
-        out["unusedIn"] = json!(unused);
-    }
+    unused_warning(&mut out, parameter, unused);
     if a["dryRun"] == true {
         out["dryRun"] = json!(true);
         return Ok(out);
     }
-    let old = plans.iter().map(|(id, _)| (*id, s.effect(*id).unwrap().node.params.clone())).collect();
     let edited: Vec<u64> = plans.iter().map(|p| p.0 .0).collect();
-    for (id, values) in plans {
-        for (name, value) in values {
-            s.set_param(id, name, value);
-        }
-    }
-    record(&mut s, "Curve from melody", UndoAction::ParamsChanged { label: "Curve from melody".into(), params: old }, agent);
-    s.render_all_dirty();
+    write(&mut s, plans, "Curve from melody", agent);
     Ok(seq_palette::warn(&s, out, &edited))
 }
 
