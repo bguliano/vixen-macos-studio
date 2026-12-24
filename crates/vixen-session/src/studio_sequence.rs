@@ -774,7 +774,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
         "effects_on_marks" => return mark_effects::effects_on_marks(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_step" => return step_effects::effect_step(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_curve_from_hits" => return hit_travel::execute(core, &mut s, a, agent),
-        "effect_curve_from_points" => return point_curve::execute(&mut s, a, agent),
+        "effect_curve_from_points" => return point_curve::execute(core, &mut s, a, agent),
         "room_move" => return room_moves::execute(core, &mut s, a, agent).map(|v| unlit::warn(&s, seq_palette::warn(&s, v, &[]))),
         "motif_place" => return motifs::place(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effects_find" => return passages::find(core, &s, a),

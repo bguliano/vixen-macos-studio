@@ -7,8 +7,9 @@ use super::{
     rhythm::round,
     seq_palette, string,
 };
-use crate::sequence::SequenceSession;
+use crate::{app::AppCore, sequence::SequenceSession};
 use serde_json::{json, Value};
+use vixen_effects::framework::{EffectDescriptor, EffectGroup};
 
 /// A time in the sequence in ms and the curve's value there, 0..100.
 type Point = (f64, f64);
@@ -19,6 +20,60 @@ enum Shape {
     Step,
     /// Falls to `lo` (0..1) of each hit's level over `fall_ms`.
     HitDecay { lo: f64, fall_ms: f64 },
+}
+
+/// The moments an effect reads its curve: every `step` ms from its start, `frames` times, holding each reading until the next.
+#[derive(Clone, Copy)]
+struct Sampling {
+    step: f64,
+    frames: usize,
+    /// The time the curve's 0..100 covers.
+    span: f64,
+}
+
+/// How an effect of `span` ms reads its curve `name`; None when it plays the curve continuously, as Pulse does.
+fn sampling(descriptor: &EffectDescriptor, name: &str, span: f64, frame_ms: f64) -> Option<Sampling> {
+    let made = match (descriptor.name, name) {
+        // Its own 50 ms steps, whatever the update interval, spread evenly over the curve.
+        ("Wipe", "MovementCurve") => {
+            let frames = (span / 50.0).ceil();
+            Sampling { step: 50.0, frames: frames as usize, span: frames * 50.0 }
+        }
+        // These fade from reading to reading.
+        ("VU Meter" | "Vertical Meter" | "Waveform", _) => return None,
+        _ if descriptor.group == EffectGroup::Pixel => Sampling { step: frame_ms, frames: (span / frame_ms) as usize, span },
+        _ => return None,
+    };
+    (made.frames > 0).then_some(made)
+}
+
+/// `points` (times from the effect's start) with each jump moved to the reading nearest it, so it shows at full height and
+/// at most half a step off instead of up to a whole step late, and the furthest one inside moved. Points on one reading
+/// become one: the strongest hit, or the last step. One nearer the effect's end than its last reading is left to the effect
+/// that follows. `length` is the effect's own.
+fn on_readings(points: &[Point], shape: Shape, by: Sampling, length: f64) -> (Vec<Point>, f64) {
+    let last = by.frames as f64 - 1.0;
+    let (mut out, mut moved): (Vec<Point>, f64) = (Vec::with_capacity(points.len()), 0.0);
+    for p in points {
+        // Half-way goes to the later one, also at a join: one half a step before an effect is on its first reading.
+        let mut reading = (p.0 / by.step + 0.5).floor();
+        if reading > last && p.0 < length - by.step / 2.0 {
+            reading = last;
+        }
+        let t = if reading < 0.0 {
+            p.0
+        } else if reading > last {
+            p.0.max(by.span)
+        } else {
+            moved = moved.max((reading * by.step - p.0).abs());
+            reading * by.step
+        };
+        match out.last_mut().filter(|l| l.0 == t) {
+            Some(l) => l.1 = if shape == Shape::Step { p.1 } else { l.1.max(p.1) },
+            None => out.push((t, p.1)),
+        }
+    }
+    (out, moved)
 }
 
 /// The path's slope at each point: none where it turns, rests or ends, and otherwise the weighted harmonic mean of the
@@ -190,7 +245,7 @@ fn timed(s: &SequenceSession, a: &Value, hits: bool) -> Result<Vec<Point>, Strin
     Ok(marks.iter().enumerate().map(|(i, m)| (m.0, if values.is_empty() { m.1 * 100.0 } else { values[i % values.len()] })).collect())
 }
 
-pub(super) fn execute(s: &mut SequenceSession, a: &Value, agent: bool) -> Result<Value, String> {
+pub(super) fn execute(core: &AppCore, s: &mut SequenceSession, a: &Value, agent: bool) -> Result<Value, String> {
     let ids = effect_ids(a)?;
     let parameter = string(a, "parameter")?;
     let number = |k: &str, or: f64| a.get(k).and_then(Value::as_f64).unwrap_or(or);
@@ -201,12 +256,21 @@ pub(super) fn execute(s: &mut SequenceSession, a: &Value, agent: bool) -> Result
         _ => Shape::Step,
     };
     let points = timed(s, a, matches!(shape, Shape::HitDecay { .. }))?;
+    let frame_ms = f64::from(core.session_environment().frame_ms.max(1));
     // Plan every effect first; an error leaves them all alone.
     let (mut plans, mut rows, mut skipped, mut unused) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for id in &ids {
         let (descriptor, name) = target(s, *id, parameter)?;
         let node = &s.effect(*id).unwrap().node;
-        let made = match curve(&points, shape, node.start.total_ms(), node.time_span.total_ms()) {
+        let (start, length) = (node.start.total_ms(), node.time_span.total_ms());
+        let by = sampling(descriptor, name, length, frame_ms);
+        // From the effect's start, as it counts its readings, so a jump falls on one to the last digit.
+        let mut timed: Vec<Point> = points.iter().map(|p| (p.0 - start, p.1)).collect();
+        let mut moved = 0.0;
+        if let Some(by) = by.filter(|_| shape != Shape::Smooth) {
+            (timed, moved) = on_readings(&timed, shape, by, length);
+        }
+        let made = match curve(&timed, shape, 0.0, by.map_or(length, |b| b.span)) {
             None => {
                 skipped.push(json!({"effectId":id.0,"reason":"no point falls inside it"}));
                 continue;
@@ -219,12 +283,17 @@ pub(super) fn execute(s: &mut SequenceSession, a: &Value, agent: bool) -> Result
             }
             Some(Ok(made)) => made,
         };
-        rows.push(json!({
+        let mut row = json!({
             "effectId": id.0,
             "inside": made.inside,
             "withinPercent": round(made.within, 1),
             "points": made.points.iter().map(|p| [round(p.0, 3), round(p.1, 2)]).collect::<Vec<_>>(),
-        }));
+        });
+        if let Some(by) = by {
+            row["sampledEveryMs"] = json!(round(by.step, 3));
+            row["movedUpToMs"] = json!(round(moved, 1));
+        }
+        rows.push(row);
         let (values, used) = with_curve(descriptor, name, &node.params, a, made.points)?;
         if !used {
             unused.push(id.0);
@@ -245,7 +314,7 @@ pub(super) fn execute(s: &mut SequenceSession, a: &Value, agent: bool) -> Result
     Ok(seq_palette::warn(s, out, &edited))
 }
 
-pub(super) const DESCRIPTION: &str = "Write any curve parameter of effects from timed values, in one undo step: a Wipe's MovementCurve, a Curtain's PositionCurve, a LevelCurve. Points: through [[ms, value], ...], times in the sequence (not from the effect's start) and curve values 0..100; or markCollection (id or exact name; minStrength 0..1 drops weaker marks) for the times, with values, one for each mark in turn, a shorter list repeating ([0,100] goes back and forth). shape: smooth is a path that passes every point on time, never overshoots, and slows to a stop where it turns, so the light arrives on each note instead of jumping there and waiting; step holds each value and jumps at the next; hitDecay jumps to each hit's value at once and dies away, fast at first, to lo percent of it (default 50) within fallMs (default 500), then holds, so the next hit lands on a prop that has faded. With hitDecay, markCollection needs no values: each hit's level is its mark's strength x 100 (100 for a mark without one). Before the first point smooth and step wait at its value and hitDecay at lo percent of it; after the last, the curve stays where it ended. Points just before and after an effect count, so a passage split over effects end to end joins up: pass them all in effectIds. The curve stays within 128 points by itself: every point, jump and end of a fall is kept, and the bends between are fitted as closely as the rest allows (withinPercent, how far they may be off). Only when those alone are too many (about 126 points for smooth, 63 changes for step, 42 to 63 hits) is the call refused, nothing changed: split the effect. params sets other parameters in the same step, e.g. {\"WipeMovement\":\"Movement\"} or {\"MovementType\":\"Position\"}; a warning says when the effect's settings leave the curve unused. Returns each effect's points and how many of yours are inside, and effects none falls in, left alone, in skipped. dryRun:true only returns them. effect_curve_from_melody reads the tune itself; effect_curve_from_hits is for how far Bars and Spirals travel. Example: {sequenceId, effectIds:[12], parameter:\"LevelCurve\", shape:\"hitDecay\", markCollection:\"Kicks\", lo:50, fallMs:560}.";
+pub(super) const DESCRIPTION: &str = "Write any curve parameter of effects from timed values, in one undo step: a Wipe's MovementCurve, a Curtain's PositionCurve, a LevelCurve. Points: through [[ms, value], ...], times in the sequence (not from the effect's start) and curve values 0..100; or markCollection (id or exact name; minStrength 0..1 drops weaker marks) for the times, with values, one for each mark in turn, a shorter list repeating ([0,100] goes back and forth). shape: smooth is a path that passes every point on time, never overshoots, and slows to a stop where it turns, so the light arrives on each note instead of jumping there and waiting; step holds each value and jumps at the next; hitDecay jumps to each hit's value at once and dies away, fast at first, to lo percent of it (default 50) within fallMs (default 500), then holds, so the next hit lands on a prop that has faded. With hitDecay, markCollection needs no values: each hit's level is its mark's strength x 100 (100 for a mark without one). Before the first point smooth and step wait at its value and hitDecay at lo percent of it; after the last, the curve stays where it ended. Pixel effects (Bars, Curtain, Colorwash...) read their curves once per update interval of the show (sampledEveryMs, usually 50), counted from the effect's start, and a Wipe its MovementCurve every 50 ms: a jump written between two readings would show late and a hit weaker. So with step and hitDecay each jump is moved to the nearest reading, at most half an interval away (movedUpToMs; more only when the effect's length isn't whole intervals and the point is in its last moments), where it shows at full height; two on one reading become the strongest hit or the last step. For exact times start an effect on the hit, or use a Pulse, or a Wipe's LevelCurve, which play continuously and are never moved. smooth isn't moved. Moving or resizing the effect afterwards, or changing the update interval, needs the call again. Points just before and after an effect count, so a passage split over effects end to end joins up: pass them all in effectIds. The curve stays within 128 points by itself: every point, jump and end of a fall is kept, and the bends between are fitted as closely as the rest allows (withinPercent, how far they may be off). Only when those alone are too many (about 126 points for smooth, 63 changes for step, 42 to 63 hits) is the call refused, nothing changed: split the effect. params sets other parameters in the same step, e.g. {\"WipeMovement\":\"Movement\"} or {\"MovementType\":\"Position\"}; a warning says when the effect's settings leave the curve unused. Returns each effect's points and how many of yours are inside, and effects none falls in, left alone, in skipped. dryRun:true only returns them. effect_curve_from_melody reads the tune itself; effect_curve_from_hits is for how far Bars and Spirals travel. Example: {sequenceId, effectIds:[12], parameter:\"LevelCurve\", shape:\"hitDecay\", markCollection:\"Kicks\", lo:50, fallMs:560}.";
 
 pub(super) fn schema() -> Value {
     let percent = json!({"type":"number","minimum":0,"maximum":100});
