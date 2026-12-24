@@ -289,6 +289,14 @@ What it shows:
   440.9), so the error grew toward the song start; the line through the run's 32 periods puts the intro within 20 ms.
   electro-128's tempo reads 128.0 instead of 128.2 (its pad intro likewise); every other score, song and preset is
   unchanged, and classic is unchanged.
+- **A drum fill no longer costs a beat** (#92, checked mode; 2026-12-24): a stretch the tracker wandered through is
+  refilled with even beats, and the bar count used to restart after it on whatever beat then scored best, so one bar
+  could come out at two or three beats with every later downbeat off. Where the tempo fitted on both sides agrees and
+  the stretch is a whole number of beats (within a quarter beat, up to 64 beats) the count now runs on; elsewhere it
+  still restarts and `beatRepair.unsureCountMs` says where. Every score above is unchanged in the default, classic and
+  checked-aligned presets. Of 26 show songs, three lose their short bars (Nightmare on My Street, Deck the Halls, one
+  Coldest Winter file; in the first, chord changes after the fill move back onto beat 1) and the rest keep every bar.
+  Which beat is 1 in Coldest Winter stays a near tie.
 - Christmas Canon's double tempo is unchanged: checked mode corrects phase, not the metrical level (B126's checks
   report that).
 
