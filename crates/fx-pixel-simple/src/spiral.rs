@@ -72,6 +72,7 @@ struct Spiral {
     neg_position: bool,
     /// Step on Marks: the effect's marks and the steps per cycle, when on.
     studio_steps: Option<(vixen_effects::studio_mark_steps::MarkSteps, i32)>, // STUDIO: spiral-step-marks
+    studio_phase: f64, // STUDIO: spiral-start-phase, 0..1 of one color pattern
 }
 
 fn render(ctx: &RenderCtx, p: &Params) -> EffectIntents {
@@ -101,6 +102,7 @@ fn render(ctx: &RenderCtx, p: &Params) -> EffectIntents {
         position: 0.0,
         neg_position: false,
         studio_steps: None, // STUDIO: spiral-step-marks
+        studio_phase: p.double("StartPhase") / 100.0, // STUDIO: spiral-start-phase
     };
     // STUDIO-BEGIN spiral-step-marks-render: the marks (or the Step Every interval) Step on Marks counts, taken once per render
     if p.boolean("StepToMarks") {
@@ -151,7 +153,7 @@ impl Spiral {
     fn position_state(&mut self, interval_pos: f64, interval_pos_factor: f64, wi: i32, info: &PixelInfo) -> (f64, i32) {
         // STUDIO-BEGIN spiral-step-marks-position: Step on Marks sets the rotation from the marks passed
         if let Some(state) = self.studio_step_state(interval_pos, wi, info) {
-            return state;
+            return (state.0, self.studio_phased(state.1 as f64 / 10.0, state.1, wi)); // STUDIO: spiral-start-phase
         }
         // STUDIO-END spiral-step-marks-position
         let position;
@@ -177,8 +179,31 @@ impl Spiral {
         } else if self.direction == Direction::None {
             spiral_state = 0;
         }
+        // STUDIO-BEGIN spiral-start-phase-position: StartPhase turns the spiral further round
+        let back = if self.movement_speed { self.neg_position } else { self.direction == Direction::Backwards };
+        let still = !self.movement_speed && self.direction == Direction::None;
+        let turned = if still { 0.0 } else { position * wi as f64 };
+        spiral_state = self.studio_phased(if back { -turned } else { turned }, spiral_state, wi);
+        // STUDIO-END spiral-start-phase-position
         (position, spiral_state)
     }
+
+    // STUDIO-BEGIN spiral-start-phase-helper: the spiral state moved on by StartPhase
+    /// `state` (tenths of a column) with StartPhase added to the `columns` it stands for. The phase always turns the
+    /// spiral Forward, whichever way it then moves, so the same phase is the same picture in every direction. Added
+    /// before rounding to a column, so a spiral that picks up part-way between two columns keeps its timing.
+    fn studio_phased(&self, columns: f64, state: i32, wi: i32) -> i32 {
+        let spiral_count = self.colors.len() as i32 * self.repeat.max(1);
+        if self.studio_phase == 0.0 || spiral_count <= 0 {
+            return state;
+        }
+        let pattern = (wi / spiral_count * self.colors.len() as i32) as f64;
+        let turned = columns + self.studio_phase * pattern;
+        // Backwards iterations round up, as the C# cast does with their negative columns; the margin absorbs float error.
+        let column = if self.direction == Direction::Backwards && !self.movement_speed { (turned - 1e-6).ceil() } else { (turned + 1e-6).floor() };
+        column as i32 * 10
+    }
+    // STUDIO-END spiral-start-phase-helper
 
     // STUDIO-BEGIN spiral-step-marks-helper: each mark turns the spiral 1 / StepsPerCycle of one color pattern
     /// The position and spiral state Step on Marks gives, when it is on. One color pattern is a stripe per colour
@@ -388,6 +413,7 @@ mod tests {
             position: 0.0,
             neg_position: false,
             studio_steps: None, // STUDIO: spiral-step-marks
+            studio_phase: 0.0, // STUDIO: spiral-start-phase
         }
     }
 

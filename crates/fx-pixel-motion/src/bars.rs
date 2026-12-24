@@ -224,6 +224,7 @@ struct Bars {
 
     /// Step on Marks: the effect's marks and the steps per cycle, when on (flat bars only).
     studio_steps: Option<(vixen_effects::studio_mark_steps::MarkSteps, i32)>, // STUDIO: bars-step-marks
+    studio_phase: f64, // STUDIO: bars-start-phase, 0..1 of one color pattern
 }
 
 fn render(ctx: &RenderCtx, p: &Params) -> EffectIntents {
@@ -279,6 +280,7 @@ fn render(ctx: &RenderCtx, p: &Params) -> EffectIntents {
         frame_interval_pos: 0.0,
         virtual_buffer: PixelFrameBuffer::new(0, 0),
         studio_steps: None, // STUDIO: bars-step-marks
+        studio_phase: p.double("StartPhase") / 100.0, // STUDIO: bars-start-phase
     };
     // STUDIO-BEGIN bars-step-marks-render: the marks (or the Step Every interval) Step on Marks counts, taken once per render
     if !e.zig_zag && p.boolean("StepToMarks") {
@@ -359,7 +361,8 @@ impl Bars {
 
     /// `GetZigZagYValue`.
     fn get_zig_zag_y_value(&self, frame: i32) -> i32 {
-        (frame as f64 * (self.frame_time as f64 / 50.0) * self.calculate_zig_zag_speed(self.interval_position(frame))) as i32
+        let y = frame as f64 * (self.frame_time as f64 / 50.0) * self.calculate_zig_zag_speed(self.interval_position(frame)); // STUDIO: bars-start-phase
+        self.studio_phased(y, self.height_of_tile) // STUDIO: bars-start-phase
     }
 
     /// `AdjustIntensity`.
@@ -647,11 +650,32 @@ impl Bars {
     }
     // STUDIO-END bars-step-marks-helper
 
+    // STUDIO-BEGIN bars-start-phase-helper: StartPhase moves the pattern on along Direction
+    /// `offset` lights into the pattern, StartPhase of the `pattern` lights further on. Rounded once, after adding, so
+    /// bars that pick up part-way between two lights keep their timing; the margin absorbs float error.
+    fn studio_phased(&self, offset: f64, pattern: i32) -> i32 {
+        if self.studio_phase == 0.0 {
+            offset as i32
+        } else {
+            (offset + self.studio_phase * pattern as f64 + 1e-6).floor() as i32
+        }
+    }
+
+    /// The same for alternating bars, which move a whole bar at a time: the bars passed.
+    fn studio_phased_bars(&self, bars: f64) -> f64 {
+        if self.studio_phase == 0.0 {
+            bars.floor()
+        } else {
+            (bars + self.studio_phase * self.colors.len() as f64 + 1e-6).floor()
+        }
+    }
+    // STUDIO-END bars-start-phase-helper
+
     // ---------------------------------------------------------------- tile position helpers
 
     /// `InitializeFlatBarTileYPosition`.
     fn init_flat_tile_y(&self, height_of_tile: i32) -> i32 {
-        let tile_y = (self.position * self.height_of_tile as f64 * self.repeat as f64) as i32;
+        let tile_y = self.studio_phased(self.position * self.height_of_tile as f64 * self.repeat as f64, self.height_of_tile); // STUDIO: bars-start-phase
         modulo(tile_y, height_of_tile)
     }
 
@@ -660,7 +684,7 @@ impl Bars {
         if increment {
             modulo(self.get_zig_zag_y_value(frame), height_of_tile)
         } else {
-            let tile_y = ((self.position * self.colors.len() as f64).floor() * bar_thickness as f64) as i32;
+            let tile_y = (self.studio_phased_bars(self.position * self.colors.len() as f64) * bar_thickness as f64) as i32; // STUDIO: bars-start-phase
             modulo(tile_y, height_of_tile)
         }
     }
@@ -755,7 +779,7 @@ impl Bars {
         self.update_flat_position(frame);
 
         // The following math was copied from the original effect algorithm prior to adding rotation
-        let f_offset = ((self.position * bar_count as f64).floor() * bar_ht as f64) as i32;
+        let f_offset = (self.studio_phased_bars(self.position * bar_count as f64) * bar_ht as f64) as i32; // STUDIO: bars-start-phase
         let index_adjust = 1;
         let n = y.wrapping_add(f_offset);
         let color_idx = modulo(n + index_adjust, block_ht) / bar_ht.max(1);
@@ -1055,9 +1079,9 @@ impl Bars {
             if block_ht < 1 {
                 block_ht = 1;
             }
-            let mut f_offset = (self.position * block_ht as f64 * self.repeat as f64) as i32;
+            let mut f_offset = self.studio_phased(self.position * block_ht as f64 * self.repeat as f64, block_ht); // STUDIO: bars-start-phase
             if d == Dir::AlternateUp || d == Dir::AlternateDown {
-                f_offset = ((self.position * bar_count as f64).floor() * bar_ht as f64) as i32;
+                f_offset = (self.studio_phased_bars(self.position * bar_count as f64) * bar_ht as f64) as i32; // STUDIO: bars-start-phase
             }
             let index_adjust = 1;
             for y in 0..buffer_ht {
@@ -1115,9 +1139,9 @@ impl Bars {
             if block_wi < 1 {
                 block_wi = 1;
             }
-            let mut f_offset = (self.position * block_wi as f64 * self.repeat as f64) as i32;
+            let mut f_offset = self.studio_phased(self.position * block_wi as f64 * self.repeat as f64, block_wi); // STUDIO: bars-start-phase
             if d > Dir::AlternateDown {
-                f_offset = ((self.position * bar_count as f64).floor() * bar_wi as f64) as i32;
+                f_offset = (self.studio_phased_bars(self.position * bar_count as f64) * bar_wi as f64) as i32; // STUDIO: bars-start-phase
             }
             for x in 0..buffer_wi {
                 let n = x.wrapping_add(f_offset);

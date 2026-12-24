@@ -32,6 +32,8 @@ mod melody;
 mod melody_curve;
 #[path = "studio_hit_travel.rs"]
 mod hit_travel;
+#[path = "studio_start_phase.rs"]
+mod start_phase;
 #[path = "studio_point_curve.rs"]
 mod point_curve;
 #[path = "studio_beat_grid.rs"]
@@ -773,6 +775,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
         "effects_on_marks" => return mark_effects::effects_on_marks(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_step" => return step_effects::effect_step(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
         "effect_curve_from_hits" => return hit_travel::execute(core, &mut s, a, agent),
+        "effect_continue_phase" => return start_phase::execute(core, &mut s, a, agent),
         "effect_curve_from_points" => return point_curve::execute(core, &mut s, a, agent),
         "room_move" => return room_moves::execute(core, &mut s, a, agent).map(|v| unlit::warn(&s, seq_palette::warn(&s, v, &[]))),
         "motif_place" => return motifs::place(core, &mut s, a, agent).map(|v| unlit::warn(&s, v)),
@@ -2198,6 +2201,7 @@ pub fn tools() -> Vec<Value> {
         ("room_move",room_moves::DESCRIPTION,room_moves::schema(),vec!["sequenceId","room","move"],false),
         ("effect_curve_from_melody",melody_curve::DESCRIPTION,melody_curve::schema(),vec!["sequenceId","effectIds"],false),
         ("effect_curve_from_hits",hit_travel::DESCRIPTION,hit_travel::schema(),vec!["sequenceId","effectIds","distance"],false),
+        ("effect_continue_phase",start_phase::DESCRIPTION,start_phase::schema(),vec!["sequenceId","effectIds"],false),
         ("effect_curve_from_points",point_curve::DESCRIPTION,point_curve::schema(),vec!["sequenceId","effectIds","parameter","shape"],false),
         ("motif_place",motifs::PLACE_DESCRIPTION,motifs::place_schema(),vec!["sequenceId","markCollection","targetSets"],false),
         ("motif_list",motifs::LIST_DESCRIPTION,json!({}),vec![],true),

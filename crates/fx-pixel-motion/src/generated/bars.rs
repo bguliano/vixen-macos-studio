@@ -21,7 +21,7 @@ pub static ENUM_MovementType: EnumDesc = EnumDesc { name: "MovementType", member
 pub static ENUM_StringOrientation: EnumDesc = EnumDesc { name: "StringOrientation", members: &[EnumMember { name: "Horizontal", label: "Horizontal" }, EnumMember { name: "Vertical", label: "Vertical" }] };
 pub static ENUM_TargetPositioningType: EnumDesc = EnumDesc { name: "TargetPositioningType", members: &[EnumMember { name: "Strings", label: "Strings" }, EnumMember { name: "Locations", label: "Locations" }] };
 
-pub static PARAMS: [ParamDesc; 22] = [ // STUDIO: four Step on Marks members (#67, B55)
+pub static PARAMS: [ParamDesc; 23] = [ // STUDIO: four Step on Marks members (#67, B55) and StartPhase (#94)
     ParamDesc {
         name: "TargetPositioning",
         xml: "TargetPositioning",
@@ -442,6 +442,27 @@ pub static PARAMS: [ParamDesc; 22] = [ // STUDIO: four Step on Marks members (#6
         default: || ParamValue::Int(4),
     },
     // STUDIO-END bars-step-marks
+    // STUDIO-BEGIN bars-start-phase: where in its color pattern the effect starts, so two of them join without a jump (#94)
+    ParamDesc {
+        name: "StartPhase",
+        xml: "StartPhase",
+        xml_ns: "VixenModules.Effect.Bars",
+        xml_level: 1,
+        kind: ParamKind::Double,
+        category: "Configuration",
+        category_order: 1,
+        label: "Start Phase (%)",
+        description: "How far along the bars start, as a share of one color pattern, so they can pick up where other bars ended.",
+        order: 6,
+        browsable: true,
+        is_value: true,
+        exclude_from_default: false,
+        editor: Editor::SliderDouble { min: 0.0, max: 100.0, step: 1.0 },
+        display: Display::Stored,
+        bool_labels: None,
+        default: || ParamValue::Double(0.0),
+    },
+    // STUDIO-END bars-start-phase
 ];
 
 /// All the table data. Effect modules override `render` and friends with struct update syntax.

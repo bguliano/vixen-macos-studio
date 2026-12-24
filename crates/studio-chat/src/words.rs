@@ -44,8 +44,9 @@ const VERBS: [&str; 54] = [
 ];
 
 /// Names that say too little, or too much, word for word.
-const PLAIN: [(&str, &str); 26] = [
+const PLAIN: [(&str, &str); 27] = [
     ("agent_request_cancel", "Cancel a running request"),
+    ("effect_continue_phase", "Join effects without a jump"),
     ("effect_curve_from_hits", "Shape effect to the beat"),
     ("effect_curve_from_melody", "Shape effect to the melody"),
     ("effect_curve_from_points", "Shape effect through timed points"),

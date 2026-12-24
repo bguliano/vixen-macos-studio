@@ -86,6 +86,7 @@ and none of them restricts what you can still do by hand.
 | A Wipe, Curtain or other curve that arrives on each of your own timed points | `effect_curve_from_points` `shape:"smooth"` (or `step`) |
 | A level that jumps on every hit and fades before the next | `effect_curve_from_points` `shape:"hitDecay"`, `markCollection`; it puts each hit on the nearest moment the effect reads its curve, which `effect_set_parameter` doesn't |
 | Bars or a Spiral that rush on every hit, coast, and land in the same place | `effect_curve_from_hits` (`unit:"pattern"`) |
+| Two or more Bars or Spirals in a row that should look like one, e.g. a turn that changes colors | `effect_continue_phase` (sets `StartPhase`) |
 | A few single lamps around a main prop | `room_move`; check with `render_analyze` `room`, look with `preview_sheet` `room` |
 | What is on at a moment | `effects_find` with `range:[t, t+1]`, `match:"overlaps"` |
 | Rebuild one section without losing hand edits | `section_rebuild`, `build_edits`, `build_tag` |

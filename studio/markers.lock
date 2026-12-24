@@ -31,6 +31,14 @@
   "file": "crates/vixen-session/src/lib.rs",
   "hash": "eb0cf2722f73d5b1"
  },
+ "block:bars-start-phase": {
+  "file": "crates/fx-pixel-motion/src/generated/bars.rs",
+  "hash": "c17f5c00a41e541a"
+ },
+ "block:bars-start-phase-helper": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "791dd8b613ee0379"
+ },
  "block:bars-step-marks": {
   "file": "crates/fx-pixel-motion/src/generated/bars.rs",
   "hash": "7b51db24302ab681"
@@ -739,6 +747,18 @@
   "file": "app/Info.plist",
   "hash": "31a7d8bceb2b93ae"
  },
+ "block:spiral-start-phase": {
+  "file": "crates/fx-pixel-simple/src/generated/spiral.rs",
+  "hash": "0824dcdd46a0101d"
+ },
+ "block:spiral-start-phase-helper": {
+  "file": "crates/fx-pixel-simple/src/spiral.rs",
+  "hash": "778d3fbc732b7bf3"
+ },
+ "block:spiral-start-phase-position": {
+  "file": "crates/fx-pixel-simple/src/spiral.rs",
+  "hash": "103e9022adadd1a2"
+ },
  "block:spiral-step-marks": {
   "file": "crates/fx-pixel-simple/src/generated/spiral.rs",
   "hash": "319217604b8cac34"
@@ -749,7 +769,7 @@
  },
  "block:spiral-step-marks-position": {
   "file": "crates/fx-pixel-simple/src/spiral.rs",
-  "hash": "ab93743cf3af4c0d"
+  "hash": "e6778374069a84d8"
  },
  "block:spiral-step-marks-render": {
   "file": "crates/fx-pixel-simple/src/spiral.rs",
@@ -2139,29 +2159,73 @@
   "file": "crates/fx-basic/src/wipe.rs",
   "hash": "e98d4a333296a59b"
  },
+ "line:crates/fx-pixel-motion/src/bars.rs:0b71e876629f1435": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "0b71e876629f1435"
+ },
  "line:crates/fx-pixel-motion/src/bars.rs:1236985970805fb8": {
   "file": "crates/fx-pixel-motion/src/bars.rs",
   "hash": "1236985970805fb8"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:3d48ed71bda9fb97": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "3d48ed71bda9fb97"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:62b7c2ad805ff8c9": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "62b7c2ad805ff8c9"
  },
  "line:crates/fx-pixel-motion/src/bars.rs:801ee4b1108b3e31": {
   "file": "crates/fx-pixel-motion/src/bars.rs",
   "hash": "801ee4b1108b3e31"
  },
+ "line:crates/fx-pixel-motion/src/bars.rs:8655df455b95f3fa": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "8655df455b95f3fa"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:a4ff8e89c64e1c6f": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "a4ff8e89c64e1c6f"
+ },
  "line:crates/fx-pixel-motion/src/bars.rs:a98901fc295d2182": {
   "file": "crates/fx-pixel-motion/src/bars.rs",
   "hash": "a98901fc295d2182"
  },
- "line:crates/fx-pixel-motion/src/generated/bars.rs:793d8453cbc5d525": {
+ "line:crates/fx-pixel-motion/src/bars.rs:b485b33344d0c040": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "b485b33344d0c040"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:c017b4dd2e9f2d60": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "c017b4dd2e9f2d60"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:c21e29cb0f0f7cf2": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "c21e29cb0f0f7cf2"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:d9d0b5e2a071cf4f": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "d9d0b5e2a071cf4f"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:f149b2c117546a0b": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "f149b2c117546a0b"
+ },
+ "line:crates/fx-pixel-motion/src/bars.rs:fcdc4cb0a7f133d4": {
+  "file": "crates/fx-pixel-motion/src/bars.rs",
+  "hash": "fcdc4cb0a7f133d4"
+ },
+ "line:crates/fx-pixel-motion/src/generated/bars.rs:c1bd873f31ba9346": {
   "file": "crates/fx-pixel-motion/src/generated/bars.rs",
-  "hash": "793d8453cbc5d525"
+  "hash": "c1bd873f31ba9346"
  },
  "line:crates/fx-pixel-motion/src/lib.rs:496cad2a5af12935": {
   "file": "crates/fx-pixel-motion/src/lib.rs",
   "hash": "496cad2a5af12935"
  },
- "line:crates/fx-pixel-simple/src/generated/spiral.rs:9ff9e2b929c635f7": {
+ "line:crates/fx-pixel-simple/src/generated/spiral.rs:09c71aa4a413ac85": {
   "file": "crates/fx-pixel-simple/src/generated/spiral.rs",
-  "hash": "9ff9e2b929c635f7"
+  "hash": "09c71aa4a413ac85"
  },
  "line:crates/fx-pixel-simple/src/lib.rs:d014b5bcadcace5c": {
   "file": "crates/fx-pixel-simple/src/lib.rs",
@@ -2171,9 +2235,21 @@
   "file": "crates/fx-pixel-simple/src/spiral.rs",
   "hash": "234ed55dcc23e746"
  },
+ "line:crates/fx-pixel-simple/src/spiral.rs:3a007312aacc0417": {
+  "file": "crates/fx-pixel-simple/src/spiral.rs",
+  "hash": "3a007312aacc0417"
+ },
+ "line:crates/fx-pixel-simple/src/spiral.rs:4140e3b32bdd8d01": {
+  "file": "crates/fx-pixel-simple/src/spiral.rs",
+  "hash": "4140e3b32bdd8d01"
+ },
  "line:crates/fx-pixel-simple/src/spiral.rs:424f32f4f3fb7ffb": {
   "file": "crates/fx-pixel-simple/src/spiral.rs",
   "hash": "424f32f4f3fb7ffb"
+ },
+ "line:crates/fx-pixel-simple/src/spiral.rs:8e7719ac8c0486ce": {
+  "file": "crates/fx-pixel-simple/src/spiral.rs",
+  "hash": "8e7719ac8c0486ce"
  },
  "line:crates/fx-pixel-simple/src/spiral.rs:ff7bdffcdd69e198": {
   "file": "crates/fx-pixel-simple/src/spiral.rs",

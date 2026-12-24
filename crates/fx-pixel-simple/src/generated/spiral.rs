@@ -20,7 +20,7 @@ pub static ENUM_SpiralDirection: EnumDesc = EnumDesc { name: "SpiralDirection", 
 pub static ENUM_StringOrientation: EnumDesc = EnumDesc { name: "StringOrientation", members: &[EnumMember { name: "Horizontal", label: "Horizontal" }, EnumMember { name: "Vertical", label: "Vertical" }] };
 pub static ENUM_TargetPositioningType: EnumDesc = EnumDesc { name: "TargetPositioningType", members: &[EnumMember { name: "Strings", label: "Strings" }, EnumMember { name: "Locations", label: "Locations" }] };
 
-pub static PARAMS: [ParamDesc; 21] = [ // STUDIO: four Step on Marks members (B51, B55)
+pub static PARAMS: [ParamDesc; 22] = [ // STUDIO: four Step on Marks members (B51, B55) and StartPhase (#94)
     ParamDesc {
         name: "TargetPositioning",
         xml: "TargetPositioning",
@@ -422,6 +422,27 @@ pub static PARAMS: [ParamDesc; 21] = [ // STUDIO: four Step on Marks members (B5
         default: || ParamValue::Int(3),
     },
     // STUDIO-END spiral-step-marks
+    // STUDIO-BEGIN spiral-start-phase: where in its color pattern the effect starts, so two of them join without a jump (#94)
+    ParamDesc {
+        name: "StartPhase",
+        xml: "StartPhase",
+        xml_ns: "VixenModules.Effect.Spiral",
+        xml_level: 1,
+        kind: ParamKind::Double,
+        category: "Configuration",
+        category_order: 1,
+        label: "Start Phase (%)",
+        description: "How far around the spiral starts, as a share of one color pattern, so it can pick up where another one ended.",
+        order: 4,
+        browsable: true,
+        is_value: true,
+        exclude_from_default: false,
+        editor: Editor::SliderDouble { min: 0.0, max: 100.0, step: 1.0 },
+        display: Display::Stored,
+        bool_labels: None,
+        default: || ParamValue::Double(0.0),
+    },
+    // STUDIO-END spiral-start-phase
 ];
 
 /// All the table data. Effect modules override `render` and friends with struct update syntax.
