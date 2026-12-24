@@ -174,6 +174,26 @@ fn bar_report_finds_what_each_bar_gets_wrong() {
     let silent = call!("sequence_create", json!({"lengthMs":4000}))["sequenceId"].clone();
     assert!(try_call("render_analyze", json!({"sequenceId":silent,"previewId":preview,"bars":true})).unwrap_err().contains("no audio"));
 
+    // #90: white strikes and layers per bar. Bars 1, 3, 4 and 5 start with a strike; bar 7 has two patterns over each other.
+    let layered = call!("sequence_create", json!({"lengthMs":17000,"media":"bars.wav"}))["sequenceId"].clone();
+    call!("sequence_beat_grid", json!({"sequenceId":layered,"action":"write","beatsMs":beats}));
+    let type_of = |name: &str| catalog["items"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap()["id"].clone();
+    let mut ops: Vec<Value> = [500.0, 4490.0, 6500.0, 8500.0].iter().map(|at| flat(&tree, *at, 200.0, "#ffffff", 100.0)).collect();
+    for name in ["Spiral", "Curtain"] {
+        ops.push(json!({"op":"add","typeId":type_of(name),"targetId":tree,"startMs":12500.0,"durationMs":1000.0,"params":{"LevelCurve":[[0,100],[100,100]]}}));
+    }
+    ops.push(flat(&tree, 13500.0, 1000.0, "#ff0000", 100.0));
+    call!("effects_batch", json!({"sequenceId":layered,"ops":ops}));
+    let report = call!("sequence_layers_report", json!({"sequenceId":layered,"elementId":tree}));
+    let strikes = &report["whiteStrikes"];
+    assert_eq!((&strikes["count"], &strikes["barsWith"], &strikes["longestRun"], &strikes["fromBar"]), (&json!(4), &json!(4), &json!(3), &json!(3)), "{report}");
+    let bars = report["bars"].as_array().unwrap();
+    assert_eq!(bars.iter().map(|b| b["whiteStrikes"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 0, 1, 1, 1, 0, 0, 0], "a strike 10 ms early is the next bar's: {report}");
+    assert_eq!((&bars[6]["moving"], &bars[6]["most"], &bars[6]["layered"]), (&json!(0.5), &json!(2), &json!(0.0)), "{}", bars[6]);
+    assert_eq!((&bars[7]["moving"], &bars[7]["most"]), (&Value::Null, &json!(0)), "dark: {}", bars[7]);
+    let off = call!("sequence_layers_report", json!({"sequenceId":layered,"elementId":tree,"bars":false}));
+    assert!(off["barsFrom"] == "off" && off.get("bars").is_none() && off["moving"] == report["moving"], "{off}");
+
     // #85: does the light move with the notes or only get brighter, flashes per second, and can you follow it. Bars 1 and
     // 2 blink the whole tree on the beats; 3 jumps between its halves, 4 does the same upside down; 5 strobes; 6 is
     // steady under notes; 7 and 8 stay dark.

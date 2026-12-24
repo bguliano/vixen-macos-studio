@@ -56,7 +56,9 @@ and none of them restricts what you can still do by hand.
     `preview_sheet` `byBar:true` draws the same bars, one
     per row. **Stuttery, or weak on the drums?** `motion:true` gives the share of time the picture stands still
     (`paused`) and its lone `jumps`; `hitMarks` with your kick marks gives what each kick adds (`gain`) and how bright
-    it was `before`: dim the prop ahead of a kick that can't land. Both also per section.
+    it was `before`: dim the prop ahead of a kick that can't land. Both also per section. **Random colours rather than a
+    pattern?** `sequence_layers_report` on the main prop says how much of the show stacks effects: thin out where `moving`
+    or `sparkle` is high, slow the `quickWipes`, and vary a white strike that comes in every bar (`longestRun`).
 11. **Save: `sequence_save`** with `confirm:true`, and a `label` for milestones (`sequence_versions`,
     `sequence_version_restore`).
 
@@ -90,6 +92,7 @@ and none of them restricts what you can still do by hand.
 | Taste checks on the rendered show | `render_analyze`, `sequence_activity` |
 | Does the light follow the music, bar by bar; does it move or only get brighter; can you follow it | `render_analyze` `bars:true`, `preview_sheet` `byBar:true` |
 | Does the motion flow or stutter; do the kicks land | `render_analyze` `motion:true`, `hitMarks:["<kick marks>"]` |
+| Is too much stacked on one prop: layers, moving patterns, sparkle, colours, quick wipes, white strikes | `sequence_layers_report` |
 | See it | `preview_section_sheet`, `preview_sheet`, `preview_video`, `preview_frame`, `effect_gallery` |
 | See it in the room, with what the room lights do to the walls | `preview3d_video`, `preview3d_frame` |
 | Port an old show | `effects_port_from_sequence`, `marks_import_from_sequence` |

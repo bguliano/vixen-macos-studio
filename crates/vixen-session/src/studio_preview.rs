@@ -981,7 +981,7 @@ pub fn section_moments(start_ms: f64, end_ms: f64, count: usize) -> Vec<f64> {
 }
 
 /// `m:ss.cc`, the sequence time under each tile.
-fn timestamp(ms: f64) -> String {
+pub(crate) fn timestamp(ms: f64) -> String {
     let centis = (ms / 10.0).round() as u64;
     format!(
         "{}:{:02}.{:02}",
