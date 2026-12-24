@@ -22,6 +22,8 @@ mod onsets;
 mod mark_effects;
 #[path = "studio_subdivision.rs"]
 mod subdivision;
+#[path = "studio_drums.rs"]
+mod drums;
 #[path = "studio_rhythm.rs"]
 mod rhythm;
 #[path = "studio_melody.rs"]

@@ -176,7 +176,7 @@ pub fn detect_with(samples: &[f32], sample_rate: u32, options: Options) -> Vec<O
                     continue;
                 }
                 if let Some((energy, level)) = &attack_band {
-                    time = attack(energy, *level, time).unwrap_or(time);
+                    time = attack(energy, *level, time, 1.5).unwrap_or(time);
                 }
             }
             // Two peaks timed onto the same attack: keep the stronger.
@@ -254,9 +254,9 @@ fn bass_gap(envelopes: &[Vec<f64>], loud: &[f64], time_ms: f64) -> bool {
 }
 
 /// The attack of a low-band hit at `time_ms`: the millisecond up to ATTACK_MS earlier (or a few ms later) where the
-/// attack band rises most (4 ms after against 4 ms before), when it rises by half or more and is not 30 dB below that
-/// band's loud level. None leaves the low-band time as it is.
-fn attack(energy: &[f64], loud: f64, time_ms: f64) -> Option<f64> {
+/// attack band rises most (4 ms after against 4 ms before), when it rises `least_rise` times or more and is not
+/// 30 dB below that band's loud level. None leaves the low-band time as it is.
+fn attack(energy: &[f64], loud: f64, time_ms: f64, least_rise: f64) -> Option<f64> {
     const SPAN: usize = 4;
     let floor = 1e-3 * energy.iter().sum::<f64>() / energy.len().max(1) as f64 + 1e-12;
     let centre = time_ms.round() as isize;
@@ -269,8 +269,17 @@ fn attack(energy: &[f64], loud: f64, time_ms: f64) -> Option<f64> {
             (b, after, (after + floor).ln() - (before + floor).ln())
         })
         .max_by(|a, b| a.2.total_cmp(&b.2))
-        .filter(|(_, after, rise)| *rise >= 1.5f64.ln() && *after >= 1e-3 * loud * SPAN as f64)
+        .filter(|(_, after, rise)| *rise >= least_rise.ln() && *after >= 1e-3 * loud * SPAN as f64)
         .map(|(b, _, _)| (b as f64).min(time_ms))
+}
+
+/// Low-band hit times moved to their attack, as onsetMode "aligned" times them (see Options::attack_low), but only onto
+/// a clear one: under a busy bass line the attack band wobbles without a hit.
+pub fn attack_times(samples: &[f32], sample_rate: u32, times_ms: &[f64]) -> Vec<f64> {
+    let sr = f64::from(sample_rate);
+    let energy = envelope(samples, sr, vec![Biquad::new(sr, ATTACK_BAND[0], true), Biquad::new(sr, ATTACK_BAND[1], false)]);
+    let loud = loud_level(&energy);
+    times_ms.iter().map(|t| attack(&energy, loud, *t, 3.0).unwrap_or(*t)).collect()
 }
 
 /// Mean energy of the loudest 1% of a band's milliseconds.

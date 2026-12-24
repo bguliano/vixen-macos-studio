@@ -167,6 +167,19 @@ fn music_rhythm_downbeats_match_hand_checked_entrances() {
     assert!(!default["beatRepair"]["halfBeatMs"].as_array().unwrap().is_empty(), "{}", default["beatRepair"]);
     assert!(sections(&default).iter().all(|(name, phase, _)| !(name.contains("Chorus") && phase == "off")), "{:?}", sections(&default));
 
+    // #91: Sandstorm's first chorus has a kick on nearly every beat of its constant grid (440.92 ms), where its off-beat
+    // bass, as loud in the low band, is mostly left out; the ambient intro has bars without drums. Run Rudolph Run's
+    // snares sit on 2 and 4.
+    let drums = call(json!({"media":SANDSTORM,"include":["drums"]}))["drums"].clone();
+    let kicks: Vec<f64> = drums["kicks"].as_array().unwrap().iter().map(|k| k.as_f64().unwrap()).filter(|k| (33_000.0..60_000.0).contains(k)).collect();
+    let near = |phase: f64| kicks.iter().filter(|k| ((*k - 94_650.0) / 440.92 - phase + 0.5).rem_euclid(1.0) - 0.5 < 0.12 && ((*k - 94_650.0) / 440.92 - phase + 0.5).rem_euclid(1.0) - 0.5 > -0.12).count();
+    let (on_beat, off_beat) = (near(0.0), near(0.5));
+    assert!(on_beat >= 50 && on_beat > 3 * off_beat, "{on_beat} on the beat, {off_beat} off it: {kicks:?}");
+    assert!(!drums["barsWithoutDrums"].as_array().unwrap().is_empty(), "{drums}");
+    let drums = call(json!({"media":RUDOLPH,"include":["drums"]}))["drums"].clone();
+    let snares = |step: usize| drums["bars"].as_array().unwrap().iter().filter(|b| matches!(b["pattern"].as_str().unwrap().replace(' ', "").as_bytes()[step], b'S' | b'B')).count();
+    assert!(snares(4) + snares(12) > 2 * (snares(0) + snares(8)) && snares(4) >= 60, "{drums}");
+
     // #77: Carol of the Bells in triplets (steps 0, 2, 3 and 4 of 6 per half bar) reads on 12 slots in every section, the
     // straight songs on 16, and the caller can force either.
     assert_eq!(default["subdivision"]["slotsPerBar"], 16, "{}", default["subdivision"]);
