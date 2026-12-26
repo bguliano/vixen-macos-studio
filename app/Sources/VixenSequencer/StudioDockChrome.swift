@@ -83,11 +83,54 @@ enum StudioToolbarDefaults {
     private static let key = "studio.sequencerToolbarDefaulted"
 
     static func applyOnce(to window: NSWindow) {
+        registerHook()
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         DispatchQueue.main.async {
             guard let toolbar = window.toolbar else { return }
             toolbar.displayMode = .iconAndLabel
             UserDefaults.standard.set(true, forKey: key)
+        }
+    }
+
+    /// `sequencer.liveOutput`: the shared Live Output state, and per editor window the toolbar's items and which of them fit. With path
+    /// ["on"] or ["off"] it does what the button does.
+    private static func registerHook() {
+        guard UITestHarness.isActive else { return }
+        UITestHarness.hooks["sequencer.liveOutput"] = { path in
+            let live = StudioLiveOutput.shared
+            // "add" or "remove" with an item's id customizes the toolbar as the Customize Toolbar sheet does, saved by AppKit.
+            if path.count == 2, let bar = NSApp.windows.compactMap(\.toolbar).first(where: { $0.identifier == "studio.sequencer" }) {
+                if path[0] == "press" {
+                    // A real click on the button in the window with that title: its caption, all a script can find by text, takes none.
+                    guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == path[1] && $0.toolbar?.identifier == bar.identifier }),
+                          let view = window.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "live-output" })?.view, view.window != nil
+                    else { return "FAIL no Live Output button" }
+                    let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+                    window.makeKey()
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        guard let event = NSEvent.mouseEvent(
+                            with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                        ) else { continue }
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    try? await Task.sleep(for: .milliseconds(700))
+                } else if path[0] == "add" {
+                    bar.insertItem(withItemIdentifier: .init(path[1]), at: bar.items.count)
+                } else if let index = bar.items.firstIndex(where: { $0.itemIdentifier.rawValue == path[1] }) {
+                    bar.removeItem(at: index)
+                }
+            } else if let wanted = path.first {
+                live.setOn?(wanted == "on")
+            }
+            let bars = NSApp.windows.compactMap { window -> String? in
+                guard window.isVisible, let bar = window.toolbar, bar.items.contains(where: { $0.itemIdentifier.rawValue == "transport" }) else { return nil }
+                let shown = Set((bar.visibleItems ?? []).map(\.itemIdentifier.rawValue))
+                let items = bar.items.map { $0.itemIdentifier.rawValue + (shown.contains($0.itemIdentifier.rawValue) ? "" : "(overflow)") }
+                return "\(window.title) [\(bar.identifier)]: " + items.joined(separator: ",")
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            return "on=\(live.isOn) enabled=\(live.canChange) | " + bars.joined(separator: " | ")
         }
     }
 }

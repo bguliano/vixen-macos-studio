@@ -72,6 +72,8 @@ struct StudioShowWindow: View {
             admin.openWindow = openWindow
             StudioDisplayPane.reveal = { if !selection.editsDisplay { choose(.display) } }
             StudioDisplayPane.stopLiveOutput = { admin.stopExecution() }
+            StudioLiveOutput.shared.status = { admin.executionStatus }
+            StudioLiveOutput.shared.setOn = { $0 ? admin.startExecution() : admin.stopExecution() }
             StudioDisplayPane.showDisplay = { choose(.display) }
             StudioPreviewsCore.admin = admin
             StudioPreviewsCore.reveal = { choose(.previews) }
@@ -305,29 +307,6 @@ final class StudioLibrary {
         if rows != sequences { sequences = rows }
         if overview != self.overview { self.overview = overview }
         loaded = true
-    }
-}
-
-/// Live output: whether Vixen is driving controllers (Vixen calls this "execution"). One toggle, always in the toolbar.
-struct StudioLiveOutputToggle: View {
-    @Environment(AdminModel.self) private var admin
-
-    var body: some View {
-        let status = admin.executionStatus
-        let isOn = status.stopEnabled
-        Toggle(isOn: Binding(
-            get: { isOn },
-            set: { $0 ? admin.startExecution() : admin.stopExecution() }
-        )) {
-            Label(isOn ? "Live Output On" : "Live Output Off", systemImage: isOn ? "dot.radiowaves.left.and.right" : "wifi.slash")
-        }
-        .toggleStyle(.button)
-        .labelStyle(.titleAndIcon)
-        .tint(isOn ? .green : nil)
-        .disabled(!status.startEnabled && !status.stopEnabled)
-        .help(isOn
-            ? "Controllers are receiving lighting data. Turn off to sequence without driving the real lights, which also speeds up editing."
-            : "Controllers are idle. Turn on to send lighting data to your controllers.")
     }
 }
 

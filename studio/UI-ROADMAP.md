@@ -209,6 +209,11 @@ command, edits are live with Undo, and each change is verified with harness runs
    Bar are the system's own; each tab keeps its own document, Undo, inspector and close prompt. Tabs arrange windows,
    not the document, so there is no command or Undo for them (agents still open sequences with `sequence_open`).
    Harness: `scripts/ui/studio-window-tabs.json` with `scripts/check_studio_window_tabs.py` (hook `sequencer.tabs`).
+   **Live Output in the editor (B181).** *Done:* the sequence editor's toolbar has the show window's Live Output toggle, on by
+   default. `StudioLiveOutput` (VixenKit) reads the Administration model's own status, so every window shows the one state,
+   and the choice is remembered as before (B122). A toolbar customized earlier gains the button and keeps the rest. Turning
+   Live Output off stops playback, as it does from the show window. Harness: `scripts/check_studio_live_output.py` (hook
+   `sequencer.liveOutput`).
 6. Effects library: favourites and recently used at the top.
    *Done:* Favorites and Recently Used sit above the categories (`StudioEffectsLibrary.swift`,
    `studio_effects_library.rs`). Each effect's row has a star: pressing it pins the effect to Favorites (in the order

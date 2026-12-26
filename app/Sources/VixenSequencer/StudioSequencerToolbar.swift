@@ -32,6 +32,10 @@ struct StudioSequencerToolbar: CustomizableToolbarContent {
         }
         .customizationBehavior(.disabled)
 
+        // First on the right, so a narrow window moves the view controls into the overflow menu before it.
+        ToolbarItem(id: "live-output", placement: .primaryAction) {
+            StudioLiveOutputToggle(iconOnly: true)
+        }
         ToolbarItem(id: "zoom", placement: .primaryAction) {
             ControlGroup {
                 Button { model.run(.zoomTimeOut) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
