@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 22</title>
+      <pubDate>Sat, 26 Dec 2026 21:00:40 GMT</pubDate>
+      <sparkle:version>9046</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 22</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.22</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B181: Live Output button in the sequence editor toolbar (3a97e5a9a)&lt;/li&gt;&lt;li&gt;Spiral and Bars: a Start Phase, so effects join without a jump (eb7c11012)&lt;/li&gt;&lt;li&gt;Backlog B180: effect_curve_from_melody puts step jumps on the moments the effect reads its curve (54531f561)&lt;/li&gt;&lt;li&gt;sequence_open: return the sequence&amp;#x27;s length and song (445787222)&lt;/li&gt;&lt;li&gt;effect_curve_from_points: hits and steps land on the moments the effect reads its curve (34428d789)&lt;/li&gt;&lt;li&gt;music_rhythm: a drum fill no longer makes a three-beat bar (9f18369f9)&lt;/li&gt;&lt;li&gt;music_rhythm drums: which hits are kicks and snares, with a repeat-aware fill-in (17c4647a7)&lt;/li&gt;&lt;li&gt;sequence_layers_report: how many patterns are stacked on a prop at once (982014c4c)&lt;/li&gt;&lt;li&gt;preview3d_video: a 3D scene over a span of a sequence as one video with its audio (96ea02bcf)&lt;/li&gt;&lt;li&gt;Backlog B179: Agent Chat keeps the agent&amp;#x27;s memory when you sign in again mid-chat (3e1bc77f1)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.22/Vixen-Studio-3.13.4-studio-alpha.22.zip" sparkle:edSignature="cQcgcYkSQSSUkWANcWB959radygA6Np2dIuzTkCQfsPnqzyyA7vPKD1ODYn9csDYGvlOAqmxsRsTVreelUQBDA==" length="53105068" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 21</title>
       <pubDate>Thu, 24 Dec 2026 02:32:59 GMT</pubDate>
       <sparkle:version>9036</sparkle:version>
