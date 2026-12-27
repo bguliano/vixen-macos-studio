@@ -30,6 +30,28 @@ enum PreviewHarness {
             target = step.text
             return (true, nil)
         }
+        added["fixtureLegendSample"] = { _ in
+            // Native equivalents of LegendTextLayoutTests, independent of show fixtures.
+            let style = FixtureLegendView.attributes(points: 32)
+            let fallback = FixtureLegendView.attributes(points: 32) { name, size in
+                name == "ArialMT" ? NSFont(name: name, size: size) : nil
+            }
+            let view = FixtureLegendView(frame: NSRect(x: 0, y: 0, width: 320, height: 100))
+            guard let font = style?[.font] as? NSFont, font.fontName == "TimesNewRomanPSMT",
+                  abs(font.pointSize - 32 * 96.0 / 72) < 0.001, style?[.kern] as? CGFloat == -3,
+                  (fallback?[.font] as? NSFont)?.fontName == "ArialMT",
+                  FixtureLegendView.attributes(points: 32, lookup: { _, _ in nil }) == nil,
+                  style?[.foregroundColor] as? NSColor == .red, view.isFlipped else {
+                return (false, "Unexpected fixture legend layout")
+            }
+            view.update([LiveFixtureLegend(text: "D255, Z128", x: 20, y: 18, fontSize: 32)])
+            let window = NSWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = view
+            window.backgroundColor = .black
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            return (true, nil)
+        }
         added["liveWindowInfo"] = { _ in
             let lines = LivePreviewCoordinator.shared?.controllers.values.map { c -> String in
                 let content = c.window.contentRect(forFrameRect: c.window.frame).size

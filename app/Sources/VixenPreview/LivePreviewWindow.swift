@@ -175,11 +175,20 @@ final class FixtureLegendView: NSView {
         labels = next
         needsDisplay = true
     }
+    // VIX-4070 LegendTextLayout: the bridge projects the original 32 pt size.
+    // AppKit's flipped view already maps positive glyph Y down from the projected anchor.
+    static func attributes(points: CGFloat, lookup: (String, CGFloat) -> NSFont? = { NSFont(name: $0, size: $1) })
+        -> [NSAttributedString.Key: Any]? {
+        let em = points * 96 / 72
+        guard let font = lookup("TimesNewRomanPSMT", em) ?? lookup("ArialMT", em) else { return nil }
+        return [.font: font, .kern: -3 * points / 32, .foregroundColor: NSColor.red]
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        for label in labels where label.fontSize > 0 {
-            let font = NSFont(name: "Courier", size: CGFloat(label.fontSize)) ?? NSFont.monospacedSystemFont(ofSize: CGFloat(label.fontSize), weight: .regular)
+        for label in labels where label.fontSize > 0 && !label.text.isEmpty {
+            guard let attributes = Self.attributes(points: CGFloat(label.fontSize)) else { continue }
             (label.text as NSString).draw(at: NSPoint(x: CGFloat(label.x), y: CGFloat(label.y)),
-                withAttributes: [.font: font, .foregroundColor: NSColor.red])
+                withAttributes: attributes)
         }
     }
 }
