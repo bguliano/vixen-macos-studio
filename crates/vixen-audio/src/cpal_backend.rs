@@ -1,10 +1,12 @@
 //! CoreAudio output through cpal.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SampleRate, SizedSample};
+use parking_lot::Mutex;
 
 use crate::backend::*;
 use crate::error::AudioError;
@@ -84,7 +86,42 @@ fn pick_config(device: &cpal::Device, req: StreamRequest) -> Result<cpal::Suppor
     }
 }
 
-struct CpalStream(cpal::Stream);
+/// The render function, held where closing the stream can take it back. cpal keeps a stream on a named device alive
+/// after it is dropped (its disconnect listener owns a copy), and with it everything the callback captured.
+struct RenderSlot {
+    render: Mutex<Option<RenderFn>>,
+    closed: AtomicBool,
+}
+
+impl RenderSlot {
+    fn new(render: RenderFn) -> Arc<RenderSlot> {
+        Arc::new(RenderSlot { render: Mutex::new(Some(render)), closed: AtomicBool::new(false) })
+    }
+
+    /// The audio callback. Only `close` ever contends for the lock, so this never waits.
+    fn render(&self, out: &mut [f32], latency: Duration) {
+        match self.render.try_lock().as_deref_mut() {
+            Some(Some(render)) => render(out, latency),
+            _ => out.fill(0.0),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Waits for a callback in progress, then releases the render function and the audio it holds.
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let render = self.render.lock().take();
+        drop(render);
+    }
+}
+
+struct CpalStream {
+    stream: cpal::Stream,
+    slot: Arc<RenderSlot>,
+}
 
 // SAFETY: a cpal stream is only ever played, paused and dropped through `&mut self`/ownership, one
 // thread at a time, which CoreAudio permits. The render closure is `Send`.
@@ -92,10 +129,18 @@ unsafe impl Send for CpalStream {}
 
 impl Stream for CpalStream {
     fn play(&mut self) -> Result<(), AudioError> {
-        self.0.play().map_err(|e| AudioError::Device(e.to_string()))
+        self.stream.play().map_err(|e| AudioError::Device(e.to_string()))
     }
     fn pause(&mut self) -> Result<(), AudioError> {
-        self.0.pause().map_err(|e| AudioError::Device(e.to_string()))
+        self.stream.pause().map_err(|e| AudioError::Device(e.to_string()))
+    }
+}
+
+/// Upstream VIX-4073: the output stops first, then what its callback reads is released.
+impl Drop for CpalStream {
+    fn drop(&mut self) {
+        let _ = self.stream.pause();
+        self.slot.close();
     }
 }
 
@@ -166,9 +211,20 @@ impl Backend for CpalBackend {
         if let Some(ms) = request.latency_ms {
             config.buffer_size = cpal::BufferSize::Fixed(buffer_frames(ms, format.sample_rate, &buffer_range));
         }
-        let on_error = Arc::new(on_error);
-
-        let render = factory(format);
+        let slot = RenderSlot::new(factory(format));
+        let on_error: Arc<ErrorFn> = Arc::new({
+            let slot = slot.clone();
+            // A closed stream's device going away is no business of the stream that replaced it.
+            Box::new(move |e| {
+                if !slot.is_closed() {
+                    on_error(e)
+                }
+            })
+        });
+        let render: RenderFn = Box::new({
+            let slot = slot.clone();
+            move |out, latency| slot.render(out, latency)
+        });
         let stream = match sample_format {
             SampleFormat::F32 => {
                 let mut render = render;
@@ -186,7 +242,7 @@ impl Backend for CpalBackend {
             SampleFormat::U16 => build::<u16>(&device, &config, render, on_error)?,
             other => return Err(AudioError::Unsupported(format!("device sample format {other:?}"))),
         };
-        let mut s = CpalStream(stream);
+        let mut s = CpalStream { stream, slot };
         s.play()?;
         Ok((Box::new(s), format))
     }
@@ -195,6 +251,22 @@ impl Backend for CpalBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_releases_what_the_callback_holds_and_leaves_silence() {
+        let audio = Arc::new(0.5f32);
+        let held = Arc::downgrade(&audio);
+        let slot = RenderSlot::new(Box::new(move |out, _| out.fill(*audio)));
+        let mut out = [0.0f32; 4];
+        slot.render(&mut out, Duration::ZERO);
+        assert_eq!(out, [0.5; 4]);
+        assert!(!slot.is_closed());
+        slot.close();
+        assert!(held.upgrade().is_none());
+        assert!(slot.is_closed());
+        slot.render(&mut out, Duration::ZERO);
+        assert_eq!(out, [0.0; 4]);
+    }
 
     #[test]
     fn latency_becomes_frames_within_the_devices_range() {

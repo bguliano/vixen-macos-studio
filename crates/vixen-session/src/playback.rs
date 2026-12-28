@@ -99,6 +99,8 @@ pub struct ShowPlayback {
     clock: Arc<InternalClock>,
     /// Created the first time a sequence with audio plays, so an app that never plays never opens a sound device.
     player: Mutex<Option<Arc<AudioPlayer>>>,
+    /// The editor session whose audio `player` holds.
+    player_session: Mutex<Option<Uuid>>,
     audio_device: Mutex<Option<String>>,
     /// No sound and no output hardware, for tests.
     muted: bool,
@@ -196,6 +198,7 @@ impl ShowPlayback {
             engine,
             clock,
             player: Mutex::new(None),
+            player_session: Mutex::new(None),
             audio_device: Mutex::new(audio_device),
             muted,
             output,
@@ -549,6 +552,7 @@ impl ShowPlayback {
             Some(clip) => {
                 let player = self.audio_player();
                 player.set_clip(Arc::clone(clip));
+                *self.player_session.lock() = Some(session.playback_id());
                 player.set_rate_mode(self.preserve_pitch.load(Ordering::Relaxed));
                 player.set_speed(*self.speed.lock());
                 Arc::new(AudioTimeSource(player))
@@ -726,6 +730,25 @@ impl ShowPlayback {
     pub fn pause_session(&self, id: Uuid) { self.for_session(id, || self.pause()); }
     pub fn resume_session(&self, id: Uuid) { self.for_session(id, || self.resume()); }
     pub fn stop_session(&self, id: Uuid) { self.for_session(id, || self.stop()); }
+
+    /// The editor is closing: playback stops, and its audio and output go with it (upstream VIX-4073). The next Play opens a new player.
+    pub fn close_session(&self, id: Uuid) {
+        let owner = self.primary_session.lock();
+        let owned = *owner == Some(id);
+        if owned {
+            self.stop();
+        }
+        let mut holder = self.player_session.lock();
+        if *holder == Some(id) {
+            *holder = None;
+            if owned {
+                self.engine.set_source(self.clock.clone());
+            }
+            let player = self.player.lock().take();
+            drop(player);
+        }
+    }
+
     pub fn seek_session(&self, id: Uuid, to: TimeSpan) { self.for_session(id, || self.seek(to)); }
     pub fn set_session_speed(&self, id: Uuid, speed: f32) { self.for_session(id, || self.set_speed(speed)); }
     pub fn set_session_rate_mode(&self, id: Uuid, preserve_pitch: bool) { self.for_session(id, || self.set_rate_mode(preserve_pitch)); }
@@ -970,6 +993,45 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(playback.session_transport(replacement.playback_id()), Transport::Playing);
         assert!(playback.session_position(replacement.playback_id()) >= TimeSpan::from_ms_i(2000));
+    }
+
+    #[test]
+    fn closing_an_editor_releases_only_its_own_audio() {
+        let (mut playback, mut first, _) = setup();
+        Arc::get_mut(&mut playback).unwrap().muted = false;
+        let fake = vixen_audio::FakeBackend::new(48_000, 2);
+        let install = || *playback.player.lock() = Some(Arc::new(AudioPlayer::with_backend(Box::new(fake.clone()), None)));
+        let clip = || Arc::new(AudioClip::from_interleaved(vec![0.0; 48_000 * 2], 2, 48_000));
+        let play = |session: &mut SequenceSession| {
+            let audio = clip();
+            let held = Arc::downgrade(&audio);
+            session.set_audio_clip(Some(audio));
+            playback.play(session, TimeSpan::ZERO, TimeSpan::from_ms_i(500), false);
+            session.set_audio_clip(None);
+            held
+        };
+        // The frame thread may hold the time source for the frame it is on.
+        let gone = |held: &std::sync::Weak<AudioClip>| wait_for(|| held.upgrade().is_none());
+
+        install();
+        let held = play(&mut first);
+        assert!(fake.is_open());
+        playback.close_session(Uuid::new_v4());
+        assert!(fake.is_open() && held.upgrade().is_some(), "another editor closing leaves this one playing");
+        assert_eq!(playback.session_transport(first.playback_id()), Transport::Playing);
+        playback.close_session(first.playback_id());
+        assert_eq!(playback.transport(), Transport::Stopped);
+        assert!(gone(&held), "the closed editor's audio is still in memory");
+        assert!(!fake.is_open());
+
+        // A preview since then owns the engine, not the audio.
+        install();
+        let held = play(&mut first);
+        playback.stop_session(first.playback_id());
+        let claim = playback.begin_effect_preview(first.schedule()).unwrap();
+        playback.close_session(first.playback_id());
+        assert!(gone(&held));
+        assert!(playback.effect_preview_is_playing(claim));
     }
 
     #[test]
