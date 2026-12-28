@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 23</title>
+      <pubDate>Mon, 28 Dec 2026 02:14:15 GMT</pubDate>
+      <sparkle:version>9073</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 23</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.23</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Upstream VIX-4068: Windows package cleanup needs no macOS changes (ba587c59f)&lt;/li&gt;&lt;li&gt;VIX-4068 Record Catel cleanup validation in plan (9625ea6c4)&lt;/li&gt;&lt;li&gt;VIX-4068 Remove redundant Orc.Controls and Orc.SystemInfo (771571d4c)&lt;/li&gt;&lt;li&gt;VIX-4068 Remove unused Catel.Serialization.Json (bfc02e1a7)&lt;/li&gt;&lt;li&gt;Upstream VIX-4070: match moving-head legend typography (Backlog B187) (653d43e47)&lt;/li&gt;&lt;li&gt;VIX-4070 Record JIRA validation in plan (1aee62cee)&lt;/li&gt;&lt;li&gt;VIX-4070 Use Times New Roman for moving head legends (8d8b0d530)&lt;/li&gt;&lt;li&gt;VIX-4070 Remove QuickFont, SharpFont and FreeType (175005e5a)&lt;/li&gt;&lt;li&gt;VIX-4070 Draw moving head legends with FontStashSharp (393cee979)&lt;/li&gt;&lt;li&gt;VIX-4070 Add failing tests for LegendTextLayout (59ab447e2)&lt;/li&gt;&lt;li&gt;Upstream VIX-4062: record Windows-only control removal (Backlog B185) (9cd706cb7)&lt;/li&gt;&lt;li&gt;VIX-4062 Remove unused legacy OpenTK.WinForms control (4925802d8)&lt;/li&gt;&lt;li&gt;Upstream VIX-4067: record .NET-only changes (Backlog B183) (4a685d040)&lt;/li&gt;&lt;li&gt;VIX-4067 Add test runner to global.json (9539ab42a)&lt;/li&gt;&lt;li&gt;VIX-4067 Update library dependencies (307ef9c7a)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.23/Vixen-Studio-3.13.4-studio-alpha.23.zip" sparkle:edSignature="Lv4wjlg6v8yB+t0L5Kzq3YAlceNyhU4aQRI6vG3jzE8NJhvlA28mxan1PuUtE9Zp9+tvh/T8KvHBwVAXztx4Dg==" length="53106114" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 22</title>
       <pubDate>Sat, 26 Dec 2026 21:00:40 GMT</pubDate>
       <sparkle:version>9046</sparkle:version>
