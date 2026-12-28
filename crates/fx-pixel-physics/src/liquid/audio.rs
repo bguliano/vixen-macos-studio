@@ -335,6 +335,17 @@ mod tests {
     }
 
     #[test]
+    fn starting_past_the_end_of_the_audio_is_silence() {
+        let audio = FakeAudio { samples: vec![1.0; 8000], rate: 8000 };
+        for start in [1000, 1001, 5000] {
+            let u = AudioUtilities::reload(&audio, TimeSpan::from_ms_i(start), TimeSpan::from_ms_i(500), &settings())
+                .unwrap_or_else(|| panic!("no audio at {start} ms"));
+            assert_eq!(u.volume.len(), 4000);
+            assert!((u.volume_at_time(100) + 80.0).abs() < 1e-9, "{start} ms");
+        }
+    }
+
+    #[test]
     fn no_samples_or_no_rate_is_no_audio() {
         let audio = FakeAudio { samples: vec![1.0; 10], rate: 0 };
         assert!(AudioUtilities::reload(&audio, TimeSpan::ZERO, TimeSpan::from_ms_i(10), &settings()).is_none());

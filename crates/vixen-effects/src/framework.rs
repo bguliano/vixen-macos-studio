@@ -408,8 +408,9 @@ pub trait AudioSource: Send + Sync {
 /// filters and the normalising peak. An odd start position pairs each right sample with the next frame's left, and the
 /// mix is NAudio's `StereoToMonoSampleProvider` in `float`. Reading on past the end of the audio leaves zeros.
 ///
-/// Returns `None` when there's nothing to read: no sample rate, an effect too short or too long for a buffer, or one that
-/// starts past the end of the audio.
+/// An effect that starts past the end of the audio is silent too: `CachedSoundSampleProvider.Read` returns 0 there.
+///
+/// Returns `None` when there's nothing to read: no sample rate, or an effect too short or too long for a buffer.
 pub fn read_effect_audio(audio: &dyn AudioSource, start_time: TimeSpan, time_span: TimeSpan) -> Option<Vec<f64>> {
     let rate = audio.sample_rate();
     if rate == 0 {
@@ -428,10 +429,6 @@ pub fn read_effect_audio(audio: &dyn AudioSource, start_time: TimeSpan, time_spa
     }
     let source = audio.interleaved();
     let start = start as usize;
-    // `CachedSoundSampleProvider.Read` copies a negative count from past the end, and `Array.Copy` throws.
-    if start > source.len() {
-        return None;
-    }
     if channels == 1 {
         if let Some(rest) = source.get(start..) {
             for (to, from) in out.iter_mut().zip(rest) {

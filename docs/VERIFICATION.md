@@ -176,7 +176,7 @@ step total. Destination procedure: `docs/SECOND_MAC_CHECKS.md`.
 
 | Check | Result | Run it |
 |---|---|---|
-| 38 effects, 17,153 cases, 140,850,974 frame values | 0 mismatches, with no mismatch exemptions; original failure cases compare their empty/partial output | `cargo test --release -p vixen-effect-registry --test golden` (regenerate with `tools/golden/build.sh run`) |
+| 38 effects, 17,153 cases, 140,850,974 frame values | 0 mismatches, with no mismatch exemptions; original failure cases compare their empty/partial output, except the six audio effects that start past the end of the song: upstream VIX-4069 fixed the exception they recorded, so they must match a render over silent audio | `cargo test --release -p vixen-effect-registry --test golden` (regenerate with `tools/golden/build.sh run`) |
 | Random effects | Statistics over 24 renders, and one render frame for frame with the C# reading the port's random stream | Same test |
 | All 9 fixture effects, 1,069 cases, 408,500 state values | 0 mismatches against unchanged upstream fixture source; edited and reloaded lifecycles, exact intent spans/metadata; 34 deliberately malformed cases compare C# failure output | `cargo test -p vixen-effect-registry --test fixture_golden` (`tools/golden/fixtures/README.md`) |
 | State, 1,022 cases, 167,280 state values; 146 State/Face color contracts | 0 mismatches against unchanged upstream State/mark sources and original data contracts; see scope limits below | `cargo test -p vixen-effect-registry --test state_golden` (`tools/golden/states/README.md`) |

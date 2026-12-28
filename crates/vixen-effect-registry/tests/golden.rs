@@ -282,9 +282,12 @@ impl TestAudio {
     fn named(name: &str) -> &'static TestAudio {
         static MONO: OnceLock<TestAudio> = OnceLock::new();
         static STEREO: OnceLock<TestAudio> = OnceLock::new();
+        static SILENT: OnceLock<TestAudio> = OnceLock::new();
         match name {
             "mono22" => MONO.get_or_init(|| TestAudio::new(22050, 1, 6)),
             "stereo44" => STEREO.get_or_init(|| TestAudio::new(44100, 2, 6)),
+            // Not one of the generator's: `stereo44`'s format, silent, and long enough for `compare_past_the_end`.
+            "silent44" => SILENT.get_or_init(|| TestAudio { rate: 44100, channels: 2, samples: vec![0.0; 44100 * 2 * 20], mono: vec![0.0; 44100 * 20] }),
             other => panic!("unknown audio {other}"),
         }
     }
@@ -986,6 +989,40 @@ fn compare_threw(file: &str, d: &'static EffectDescriptor, targets: &Targets, no
     }
 }
 
+/// The exception `CachedSoundSampleProvider.Read` threw for an effect starting past the end of the audio, when these files
+/// were recorded. Upstream VIX-4069 made it read nothing there instead, which leaves the effect silent audio.
+fn threw_past_the_end(case: &Value) -> bool {
+    case["failure"].as_str().is_some_and(|f| f.contains("length ('-") && f.contains("System.Array.CopyImpl"))
+}
+
+/// A `threw_past_the_end` case: with no recording of the fixed C#, it must render exactly as it does over silent audio.
+fn compare_past_the_end(file: &str, d: &'static EffectDescriptor, targets: &Targets, nodes: &[NodeId], case: &Value, summary: &mut Summary) -> bool {
+    let id = case["id"].as_str().unwrap();
+    assert_eq!(case["audio"], "stereo44", "{file} [{id}]: compared against silence in stereo44's format");
+    let marks = marks_of(case);
+    let mut silent = case.clone();
+    silent["audio"] = "silent44".into();
+    let [actual, expected] = [case, &silent].map(|c| {
+        fastrand::seed(0x5eed);
+        render(d, targets, nodes, c["ms"].as_i64().unwrap(), &marks, c, Lifecycle::Reloaded)
+    });
+    let problem = match (actual, expected) {
+        (Ok(actual), Ok(expected)) => {
+            let times: Vec<TimeSpan> = case["times"].as_array().unwrap().iter().map(|t| TimeSpan::from_ticks(t.as_i64().unwrap())).collect();
+            let differ = elements_of(targets, nodes).into_iter().find(|(element, _)| {
+                rust_intent_list(&actual, element) != rust_intent_list(&expected, element)
+                    || times.iter().any(|t| !states_match(&rust_states(&expected, element, *t), &rust_states(&actual, element, *t)))
+            });
+            differ.map(|(_, name)| format!("{name} differs from its render over silent audio"))
+        }
+        (Err(e), _) | (_, Err(e)) => Some(e),
+    };
+    if let Some(problem) = &problem {
+        summary.lines.push(format!("{file} [{id}]: starts past the end of the audio, and {problem}"));
+    }
+    problem.is_none()
+}
+
 /// The C# defaults against the Rust parameter table, so a newly created effect matches too.
 fn compare_defaults(file: &str, d: &'static EffectDescriptor, json: &Value, summary: &mut Summary) {
     let p = d.new_params();
@@ -1101,7 +1138,9 @@ fn run_effect(file: &str) {
                 // The C# threw. A pixel effect then has nothing (`dark`); a basic effect keeps what it built before
                 // the exception, and that is what a real show plays.
                 summary.failed_cases += 1;
-                if case.get("pal").is_some() {
+                if threw_past_the_end(case) {
+                    compare_past_the_end(file, d, &targets, &nodes, case, &mut summary)
+                } else if case.get("pal").is_some() {
                     compare_exact(file, d, &targets, &nodes, case, case, None, Lifecycle::Reloaded, &mut summary, max_print)
                 } else {
                     compare_threw(file, d, &targets, &nodes, case, case, Lifecycle::Reloaded, &mut summary)

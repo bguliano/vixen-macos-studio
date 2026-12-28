@@ -99,6 +99,33 @@ fn wav_i16_round_trip_is_exact() {
     }
 }
 
+/// Upstream `AudioFileReaderTests` and `MonoSampleProviderTests`.
+#[test]
+fn pcm16_stereo_wav_scales_to_float_and_averages_to_mono() {
+    let dir = tmp_dir("wav_pcm16_upstream");
+    let p = dir.join("t.wav");
+    write_wav_i16(&p, 2, 44100, &[16384, -16384, 8192, -8192, 0, 0, 32767, -32768]);
+    let clip = AudioClip::load(&p).unwrap();
+    assert_eq!((clip.channels(), clip.sample_rate(), clip.frames()), (2, 44100, 4));
+    assert_eq!(clip.samples(), &[0.5, -0.5, 0.25, -0.25, 0.0, 0.0, 32767.0 / 32768.0, -1.0]);
+
+    write_wav_i16(&p, 2, 44100, &[16384, 8192, -16384, -8192, 32767, 32767, 0, 0]);
+    let clip = AudioClip::load(&p).unwrap();
+    assert_eq!(clip.mono(), &[0.375, -0.375, 32767.0 / 32768.0, 0.0]);
+}
+
+/// Upstream `AudioFileReaderTests.Read_ForMuLawWav_ConvertsThroughAcmToFloatSilence`.
+#[test]
+fn mu_law_wav_decodes_to_float_silence() {
+    let dir = tmp_dir("wav_mulaw");
+    let p = dir.join("t.wav");
+    write_wav_mu_law(&p, 8000, &[0xFF; 8000]);
+    let clip = AudioClip::load(&p).unwrap();
+    assert_eq!((clip.channels(), clip.sample_rate()), (1, 8000));
+    assert!((1..=8000).contains(&clip.frames()), "{} frames", clip.frames());
+    assert!(clip.samples().iter().all(|s| s.abs() <= 0.001));
+}
+
 #[test]
 fn wav_f32_round_trip_is_exact() {
     let dir = tmp_dir("wav_f32");

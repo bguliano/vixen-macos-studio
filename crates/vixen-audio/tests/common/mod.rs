@@ -51,6 +51,26 @@ pub fn write_wav_f32(path: &std::path::Path, channels: u16, rate: u32, data: &[f
     std::fs::write(path, v).unwrap();
 }
 
+/// Mono mu-law, one byte per sample.
+pub fn write_wav_mu_law(path: &std::path::Path, rate: u32, data: &[u8]) {
+    let mut v = Vec::new();
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(38 + data.len() as u32).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&18u32.to_le_bytes());
+    v.extend_from_slice(&7u16.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&rate.to_le_bytes());
+    v.extend_from_slice(&rate.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&8u16.to_le_bytes());
+    v.extend_from_slice(&0u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    v.extend_from_slice(data);
+    std::fs::write(path, v).unwrap();
+}
+
 /// Deterministic pseudo-random in -1..1.
 pub struct Lcg(pub u64);
 impl Lcg {

@@ -65,3 +65,9 @@ Media Foundation decoding, device playback and the six real-show Vertical Meter
 threshold differences are separate scopes. These results remove the prior
 memory-based rotation/stereo-helper limitation; they do not claim GDI or decoder
 parity.
+
+## Not yet moved to NAudio 3.4
+
+Upstream VIX-4069 (2026-12-28) moved to NAudio.Core 3.4.0, and its CachedSoundSampleProvider and MonoSampleProvider now
+read into spans, which the 2.3.0 assembly pinned here doesn't have. The generator needs that pin updated before it can
+build against the current `upstream/Vixen`. The committed golden files were recorded with 2.3.0.
