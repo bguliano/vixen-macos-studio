@@ -211,7 +211,7 @@ fn release_for_reload(core: &AppCore, shared: Arc<Mutex<SequenceSession>>, a: &V
     if shared.lock().is_modified() && a["confirm"] != true {
         return Err("Unsaved changes would be lost: sequence_save first, or pass confirm:true to discard them".into());
     }
-    core.playback.stop_session(session_id);
+    core.playback.close_session(session_id);
     if held {
         owned.remove(&session_id);
     }
@@ -1636,7 +1636,7 @@ fn close(core: &AppCore, shared: Arc<Mutex<SequenceSession>>, a: &Value) -> Resu
         if shared.lock().is_modified() && a["confirm"] != true {
             return Err("Unsaved changes would be lost: sequence_save first, or pass confirm:true to discard them".into());
         }
-        core.playback.stop_session(session_id);
+        core.playback.close_session(session_id);
     }
     if held {
         owned.remove(&session_id);
@@ -2367,6 +2367,41 @@ mod tests {
         execute(core, "effect_add", &json!({"sequenceId":id,"typeId":pulse,"targetId":target,"startMs":0,"durationMs":400}), true).unwrap();
         let shared = find(core, id.as_str().unwrap().parse().unwrap()).unwrap();
         (id, shared)
+    }
+
+    #[test]
+    fn closing_or_reloading_an_agents_sequence_releases_its_audio() {
+        let root = std::env::temp_dir().join(format!("studio-close-audio-{}", Uuid::new_v4()));
+        let core = Arc::new(AppCore::open(root.clone(), true).unwrap());
+        let (id, shared) = agent_sequence(&core);
+        let session_id = shared.lock().playback_id();
+        execute(&core, "sequence_save", &json!({"sequenceId":id,"file":"Song.tim","confirm":true}), true).unwrap();
+
+        // The app's window holds it too: closing the agent's side leaves the audio alone.
+        let (output, held) = core.playback.hold_test_audio(session_id);
+        let closed = execute(&core, "sequence_close", &json!({"sequenceId":id}), true).unwrap();
+        assert_eq!(closed["closed"], false);
+        assert!(output.is_open() && held.upgrade().is_some());
+        drop(shared);
+
+        let open = |reload: bool| {
+            let opened = execute(&core, "sequence_open", &json!({"file":"Song.tim","reload":reload,"confirm":true}), true).unwrap();
+            let id = opened["sequenceId"].clone();
+            let session = find(&core, id.as_str().unwrap().parse().unwrap()).unwrap().lock().playback_id();
+            (id, session)
+        };
+        let (_, session_id) = open(false);
+        let (output, held) = core.playback.hold_test_audio(session_id);
+        let (id, session_id) = open(true);
+        assert!(!output.is_open() && held.upgrade().is_none(), "reloading keeps the old document's audio");
+
+        let (output, held) = core.playback.hold_test_audio(session_id);
+        let closed = execute(&core, "sequence_close", &json!({"sequenceId":id,"confirm":true}), true).unwrap();
+        assert_eq!(closed["closed"], true);
+        assert!(!output.is_open() && held.upgrade().is_none(), "the closed document's audio is still in memory");
+        core.studio_display.stop();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

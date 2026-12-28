@@ -511,6 +511,22 @@ impl ShowPlayback {
     }
     // STUDIO-END sequence-states
 
+    // STUDIO-BEGIN test-audio: lets the agent close tests see the audio a session holds (B196)
+    /// Puts a loaded player on a fake output, as playing this session's song leaves it.
+    #[cfg(test)]
+    pub(crate) fn hold_test_audio(&self, id: Uuid) -> (vixen_audio::FakeBackend, std::sync::Weak<AudioClip>) {
+        let output = vixen_audio::FakeBackend::new(48_000, 2);
+        let player = AudioPlayer::with_backend(Box::new(output.clone()), None);
+        let clip = Arc::new(AudioClip::from_interleaved(vec![0.0; 48_000 * 2], 2, 48_000));
+        let held = Arc::downgrade(&clip);
+        player.set_clip(clip);
+        player.play();
+        *self.player.lock() = Some(Arc::new(player));
+        *self.player_session.lock() = Some(id);
+        (output, held)
+    }
+    // STUDIO-END test-audio
+
     /// A web command matches every context of that name, including scheduled copies.
     pub fn control_contexts(&self, name: &str, command: Transport) -> usize {
         let contexts: Vec<_> = self.contexts.lock().iter().filter(|c| c.name == name).filter_map(|c| c.playback.upgrade()).collect();

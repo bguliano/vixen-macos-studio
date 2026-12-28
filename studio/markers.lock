@@ -851,6 +851,10 @@
   "file": "app/Sources/VixenSetup/Sheets/TemplateSheet.swift",
   "hash": "7d9a2021d4af26f2"
  },
+ "block:test-audio": {
+  "file": "crates/vixen-session/src/playback.rs",
+  "hash": "04e4fe455935b3c3"
+ },
  "block:timeline-access": {
   "file": "crates/vixen-ffi/src/timeline.rs",
   "hash": "6544d488c11d7599"
