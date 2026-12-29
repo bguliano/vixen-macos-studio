@@ -1142,16 +1142,18 @@ impl Shapes {
                 y_offset = self.calculate_y_offset(ipf, g.height());
             }
 
-            let svg = self.shapes[si].doc.to_svg();
-            let angle = self.shapes[si].rotate_angle as f32;
             let sh = &mut self.shapes[si];
-            let image = if self.scale_to_grid {
-                sh.cache.render(&svg, buffer_wi, buffer_ht, 0.0)
+            let (w, h, angle) = if self.scale_to_grid {
+                (buffer_wi, buffer_ht, 0.0)
             } else {
                 // The shape is `Size * LocationRatio1` pixels across, centred on its location, and turns about its centre.
                 let d = (sh.size * sh.location_ratio1 as f64).ceil().clamp(1.0, 2048.0) as i32;
-                sh.cache.render(&svg, d, d, angle)
+                (d, d, sh.rotate_angle as f32)
             };
+            // Widened on a copy: the document keeps the widths the C# sets, for the next frame's size.
+            let mut doc = sh.doc.clone();
+            doc.widen_thin_strokes((w as f32 / sh.view_box.2).min(h as f32 / sh.view_box.3));
+            let image = sh.cache.render(&doc.to_svg(), w, h, angle);
             if let Some(img) = image {
                 let (px, py) = if self.scale_to_grid {
                     (0, 0)
@@ -1317,6 +1319,50 @@ mod tests {
         assert_eq!(calculate_vertices(90, 7).len(), 8);
         assert_eq!(calculate_vertices(90, 6).len(), 6);
         assert_eq!(calculate_vertices(90, 3).len(), 3);
+    }
+
+    #[test]
+    fn thin_outlines_are_one_pixel_wide() {
+        // The default look, one square outline: its stroke is a tiny fraction of a pixel, which GDI+ draws as one
+        // pixel. A single shape that doesn't move sits in the middle, so nothing here depends on the random numbers.
+        let mut tree = ElementTree::new();
+        let m = testing::grid(&mut tree, "M", 20, 20);
+        let out = testing::render_with(&DESCRIPTOR, &tree, &[m], 200, |p| {
+            p.set("ShapeType", ParamValue::Enum("None".into()));
+            p.set("ShapeCountCurve", ParamValue::Curve(Curve::flat(0.0)));
+            p.set("RandomSize", ParamValue::Bool(false));
+            p.set("RandomAngle", ParamValue::Bool(false));
+            p.set("AngleCurve", ParamValue::Curve(Curve::flat(0.0)));
+        });
+        let lit: Vec<(usize, usize)> =
+            (0..20).flat_map(|s| (0..20).map(move |y| (s, y))).filter(|(s, y)| color_at(&tree, m, &out, *s, *y, 0) != (0, 0, 0)).collect();
+        assert!(!lit.is_empty(), "the outline vanished");
+        let (x0, x1) = (lit.iter().map(|l| l.0).min().unwrap(), lit.iter().map(|l| l.0).max().unwrap());
+        let (y0, y1) = (lit.iter().map(|l| l.1).min().unwrap(), lit.iter().map(|l| l.1).max().unwrap());
+        assert!(x1 - x0 >= 4 && y1 - y0 >= 4, "outline spans {x0}..{x1}, {y0}..{y1}");
+        let ring: Vec<_> = (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (x, y)))
+            .filter(|(x, y)| *x == x0 || *x == x1 || *y == y0 || *y == y1)
+            .collect();
+        assert_eq!(lit, ring, "a closed outline, one pixel wide");
+    }
+
+    #[test]
+    fn widening_follows_inherited_strokes_and_transforms() {
+        let mut doc = SvgNode::parse(
+            r##"<svg stroke="#ff0000" stroke-width="2"><g transform="scale(0.5)"><path id="a"/><path id="b" stroke-width="40px"/></g>
+            <path id="c"/><path id="d" stroke="none"/><path id="e" stroke-width="0"/></svg>"##,
+        )
+        .unwrap();
+        doc.widen_thin_strokes(0.1);
+        let width = |n: &SvgNode| n.attr("stroke-width").map(str::to_string);
+        let g = &doc.children[0];
+        assert_eq!(width(&doc).as_deref(), Some("2"));
+        assert_eq!(width(&g.children[0]).as_deref(), Some("20"));
+        assert_eq!(width(&g.children[1]).as_deref(), Some("40px"));
+        assert_eq!(width(&doc.children[1]).as_deref(), Some("10"));
+        assert_eq!(width(&doc.children[2]), None);
+        assert_eq!(width(&doc.children[3]).as_deref(), Some("0"));
     }
 
     #[test]

@@ -148,12 +148,45 @@ impl SvgNode {
 
     /// A root `width`/`height` attribute as a plain number of pixels, ignoring percentages.
     pub fn length_attr(&self, key: &str) -> Option<f32> {
-        let v = self.attr(key)?.trim();
-        if v.ends_with('%') {
-            return None;
+        parse_length(self.attr(key)?)
+    }
+
+    /// Widens every stroke that would come out thinner than one output pixel to exactly one. GDI+ never draws a
+    /// pen thinner than that, whatever the transform; without anti-aliasing resvg fills only the pixels whose centre
+    /// is inside the stroke, so a thinner outline breaks up or vanishes. `scale` is output pixels per root unit.
+    pub fn widen_thin_strokes(&mut self, scale: f32) {
+        if scale > 0.0 && scale.is_finite() {
+            widen(self, scale, false, 1.0);
         }
-        let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')).unwrap_or(v.len());
-        v[..end].parse().ok()
+    }
+}
+
+fn parse_length(v: &str) -> Option<f32> {
+    let v = v.trim();
+    if v.ends_with('%') {
+        return None;
+    }
+    let end = v.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E')).unwrap_or(v.len());
+    v[..end].parse().ok()
+}
+
+/// `stroked` and `width` are the stroke the node inherits, `scale` the output pixels per unit of its parent.
+fn widen(n: &mut SvgNode, scale: f32, stroked: bool, width: f32) {
+    let stroked = match n.attr("stroke").map(str::trim) {
+        Some("inherit") | None => stroked,
+        Some(s) => s != "none",
+    };
+    let width = n.attr("stroke-width").and_then(parse_length).unwrap_or(width);
+    let scale = match n.attr("transform").and_then(|t| t.parse::<svgtypes::Transform>().ok()) {
+        Some(t) => scale * (t.a * t.d - t.b * t.c).abs().sqrt() as f32,
+        None => scale,
+    };
+    // A width of zero is no stroke at all.
+    if n.children.is_empty() && stroked && scale > 0.0 && width > 0.0 && width * scale < 1.0 {
+        n.set_attr("stroke-width", &(1.0 / scale).to_string());
+    }
+    for c in n.children.iter_mut() {
+        widen(c, scale, stroked, width);
     }
 }
 
