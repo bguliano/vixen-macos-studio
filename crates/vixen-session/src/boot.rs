@@ -98,7 +98,7 @@ pub trait StartupProgress: Send + Sync {
     fn report(&self, percent: i32, text: &str);
 }
 
-/// Text a bundled file holds, by its BOM. Upstream's `License.txt` is UTF-16.
+/// Text a bundled file holds, by its BOM, or as UTF-8 without one.
 pub fn decode_text(bytes: &[u8]) -> String {
     match bytes {
         [0xFF, 0xFE, rest @ ..] => {

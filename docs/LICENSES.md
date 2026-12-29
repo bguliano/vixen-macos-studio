@@ -4,7 +4,7 @@ This port is derived from [Vixen](https://github.com/VixenLights/Vixen). Keep th
 
 | Part | Licence | Where |
 |---|---|---|
-| Vixen itself, which everything here ports | Vixen's BSD-style licence: keep the copyright notice in source and binary forms | `upstream/Vixen/License.txt`, bundled in the app as `Resources/License.txt` |
+| Vixen itself, which everything here ports | Vixen's BSD-style licence: keep the copyright notice in source and binary forms | `upstream/Vixen/License.txt`, bundled in the app as `Resources/License.txt` without its `ffmpeg.exe` section, which covers a Windows program the app doesn't include (FFmpeg's own row is below) |
 | Beats and Bars analysis (`crates/vixen-analysis`), ported from QM Vamp Plugins and QM DSP | GPL-2.0-or-later | licence files in that crate |
 | KissFFT, ported into `crates/vixen-analysis` | BSD-3-Clause | `kissfft-COPYING` in that crate |
 | CMU Pronouncing Dictionary 0.07 (CMUdict), compiled into the lip sync text conversion | BSD-style: keep the copyright notice in source and binary forms | the notice at the top of `crates/vixen-session/assets/standard_dictionary`, copied from upstream's `LipSyncApp/Resources/standard_dictionary` |
