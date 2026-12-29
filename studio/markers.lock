@@ -169,7 +169,7 @@
  },
  "block:dark-video-tests": {
   "file": "crates/vixen-session/src/sequence_video_cache_tests.rs",
-  "hash": "e910322ed23869a3"
+  "hash": "174e268b6f28a357"
  },
  "block:dark-video-unreadable": {
   "file": "crates/fx-pixel-graphics/src/video.rs",
@@ -177,7 +177,7 @@
  },
  "block:dark-videos": {
   "file": "crates/vixen-video/src/cache.rs",
-  "hash": "b700b45ff307a18d"
+  "hash": "b1e77ca4f7ca3130"
  },
  "block:designer-access": {
   "file": "crates/vixen-preview/src/session.rs",
@@ -2206,6 +2206,10 @@
  "line:crates/fx-basic/src/wipe.rs:e98d4a333296a59b": {
   "file": "crates/fx-basic/src/wipe.rs",
   "hash": "e98d4a333296a59b"
+ },
+ "line:crates/fx-pixel-graphics/src/video.rs:6ea7402b87f3d3f2": {
+  "file": "crates/fx-pixel-graphics/src/video.rs",
+  "hash": "6ea7402b87f3d3f2"
  },
  "line:crates/fx-pixel-graphics/src/video.rs:a9293da40a3eb007": {
   "file": "crates/fx-pixel-graphics/src/video.rs",

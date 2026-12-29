@@ -200,6 +200,8 @@ pub enum StudioDarkVideo {
     Unreadable,
     /// It isn't longer than its start time plus the effect at its playback speed, so it was never converted (B207).
     TooShort { video_seconds: f64, needed_seconds: f64 },
+    /// Its picture, scaled for its target's grid, is 2 pixels or less wide or high, so it was never converted (B209).
+    TooSmall { picture: (i32, i32), grid: (i32, i32) },
 }
 impl CacheSession {
     /// A render of this effect is starting, so what the last one found no longer counts.

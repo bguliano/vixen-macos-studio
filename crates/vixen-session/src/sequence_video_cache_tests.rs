@@ -313,6 +313,43 @@ fn agents_hear_about_a_video_too_short_for_its_effect() {
     f.core.studio_display.stop();
 }
 
+/// A video on a single row of lights is dark by design, and only the tools can tell an agent so (B209).
+#[test]
+fn agents_hear_about_a_video_too_small_on_its_target() {
+    use crate::studio_sequence::execute;
+    use serde_json::json;
+    let f = Fixture::new();
+    let row = {
+        let mut system = f.core.system.write();
+        let row = vixen_effects::testing::grid(&mut system.tree, "Relays", 16, 1);
+        system.tree.node(row).id
+    };
+    let (mut sequence, wide) = f.sequence();
+    let type_id = sequence.effect(wide).unwrap().node.type_id;
+    let params = sequence.effect(wide).unwrap().node.params.clone();
+    let id = sequence.add_new_effect(type_id, row, "Relays", TimeSpan::ZERO, TimeSpan::from_ms_i(2000)).unwrap();
+    sequence.set_params(id, params);
+    let shared = Arc::new(Mutex::new(sequence));
+    f.core.register_sequence_session(&shared);
+    let args = json!({"sequenceId": shared.lock().playback_id().to_string()});
+    let run = |name: &str| execute(&f.core, name, &args, true).unwrap();
+    // Stretching can't help a grid that is one light high itself.
+    for stretch in [false, true] {
+        shared.lock().set_param(id, "StretchToGrid", ParamValue::Bool(stretch));
+        for name in ["sequence_render", "sequence_status"] {
+            let told = run(name);
+            let failure = &told["videoFailures"][0];
+            assert_eq!((&told["videoFailureCount"], &failure["video"], &failure["reason"]), (&json!(1), &json!("clip.mov"), &json!("tooSmall")), "{name}: {told}");
+            assert_eq!(failure["effectIds"], json!([id.0]), "the same video on the 16 x 8 grid shows");
+            assert!(failure["detail"].as_str().unwrap().contains("grid of lights"), "{failure}");
+        }
+    }
+    assert!(shared.lock().take_problems().is_empty() && shared.lock().take_video_failures().is_empty(), "the show and the alert are as they were");
+    assert_eq!(shared.lock().remove_effects(&[id]).len(), 1);
+    assert!(run("sequence_render").get("videoFailures").is_none());
+    f.core.studio_display.stop();
+}
+
 /// The app and the scheduler take the problems once; the tools read them before and after, until they're fixed (B207).
 #[test]
 fn agents_hear_about_failed_renders_and_media_without_taking_the_problems() {

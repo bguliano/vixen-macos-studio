@@ -1,4 +1,4 @@
-//! Effects that stay dark because their video gave no frames (B203) or is too short, or their render failed, and media that
+//! Effects that stay dark because their video gave no frames (B203), is too short or comes out too small (B209), or their render failed, and media that
 //! failed to load (B207). The app tells the user with an alert; the tools that render or draw a sequence add `videoFailures`,
 //! `renderFailures` and `mediaFailures`, so an agent doesn't take a black prop for a finished render.
 use crate::sequence::{EffectEntry, SequenceSession};
@@ -18,7 +18,7 @@ const REPORTERS: &[&str] = &[
     "render_analyze", "preview_frame", "preview_video", "preview_sheet", "preview_section_sheet", "preview3d_frame",
     "preview3d_video",
 ];
-const NOTE: &str = " Video effects anywhere in the sequence that render dark because their video gave no frames or is too short are listed in videoFailures ({video, reason: noFrames, unreadable or tooShort, detail, effects, effectIds, startMs}; videoFailureCount counts every such effect), effects whose render stopped with an error in renderFailures ({effect, error, detail, effects, effectIds, startMs}; renderFailureCount), and media that failed to load when the sequence opened in mediaFailures ({file, error}); each is absent when there are none.";
+const NOTE: &str = " Video effects anywhere in the sequence that render dark because their video gave no frames, is too short or comes out 2 pixels or less wide or high on their target are listed in videoFailures ({video, reason: noFrames, unreadable, tooShort or tooSmall, detail, effects, effectIds, startMs}; videoFailureCount counts every such effect), effects whose render stopped with an error in renderFailures ({effect, error, detail, effects, effectIds, startMs}; renderFailureCount), and media that failed to load when the sequence opened in mediaFailures ({file, error}); each is absent when there are none.";
 
 /// A rendering tool's description with the note on failures; other tools' as they are.
 pub(crate) fn described<'a>(name: &str, description: Cow<'a, str>) -> Cow<'a, str> {
@@ -74,6 +74,7 @@ fn videos(s: &SequenceSession, result: &mut Value) {
             StudioDarkVideo::NoFrames(file_type) => ("noFrames", format!("converting the video to '{file_type}' frames produced none"), 0.0),
             StudioDarkVideo::Unreadable => ("unreadable", "the video is missing or can't be read".into(), 0.0),
             StudioDarkVideo::TooShort { video_seconds, needed_seconds } => ("tooShort", format!("the video is {video_seconds:.2} s long"), needed_seconds),
+            StudioDarkVideo::TooSmall { picture, grid } => ("tooSmall", format!("the picture comes out {} x {} pixels on a {} x {} grid of lights", picture.0, picture.1, grid.0, grid.1), 0.0),
         };
         let group = groups.entry((e.node.params.string("FileName").to_string(), reason)).or_insert_with(|| Group::new(detail));
         group.needed = group.needed.max(needed);
@@ -88,6 +89,8 @@ fn videos(s: &SequenceSession, result: &mut Value) {
         .map(|((video, reason), group)| {
             let detail = if reason == "tooShort" {
                 format!("{}, and Vixen shows a video only when it is longer than StartTimeSeconds plus the effect's length at its PlayBackSpeed (up to {:.2} s here), so these effects are dark. Shorten the effect, lower StartTimeSeconds or PlayBackSpeed, or use a longer video", group.detail, group.needed)
+            } else if reason == "tooSmall" {
+                format!("{} (the first of these effects), and Vixen shows a video only when its picture is more than 2 pixels wide and high, so these effects are dark. Put the video on a prop or group with more rows and columns, or use another effect here; if the grid itself is big enough, turn on StretchToGrid or raise ScalePercent", group.detail)
             } else {
                 format!("{}, so these effects are dark. Check that the video plays in another app and that this Mac has free disk space, then change the effect or reopen the sequence to render it again", group.detail)
             };

@@ -213,7 +213,7 @@ impl Video<'_> {
         scale_curve_to_value(self.y_offset_curve.get_value(pos), 100.0, -100.0).round_ties_even() as i32
     }
 
-    // STUDIO-BEGIN dark-video-unreadable: tells agents the effect is dark for want of a readable or long enough video (B203, B207)
+    // STUDIO-BEGIN dark-video-unreadable: tells agents the effect is dark for want of a readable or long enough video, or a big enough picture (B203, B207, B209)
     fn studio_note_dark(&self, why: vixen_video::cache::StudioDarkVideo) {
         if let Some(cache) = self.cache.filter(|_| !self.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
             cache.session.studio_note_dark(cache.instance, why);
@@ -283,6 +283,7 @@ impl Video<'_> {
         // Elements below 10 pixels are rescaled, as ffmpeg could refuse to scale.
         if rh < 10 || rw < 10 {
             if rh <= 2 || rw <= 2 {
+                self.studio_note_dark(vixen_video::cache::StudioDarkVideo::TooSmall { picture: (rw, rh), grid: (buffer_wi, buffer_ht) }); // STUDIO: B209
                 return;
             }
             (rw, rh) = self.new_image_size(video_size, 50, (50.0 * (rw as f64 / rh as f64)) as i32);
