@@ -183,6 +183,11 @@ private struct Step: Decodable {
     var dx: Double?
     var dy: Double?
     var precise: Bool?
+    // STUDIO-BEGIN harness-row-step: presses a form row's control wherever the layout puts it
+    /// For `mouse` and `popup`: the control at the trailing end of the form row showing this text, instead of `x` and `y`. A harness without it
+    /// uses those, so a script for both apps gives them too.
+    var row: String?
+    // STUDIO-END harness-row-step
 }
 
 private struct Script: Decodable {
@@ -281,6 +286,14 @@ private final class Runner {
     }
 
     func perform(_ s: Step) async -> (Bool, String?) {
+        // STUDIO-BEGIN harness-row-perform: turns `row` into the point the action uses
+        var s = s
+        if let row = s.row {
+            guard let window = currentWindow(), let content = window.contentView else { return (false, "no window") }
+            guard let point = locateRowControl(row, in: window) else { return (false, "no control in a row \"\(row)\"" + textProblem) }
+            (s.x, s.y) = (point.x, content.bounds.height - point.y)
+        }
+        // STUDIO-END harness-row-perform
         switch s.action {
         case "waitForFile":
             return await UITestHelperCompletion.wait(name: s.name, seconds: s.seconds, directory: outDir, script: URL(fileURLWithPath: scriptPath))
@@ -528,6 +541,27 @@ private final class Runner {
         }
     }
     // STUDIO-END harness-text-problem
+
+    // STUDIO-BEGIN harness-row-control: finds a form row's control, whose own text or lack of it can't be searched for
+    /// The centre of the control at the trailing end of the row whose label contains `label`, in window coordinates. SwiftUI backs a form's switches
+    /// and pop-ups with views of their own, right of the label; the row's background starts left of it.
+    func locateRowControl(_ label: String, in window: NSWindow) -> NSPoint? {
+        guard let root = window.contentView?.superview ?? window.contentView,
+              let text = locateText(label, in: window, occurrence: 0) else { return nil }
+        var found: NSRect?
+        func walk(_ view: NSView) {
+            guard !view.isHidden else { return }
+            let frame = view.convert(view.bounds, to: root)
+            if frame.minX > text.x, frame.minY < text.y, frame.maxY > text.y, frame.width >= 10, frame.height >= 10, frame.height <= 40,
+               frame.maxX > found?.maxX ?? 0 {
+                found = frame
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        return found.map { root.convert(NSPoint(x: $0.midX, y: $0.midY), to: nil) }
+    }
+    // STUDIO-END harness-row-control
 
     /// Finds text in the window with Vision. Returns its centre in the frame view's coordinates (origin bottom left).
     func locateText(_ text: String, in window: NSWindow, occurrence: Int, disclosure: Bool = false) -> NSPoint? {

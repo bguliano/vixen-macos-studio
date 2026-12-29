@@ -43,18 +43,22 @@ def app_menu(app):
 def options(app, toggle_clear=False, old_type=None, new_type=None):
     # The sequencer and administration each contribute a Tools menu. The global
     # Settings item opens this same Options form from either active window.
-    steps = [{"action": "menu", "path": [app_menu(app), "Settings..."]}, wait(),
-             {"action": "focus", "window": "Options"}]
+    steps = [{"action": "menu", "path": [app_menu(app), "Settings..."]}, wait()]
+    # STUDIO-BEGIN video-options-layout: Studio's Settings has tabs, and finds the form's controls by their row
+    if app_menu(app) == "Vixen Studio":
+        # Settings reopens on its last tab, and only Engine is the Options form.
+        steps.append(hook("studio.settings", "tab", "engine"))
+    steps.append({"action": "focus", "window": "Options"})
+    # The form's text is not its controls' press target, and Vision reads the
+    # final p of bmp as Cyrillic at 1x, so the harness finds each control by its
+    # row. Vanilla's harness ignores "row" and uses the point, reviewed on its
+    # 440x385-point Options window at both 1x and 2x backing scale.
     if toggle_clear:
-        # The grouped SwiftUI form's text is not the switch's press target.
-        # Observed 440pt Options window: full-size content includes the titlebar.
-        steps.extend([{"action": "mouse", "x": 392, "y": 112}, wait()])
+        steps.extend([{"action": "mouse", "row": "Clear Effect Cache on Exit", "x": 392, "y": 112}, wait()])
     if new_type:
-        # Observed 440x385-point Options form at both 1x and 2x backing scale.
-        # Vision reads the final p of bmp as Cyrillic at 1x. Open the actual
-        # popup at its reviewed point; choosePopup still requires its NSMenu
-        # and invokes the requested native item's action.
-        steps.append({"action": "popup", "x": 392, "y": 300, "label": new_type})
+        # choosePopup still requires the native NSMenu and invokes its item's action.
+        steps.append({"action": "popup", "row": "Cache File Type", "x": 392, "y": 300, "label": new_type})
+    # STUDIO-END video-options-layout
     return steps + capture("options") + [{"action": "closeWindow"}, wait()]
 
 

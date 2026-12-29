@@ -335,6 +335,18 @@
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "0da66049a790bea6"
  },
+ "block:harness-row-control": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "d95735793026f616"
+ },
+ "block:harness-row-perform": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "13ae25974227c519"
+ },
+ "block:harness-row-step": {
+  "file": "app/Sources/VixenKit/UITestHarness.swift",
+  "hash": "3f0f3d759385fa7e"
+ },
  "block:harness-text-problem": {
   "file": "app/Sources/VixenKit/UITestHarness.swift",
   "hash": "2d41450039e04900"
@@ -866,6 +878,10 @@
  "block:timeline-selected-targets": {
   "file": "crates/vixen-ffi/src/timeline.rs",
   "hash": "dba49d7e9d865f11"
+ },
+ "block:video-options-layout": {
+  "file": "scripts/test_video_cache_ui.py",
+  "hash": "0b2ac5d6cc08c6ef"
  },
  "block:wave-speed-vix-4038": {
   "file": "crates/fx-pixel-complex/src/wave.rs",
