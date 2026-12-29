@@ -11,7 +11,7 @@ use vixen_core::ElementTree;
 /// rendering every effect with its defaults on one light and on twenty located lights; a test keeps the list honest.
 pub(super) const ONE_CHANNEL_DARK: &[&str] = &[
     "Bars", "Border", "Butterfly", "Circles", "Colorwash", "Count Down", "Fire", "Garlands", "Life", "Liquid", "Meteors",
-    "Pattern", "Picture", "Pinwheel", "Plasma", "Shockwave", "Snowflakes", "Spiral", "Tree", "Wave", "Whirlpool", "Wipe",
+    "Pattern", "Picture", "Pinwheel", "Plasma", "Shapes", "Shockwave", "Snowflakes", "Spiral", "Tree", "Wave", "Whirlpool", "Wipe",
 ];
 /// Warning groups listed in a result; `unlitCount` always counts every effect.
 const LISTED: usize = 20;
