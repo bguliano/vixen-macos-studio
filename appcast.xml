@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 24</title>
+      <pubDate>Tue, 29 Dec 2026 02:14:04 GMT</pubDate>
+      <sparkle:version>9096</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 24</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.24</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B196: Sync vanilla through d8671bce1 (b03cd0a02)&lt;/li&gt;&lt;li&gt;Upstream VIX-4073: Release a sequence&amp;#x27;s audio when its output or editor closes (d8671bce1)&lt;/li&gt;&lt;li&gt;VIX-4073 Mark JIRA final sync complete in plan (c183af32d)&lt;/li&gt;&lt;li&gt;VIX-4073 Record manual validation in plan (2cb6c699d)&lt;/li&gt;&lt;li&gt;VIX-4073 Guard default audio device lookup (48a15edf7)&lt;/li&gt;&lt;li&gt;VIX-4073 Release per-file audio resources (301078038)&lt;/li&gt;&lt;li&gt;VIX-4073 Release cache on every disposal path (58f2e2037)&lt;/li&gt;&lt;li&gt;VIX-4073 Add audio disposal tests (eefcc120e)&lt;/li&gt;&lt;li&gt;Upstream VIX-4069: Effects starting past the end of the audio read silence (4721cb3c7)&lt;/li&gt;&lt;li&gt;VIX-4073 Initial plan (ae4c7136d)&lt;/li&gt;&lt;li&gt;VIX-4069 Mark JIRA final sync complete in plan (e0f477de0)&lt;/li&gt;&lt;li&gt;VIX-4069 Record NAudio upgrade validation in plan (6d4a923a2)&lt;/li&gt;&lt;li&gt;VIX-4069 Clean up MonoSampleProvider (6df7124a3)&lt;/li&gt;&lt;li&gt;VIX-4069 Replace obsolete WasapiOut with WasapiPlayer (3186487e5)&lt;/li&gt;&lt;li&gt;VIX-4069 Upgrade NAudio to 3.4 and NAudio.Vorbis to 3.0 (ead85c4f5)&lt;/li&gt;&lt;li&gt;VIX-4069 Add audio pipeline characterization tests (45fc38290)&lt;/li&gt;&lt;li&gt;VIX-4069 Initial plan (018b250bf)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.24/Vixen-Studio-3.13.4-studio-alpha.24.zip" sparkle:edSignature="tILKNhL8wuH3gYpazciF/71XojziWBzXsLmuqRgnkIgywLOIef4T4mJB0f1vdKXmpYN6gHl8L6sa5rp04By3AQ==" length="53113756" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 23</title>
       <pubDate>Mon, 28 Dec 2026 02:14:15 GMT</pubDate>
       <sparkle:version>9073</sparkle:version>
