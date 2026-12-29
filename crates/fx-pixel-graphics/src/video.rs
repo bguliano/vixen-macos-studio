@@ -213,10 +213,10 @@ impl Video<'_> {
         scale_curve_to_value(self.y_offset_curve.get_value(pos), 100.0, -100.0).round_ties_even() as i32
     }
 
-    // STUDIO-BEGIN dark-video-unreadable: tells agents the effect is dark for want of a readable video (B203)
-    fn studio_note_unreadable(&self) {
+    // STUDIO-BEGIN dark-video-unreadable: tells agents the effect is dark for want of a readable or long enough video (B203, B207)
+    fn studio_note_dark(&self, why: vixen_video::cache::StudioDarkVideo) {
         if let Some(cache) = self.cache.filter(|_| !self.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
-            cache.session.studio_note_dark(cache.instance, vixen_video::cache::StudioDarkVideo::Unreadable);
+            cache.session.studio_note_dark(cache.instance, why);
         }
     }
     // STUDIO-END dark-video-unreadable
@@ -242,7 +242,7 @@ impl Video<'_> {
         self.video_file_detected = false;
         let (buffer_wi, buffer_ht) = (info.buffer_wi(), info.buffer_ht());
         let fps = 1000.0 / info.frame_time as f64;
-        let Some(video) = video_info_cancelable(path, self.cancel) else { return self.studio_note_unreadable() }; // STUDIO: B203
+        let Some(video) = video_info_cancelable(path, self.cancel) else { return self.studio_note_dark(vixen_video::cache::StudioDarkVideo::Unreadable) }; // STUDIO: B203
         if video.width <= 0 || video.height <= 0 {
             return;
         }
@@ -310,6 +310,11 @@ impl Video<'_> {
             self.video_file_detected = !self.frames.is_empty();
             self.current_movie_image_num = 0.0;
         }
+        // STUDIO-BEGIN dark-video-short: tells agents why it stays dark (B207)
+        else {
+            self.studio_note_dark(vixen_video::cache::StudioDarkVideo::TooShort { video_seconds: video_length, needed_seconds: self.start_time_seconds + duration });
+        }
+        // STUDIO-END dark-video-short
     }
 
     /// One ffmpeg thumbnail's `crop=..., rotate=R*(PI/180)`. Its `scale` has been done by the decoder.
@@ -614,7 +619,7 @@ impl PixelEffect for Video<'_> {
         let Some(dir) = &self.module_dir else { return };
         let path = dir.join(&self.file_name);
         if !path.exists() {
-            return self.studio_note_unreadable(); // STUDIO: B203
+            return self.studio_note_dark(vixen_video::cache::StudioDarkVideo::Unreadable); // STUDIO: B203
         }
         self.process_movie(&path, info);
         if self.video_file_detected {

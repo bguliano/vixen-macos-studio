@@ -101,6 +101,7 @@ pub struct RenderCounters {
     /// Bumps when effect/mark properties change, including derived display metadata.
     /// Dirty state is tracked separately by `SequenceSession::modified`.
     pub edits: AtomicU64,
+    pub(crate) studio_render_errors: Mutex<HashMap<EffectId, (u64, String)>>, // STUDIO: B207, each failed render's generation and message
 }
 
 /// Where waiting for a sequence's renders has got to.
@@ -155,6 +156,7 @@ pub struct SequenceSession {
     effect_defaults: Option<Arc<Mutex<vixen_io::effect_defaults::EffectDefaultsStore>>>,
     problems: Arc<Mutex<Vec<String>>>,
     video_failures: Vec<vixen_video::cache::CacheFailure>,
+    studio_media_errors: Vec<(String, String)>, // STUDIO: B207, media that failed to load and why
     /// Set to abandon renders in progress when the session closes.
     cancel: Arc<AtomicBool>,
     /// See [`UndoAction::RowsRestored`].
@@ -307,6 +309,7 @@ impl SequenceSession {
             effect_defaults: None,
             problems,
             video_failures: Vec::new(),
+            studio_media_errors: Vec::new(), // STUDIO: B207
             cancel,
             rows_restored: Vec::new(),
             studio_agent_flash: Default::default(), // STUDIO: R39
@@ -329,7 +332,12 @@ impl SequenceSession {
                     break;
                 }
                 Err(vixen_audio::AudioError::Cancelled) => return Err(SessionError::Other("Sequence loading was cancelled.".into())),
-                Err(error) => self.problems.lock().push(format!("Couldn't load {}: {error}", media.file_name)),
+                // STUDIO-BEGIN media-error-kept: agents read it after the app has taken the problems (B207)
+                Err(error) => {
+                    self.studio_media_errors.push((media.file_name.clone(), error.to_string()));
+                    self.problems.lock().push(format!("Couldn't load {}: {error}", media.file_name))
+                }
+                // STUDIO-END media-error-kept
             }
         }
         Self::check_load_cancel(cancel)
@@ -433,6 +441,7 @@ impl SequenceSession {
     /// The audio the sequence plays and effects read, replaced when the association changes.
     pub fn set_audio_clip(&mut self, clip: Option<Arc<AudioClip>>) {
         self.shared.audio = clip;
+        self.studio_media_errors.clear(); // STUDIO: B207
     }
 
     /// Direct access for the view state the timeline stores in the document (row settings, zoom, playback range).
@@ -1106,6 +1115,18 @@ impl SequenceSession {
     }
     // STUDIO-END dark-video
 
+    // STUDIO-BEGIN render-errors: what take_problems hands the app or the scheduler once, for the MCP tools to read any time (B207)
+    /// Why this effect's latest finished render failed, if it did. Reading it changes nothing.
+    pub(crate) fn studio_render_error(&self, entry: &EffectEntry) -> Option<String> {
+        let errors = self.counters.studio_render_errors.lock();
+        errors.get(&entry.id).filter(|(generation, _)| entry.is_rendered() && *generation == entry.rendered_generation).map(|(_, message)| message.clone())
+    }
+    /// The sequence's media that failed to load when it opened, and why, until its audio is replaced or removed.
+    pub(crate) fn studio_media_errors(&self) -> impl Iterator<Item = &(String, String)> {
+        self.studio_media_errors.iter().filter(|(file, _)| self.document.media.iter().any(|m| m.file_name == *file))
+    }
+    // STUDIO-END render-errors
+
     /// Messages about effects that failed to render, and media that failed to load.
     pub fn take_problems(&self) -> Vec<String> {
         std::mem::take(&mut *self.problems.lock())
@@ -1413,6 +1434,7 @@ fn spawn_render_worker(
                         };
                         let intents = render_effect(&env, &job, &cancel).unwrap_or_else(|message| {
                             counters.failed.fetch_add(1, Ordering::Relaxed);
+                            counters.studio_render_errors.lock().insert(task.id, (task.generation, message.clone())); // STUDIO: B207
                             problems.lock().push(message);
                             EffectIntents::new()
                         });

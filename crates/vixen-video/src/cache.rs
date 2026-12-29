@@ -192,12 +192,14 @@ pub struct CacheSession {
 }
 // STUDIO-BEGIN dark-videos: which effects' latest render had no video, for agents to read without draining the editor alert's list (B203)
 /// Why an effect's video is dark.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum StudioDarkVideo {
     /// Its conversion to this file type produced no frames.
     NoFrames(String),
     /// It's missing, or its size and length couldn't be read, so it was never converted.
     Unreadable,
+    /// It isn't longer than its start time plus the effect at its playback speed, so it was never converted (B207).
+    TooShort { video_seconds: f64, needed_seconds: f64 },
 }
 impl CacheSession {
     /// A render of this effect is starting, so what the last one found no longer counts.

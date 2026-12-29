@@ -163,17 +163,21 @@
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "32ce828012b14773"
  },
+ "block:dark-video-short": {
+  "file": "crates/fx-pixel-graphics/src/video.rs",
+  "hash": "f7cc949830f09231"
+ },
  "block:dark-video-tests": {
   "file": "crates/vixen-session/src/sequence_video_cache_tests.rs",
-  "hash": "7cb96b7dc5ca42a6"
+  "hash": "e910322ed23869a3"
  },
  "block:dark-video-unreadable": {
   "file": "crates/fx-pixel-graphics/src/video.rs",
-  "hash": "524f2b379cb936e4"
+  "hash": "1c00071c8067cbaa"
  },
  "block:dark-videos": {
   "file": "crates/vixen-video/src/cache.rs",
-  "hash": "5cb4336a2df512dc"
+  "hash": "b700b45ff307a18d"
  },
  "block:designer-access": {
   "file": "crates/vixen-preview/src/session.rs",
@@ -463,6 +467,10 @@
   "file": "crates/vixen-io/src/lock.rs",
   "hash": "431691d95a53a991"
  },
+ "block:media-error-kept": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "d75f5173a64c0268"
+ },
  "block:megatree-wiring-moved": {
   "file": "app/Sources/VixenSetup/Sheets/TemplateSheet.swift",
   "hash": "e3b0c44298fc1c14"
@@ -606,6 +614,10 @@
  "block:renamer-sheet-verb": {
   "file": "app/Sources/VixenKit/SubstitutionRenamerSheet.swift",
   "hash": "045ae7efcae44b42"
+ },
+ "block:render-errors": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "b006f0d18af2e556"
  },
  "block:render-queue-dedupe": {
   "file": "crates/vixen-session/src/sequence.rs",
@@ -2195,13 +2207,13 @@
   "file": "crates/fx-basic/src/wipe.rs",
   "hash": "e98d4a333296a59b"
  },
- "line:crates/fx-pixel-graphics/src/video.rs:27aaf1294827dd80": {
+ "line:crates/fx-pixel-graphics/src/video.rs:a9293da40a3eb007": {
   "file": "crates/fx-pixel-graphics/src/video.rs",
-  "hash": "27aaf1294827dd80"
+  "hash": "a9293da40a3eb007"
  },
- "line:crates/fx-pixel-graphics/src/video.rs:eac5c17d7817261b": {
+ "line:crates/fx-pixel-graphics/src/video.rs:f425d03be0fb3e3c": {
   "file": "crates/fx-pixel-graphics/src/video.rs",
-  "hash": "eac5c17d7817261b"
+  "hash": "f425d03be0fb3e3c"
  },
  "line:crates/fx-pixel-motion/src/bars.rs:0b71e876629f1435": {
   "file": "crates/fx-pixel-motion/src/bars.rs",
@@ -2783,9 +2795,17 @@
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "1d74a3196dbc6d01"
  },
+ "line:crates/vixen-session/src/sequence.rs:1e554b12f6054192": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "1e554b12f6054192"
+ },
  "line:crates/vixen-session/src/sequence.rs:1f3e5d9434a47e78": {
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "1f3e5d9434a47e78"
+ },
+ "line:crates/vixen-session/src/sequence.rs:1fe2d0061c046675": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "1fe2d0061c046675"
  },
  "line:crates/vixen-session/src/sequence.rs:278a68c0b8de1c3d": {
   "file": "crates/vixen-session/src/sequence.rs",
@@ -2798,6 +2818,14 @@
  "line:crates/vixen-session/src/sequence.rs:33edea9b2d5985bc": {
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "33edea9b2d5985bc"
+ },
+ "line:crates/vixen-session/src/sequence.rs:385d97c42332a06e": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "385d97c42332a06e"
+ },
+ "line:crates/vixen-session/src/sequence.rs:452acafa1d47d2b8": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "452acafa1d47d2b8"
  },
  "line:crates/vixen-session/src/sequence.rs:64772f39f145b378": {
   "file": "crates/vixen-session/src/sequence.rs",
@@ -2822,6 +2850,10 @@
  "line:crates/vixen-session/src/sequence.rs:e5ac4b353ecb9620": {
   "file": "crates/vixen-session/src/sequence.rs",
   "hash": "e5ac4b353ecb9620"
+ },
+ "line:crates/vixen-session/src/sequence.rs:ffe4f009c199aaad": {
+  "file": "crates/vixen-session/src/sequence.rs",
+  "hash": "ffe4f009c199aaad"
  },
  "line:crates/vixen-session/src/sequencer/commands.rs:3b74128dbc3a3db7": {
   "file": "crates/vixen-session/src/sequencer/commands.rs",

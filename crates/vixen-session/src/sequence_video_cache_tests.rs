@@ -287,4 +287,69 @@ fn agents_hear_about_a_dark_video_and_the_editors_alert_still_does() {
     assert!(run("sequence_render").get("videoFailures").is_none());
     f.core.studio_display.stop();
 }
+
+/// A video no longer than the effect needs is dark by design, and only the tools can tell an agent so (B207).
+#[test]
+fn agents_hear_about_a_video_too_short_for_its_effect() {
+    use crate::studio_sequence::execute;
+    use serde_json::json;
+    let f = Fixture::new();
+    let (sequence, id) = f.sequence();
+    let shared = Arc::new(Mutex::new(sequence));
+    f.core.register_sequence_session(&shared);
+    let args = json!({"sequenceId": shared.lock().playback_id().to_string()});
+    let run = |name: &str| execute(&f.core, name, &args, true).unwrap();
+    let start = |seconds| shared.lock().set_param(id, "StartTimeSeconds", ParamValue::Double(seconds));
+    start(500.0);
+    for name in ["sequence_render", "sequence_status"] {
+        let told = run(name);
+        let failure = &told["videoFailures"][0];
+        assert_eq!((&told["videoFailureCount"], &failure["video"], &failure["reason"]), (&json!(1), &json!("clip.mov"), &json!("tooShort")), "{name}: {told}");
+        assert!(failure["detail"].as_str().unwrap().contains("up to 502.00 s"), "{failure}");
+    }
+    assert!(shared.lock().take_problems().is_empty() && shared.lock().take_video_failures().is_empty(), "the show and the alert are as they were");
+    start(0.0);
+    assert!(run("sequence_render").get("videoFailures").is_none());
+    f.core.studio_display.stop();
+}
+
+/// The app and the scheduler take the problems once; the tools read them before and after, until they're fixed (B207).
+#[test]
+fn agents_hear_about_failed_renders_and_media_without_taking_the_problems() {
+    use crate::studio_sequence::execute;
+    use serde_json::json;
+    let f = Fixture::new();
+    let (mut sequence, id) = f.sequence();
+    sequence.document.media.push(vixen_io::sequence::MediaEntry { type_id: Uuid::nil(), instance_id: Uuid::nil(), file_name: "gone.mp3".into(), data: None });
+    sequence.load_audio(&f.core.session_environment());
+    let real = sequence.effect(id).unwrap().descriptor.unwrap();
+    let broken: &'static vixen_effects::framework::EffectDescriptor =
+        Box::leak(Box::new(vixen_effects::framework::EffectDescriptor { render: |_, _| panic!("boom"), ..*real }));
+    sequence.effects.get_mut(&id).unwrap().descriptor = Some(broken);
+    sequence.rerender_effects_where(|_| true);
+    let shared = Arc::new(Mutex::new(sequence));
+    f.core.register_sequence_session(&shared);
+    let args = json!({"sequenceId": shared.lock().playback_id().to_string()});
+    let run = |name: &str| execute(&f.core, name, &args, true).unwrap();
+    let check = |name: &str| {
+        let told = run(name);
+        let failure = &told["renderFailures"][0];
+        assert_eq!((&told["renderFailureCount"], &failure["effect"], &failure["error"]), (&json!(1), &json!("Video"), &json!("boom")), "{name}: {told}");
+        assert_eq!((&failure["effectIds"], &told["mediaFailures"][0]["file"]), (&json!([id.0]), &json!("gone.mp3")));
+    };
+    check("sequence_render");
+    check("sequence_status");
+    assert_eq!(shared.lock().take_problems().len(), 2, "reading them must not take the app's messages");
+    check("sequence_render");
+
+    {
+        let mut s = shared.lock();
+        s.effects.get_mut(&id).unwrap().descriptor = Some(real);
+        s.rerender_effects_where(|_| true);
+        s.set_audio_clip(None);
+    }
+    let told = run("sequence_render");
+    assert!(told.get("renderFailures").is_none() && told.get("mediaFailures").is_none(), "{told}");
+    f.core.studio_display.stop();
+}
 // STUDIO-END dark-video-tests
