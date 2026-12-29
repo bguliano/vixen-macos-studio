@@ -1999,6 +1999,10 @@
   "file": "app/Sources/VixenSetup/Window/SetupModel.swift",
   "hash": "5e554bed8e4a260e"
  },
+ "line:app/Sources/VixenSetup/Window/SetupModel.swift:7141b53b7f8cfc05": {
+  "file": "app/Sources/VixenSetup/Window/SetupModel.swift",
+  "hash": "7141b53b7f8cfc05"
+ },
  "line:app/Sources/VixenSetup/Window/SetupModel.swift:7d79b4f49096c8c0": {
   "file": "app/Sources/VixenSetup/Window/SetupModel.swift",
   "hash": "7d79b4f49096c8c0"
@@ -2018,6 +2022,10 @@
  "line:app/Sources/VixenSetup/Window/SetupModel.swift:be7219624c22a2ee": {
   "file": "app/Sources/VixenSetup/Window/SetupModel.swift",
   "hash": "be7219624c22a2ee"
+ },
+ "line:app/Sources/VixenSetup/Window/SetupModel.swift:df223a0ce83c548c": {
+  "file": "app/Sources/VixenSetup/Window/SetupModel.swift",
+  "hash": "df223a0ce83c548c"
  },
  "line:app/Sources/VixenSetup/Window/SetupPanels.swift:1612ccef16b7dbde": {
   "file": "app/Sources/VixenSetup/Window/SetupPanels.swift",

@@ -12,6 +12,13 @@ struct StudioControllersSection: View {
     @State private var overview = StudioControllerOverview.empty
     @State private var selection: Set<String> = []
 
+    /// What makes the list follow the tree again. The panel alone isn't enough: it is the same for two controllers of one
+    /// type and size, so adding a second one left the first highlighted.
+    private struct FollowKey: Equatable {
+        let panel: SetupControllerPanelState
+        let selectionChanges: Int
+    }
+
     var body: some View {
         HSplitView {
             VStack(alignment: .leading, spacing: StudioMetrics.spacingS) {
@@ -42,7 +49,7 @@ struct StudioControllersSection: View {
             installTestHooks()
         }
         // Follows edits here, in Display, by agents and Undo, and keeps run state and health current.
-        .task(id: model.controllerPanel) {
+        .task(id: FollowKey(panel: model.controllerPanel, selectionChanges: model.studioControllerSelectionChanges)) {
             followTree()
             while !Task.isCancelled {
                 await refresh()
@@ -210,8 +217,12 @@ struct StudioControllersSection: View {
     /// The list shows the controller tree's selection: a controller, or the controller of a selected output.
     private func followTree() {
         let slots = Set(model.controllerSelection.compactMap(Self.slot(ofRow:)))
-        let ids = Set(overview.controllers.filter { slots.contains($0.slot) }.map(\.id))
-        guard overview.loaded, ids != selection else { return }
+        let selected = overview.controllers.filter { slots.contains($0.slot) }
+        // A controller just added isn't in the overview yet. Wait for the refresh that brings it: selecting fewer rows
+        // here would clear the tree's selection too.
+        guard overview.loaded, selected.count == slots.count else { return }
+        let ids = Set(selected.map(\.id))
+        guard ids != selection else { return }
         selection = ids
     }
 

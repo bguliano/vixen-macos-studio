@@ -147,7 +147,9 @@ command, edits are live with Undo, and each change is verified with harness runs
    selection is Display's controller tree selection, every edit is one step on the shared undo history, and moving
    between Display and Controllers keeps the working copy open. Find Elements moves to Display, where the elements
    are selected. MCP `controller_overview`. Harness: `scripts/ui/studio-controllers.json` with
-   `scripts/check_studio_controllers.py`.
+   `scripts/check_studio_controllers.py`. Adding a controller selects only the new one (upstream VIX-4033), also between
+   controllers of one type and size: `scripts/ui/studio-controllers-add.json` with
+   `scripts/check_studio_controllers_add.py`.
 4. **Sequences library**: real modified times, rendered/unsaved/missing-audio badges, "New Sequence from Audio…" by
    dropping an MP3, a context menu (Reveal, Duplicate, Export FSEQ).
    *Done:* the Sequences section's rows carry badges (`StudioSequenceLibrary.swift`, `studio_library.rs`): Unsaved

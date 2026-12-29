@@ -48,6 +48,7 @@ final class SetupModel {
     private(set) var elementCount = 0
     private(set) var primaryElement: String?
     private(set) var controllerRowCount = 0
+    private(set) var studioControllerSelectionChanges = 0 // STUDIO: the Controllers section follows the tree's selection by it
 
     // Elements panel.
     let templates = setupElementTemplates()
@@ -435,6 +436,7 @@ final class SetupModel {
         controllerSelection = selection.ids
         controllerHidden = Set(selection.hidden)
         controllerRowCount = selection.ids.count
+        studioControllerSelectionChanges += 1 // STUDIO: tells the Controllers section
         scheduleControllerRefresh()
         graph.sceneNeeded(fit: true)
     }
