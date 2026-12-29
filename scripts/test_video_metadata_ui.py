@@ -59,7 +59,7 @@ def main():
     finish = [{"action": "closeWindow"}, wait(), {"action": "quit"}]
     observe = lambda name: capture(name) + [hook("effectEditor.cacheProbe", "metadata"), hook("timelineState"), hook("sequencer.state")]
     workflows = {
-        "01-file-selection": start + options(True, "bmp", "png") + open_sequence(sequence)
+        "01-file-selection": start + options(args.app, True, "bmp", "png") + open_sequence(sequence)
             + observe("before")
             + [hook("effectEditor.cacheProbe", "file", str(choices[0])), wait(3)] + observe("mov")
             + [hook("effectEditor.cacheProbe", "quality", "80"), wait(1), hook("effectEditor.cacheProbe", "metadata")]

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import signal
 import subprocess
@@ -33,10 +34,16 @@ def capture(name):
     return [{"action": "dump", "name": name}, {"action": "snapshot", "name": name}]
 
 
-def options(toggle_clear=False, old_type=None, new_type=None):
+def app_menu(app):
+    """The app menu's title. SwiftUI takes it from the bundle's display name."""
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    return info.get("CFBundleDisplayName") or info["CFBundleName"]
+
+
+def options(app, toggle_clear=False, old_type=None, new_type=None):
     # The sequencer and administration each contribute a Tools menu. The global
     # Settings item opens this same Options form from either active window.
-    steps = [{"action": "menu", "path": ["Vixen", "Settings..."]}, wait(),
+    steps = [{"action": "menu", "path": [app_menu(app), "Settings..."]}, wait(),
              {"action": "focus", "window": "Options"}]
     if toggle_clear:
         # The grouped SwiftUI form's text is not the switch's press target.
@@ -158,14 +165,14 @@ def main():
     start = [{"action": "window", "id": "administration"}, wait(2)]
     finish = [{"action": "closeWindow"}, wait(), {"action": "quit"}]
     workflows = {
-        "01-retain-png": start + options(True, "bmp", "png") + open_sequence(sequence) + capture("rendered") + finish,
+        "01-retain-png": start + options(args.app, True, "bmp", "png") + open_sequence(sequence) + capture("rendered") + finish,
         "02-reopen-png": start + open_sequence(sequence) + capture("rendered") + finish,
         "03-selected-rerender-bmp": start + open_sequence(sequence) + capture("before")
-            + options(False, "png", "bmp") + [{"action": "focus", "window": "Video Cache"}, hook("sequencer.activate", "Video Cache")]
+            + options(args.app, False, "png", "bmp") + [{"action": "focus", "window": "Video Cache"}, hook("sequencer.activate", "Video Cache")]
             + [hook("effectEditor.cacheProbe", "render")] + capture("pending") + [wait(3)]
             + [hook("timelineState")] + capture("rendered") + [hook("effectEditor.cacheProbe"), hook("sequencer.state"),
                {"action": "menu", "path": ["Sequence", "Save"]}, wait(), hook("sequencer.state")] + finish,
-        "04-clear-on-close": start + open_sequence(sequence) + capture("rendered") + options(True)
+        "04-clear-on-close": start + open_sequence(sequence) + capture("rendered") + options(args.app, True)
             + [{"action": "focus", "window": "Video Cache"}, hook("sequencer.state")] + finish,
     }
     if args.codec_smoke:

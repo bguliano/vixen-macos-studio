@@ -540,6 +540,11 @@ private final class Runner {
         request.usesLanguageCorrection = false
         recognize(request, in: image) // STUDIO: keeps Vision's error for the step's detail
         let wanted = normalize(text)
+        // Vision finds no text at all in the occasional readable picture, always the same ones, but reads an enlarged copy.
+        for scale in [2, 1.75, 3] where request.results?.isEmpty ?? true {
+            guard let larger = enlarged(image, by: scale) else { break }
+            try? VNImageRequestHandler(cgImage: larger, options: [:]).perform([request])
+        }
         var hits: [NSPoint] = []
         for obs in request.results ?? [] {
             guard let candidate = obs.topCandidates(1).first else { continue }
@@ -562,6 +567,16 @@ private final class Runner {
         // Top of the window first, then left to right: reading order.
         hits.sort { abs($0.y - $1.y) > 4 ? $0.y > $1.y : $0.x < $1.x }
         return occurrence < hits.count ? hits[occurrence] : nil
+    }
+
+    func enlarged(_ image: CGImage, by scale: Double) -> CGImage? {
+        let (width, height) = (Int(Double(image.width) * scale), Int(Double(image.height) * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     func normalize(_ s: String) -> String {
