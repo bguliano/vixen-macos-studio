@@ -202,6 +202,28 @@ mod tests {
         assert_lit(&sequence, id); // Bundled software fallback survives metadata refresh.
     }
 
+    /// VIX-4075: Undo and Redo reuse the copies Vixen holds.
+    #[test]
+    fn undo_and_redo_of_a_file_change_render_after_the_originals_are_deleted() {
+        let f = Fixture::new();
+        let (mut sequence, id) = f.sequence(500);
+        f.choose(&mut sequence, id, "a.mov");
+        sequence.wait_for_renders();
+        f.choose(&mut sequence, id, "b.mov");
+        sequence.wait_for_renders();
+        std::fs::remove_dir_all(f.root.join("inputs")).unwrap();
+        assert_eq!(sequence.undo(1), 1);
+        sequence.wait_for_renders();
+        assert_eq!(sequence.effect(id).unwrap().node.params.string("FileName"), "a.mov");
+        assert_eq!(metadata(&sequence, id), (3.0, 160, 90, 50));
+        assert_lit(&sequence, id);
+        assert_eq!(sequence.redo(1), 1);
+        sequence.wait_for_renders();
+        assert_eq!(sequence.effect(id).unwrap().node.params.string("FileName"), "b.mov");
+        assert_eq!(metadata(&sequence, id), (1.0, 160, 90, 50));
+        assert_lit(&sequence, id);
+    }
+
     #[test]
     fn choosing_first_existing_file_updates_other_selected_videos_in_one_undo_step() {
         let f = Fixture::new();

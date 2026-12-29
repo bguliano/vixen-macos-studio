@@ -1794,6 +1794,80 @@ mod tests {
         let _ = (id, &mut f);
     }
 
+    /// VIX-4075's `VideoFileNameConversionTests`, against the rule every media effect shares here.
+    struct VideoFolders { root: std::path::PathBuf, module_data: std::path::PathBuf }
+    impl VideoFolders {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("VIX-4075-{}", Uuid::new_v4()));
+            let module_data = root.join("ModuleData");
+            std::fs::create_dir_all(module_data.join("Video")).unwrap();
+            std::fs::create_dir_all(root.join("Source")).unwrap();
+            Self { root, module_data }
+        }
+        fn write(&self, path: &str, content: &str) -> String {
+            let path = self.root.join(path);
+            std::fs::write(&path, content).unwrap();
+            path.to_string_lossy().into_owned()
+        }
+        fn convert(&self, path: &str) -> String {
+            let desc = descriptor("Video");
+            adopted_path(desc, desc.params.iter().find(|d| d.name == "FileName").unwrap(), path, Some(&self.module_data))
+        }
+        fn kept(&self) -> Vec<(String, String)> {
+            let mut files: Vec<_> = std::fs::read_dir(self.module_data.join("Video")).unwrap().map(|e| e.unwrap())
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())).collect();
+            files.sort();
+            files
+        }
+    }
+    impl Drop for VideoFolders {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn a_bare_video_name_is_kept_without_copying() {
+        let f = VideoFolders::new();
+        assert_eq!(f.convert("clip.mp4"), "clip.mp4");
+        assert!(f.kept().is_empty());
+    }
+
+    #[test]
+    fn a_video_outside_the_module_folder_is_copied_and_named() {
+        let f = VideoFolders::new();
+        let source = f.write("Source/clip.mp4", "source");
+        assert_eq!(f.convert(&source), "clip.mp4");
+        assert_eq!(f.kept(), [("clip.mp4".to_string(), "source".to_string())]);
+    }
+
+    #[test]
+    fn a_video_inside_the_module_folder_is_named_without_copying() {
+        let f = VideoFolders::new();
+        let existing = f.write("ModuleData/Video/clip.mp4", "existing");
+        assert_eq!(f.convert(&existing), "clip.mp4");
+        assert_eq!(f.kept(), [("clip.mp4".to_string(), "existing".to_string())]);
+    }
+
+    #[test]
+    fn an_empty_video_name_stays_empty() {
+        let f = VideoFolders::new();
+        assert_eq!(f.convert(""), "");
+        assert!(f.kept().is_empty());
+    }
+
+    #[test]
+    fn stored_video_names_convert_to_themselves_after_the_originals_are_deleted() {
+        let f = VideoFolders::new();
+        let (first, second) = (f.write("Source/first.mp4", "first"), f.write("Source/second.mp4", "second"));
+        let (original, changed) = (f.convert(&first), f.convert(&second));
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+        assert_eq!(f.convert(&original), "first.mp4");
+        assert_eq!(f.convert(&changed), "second.mp4");
+        assert_eq!(f.kept(), [("first.mp4".to_string(), "first".to_string()), ("second.mp4".to_string(), "second".to_string())]);
+    }
+
     /// A chain of groups `depth` levels deep, ending in one element, with the target at its top.
     fn chain(tree: &mut ElementTree, name: &str, depth: usize) -> Uuid {
         let mut below = tree.add_element(&format!("{name} leaf"));
