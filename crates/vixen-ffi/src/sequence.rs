@@ -135,6 +135,21 @@ impl SequencerSession {
         self.session.lock().take_problems()
     }
 
+    /// The message for each video whose conversion produced no frames, since the last call.
+    pub fn take_video_failures(&self) -> Vec<String> {
+        let failures = self.session.lock().take_video_failures();
+        failures
+            .into_iter()
+            .map(|failure| {
+                format!(
+                    "The Video effect could not create any '{}' frames for {}, so it will not render.\n\nCheck that the video plays in another app and that this Mac has free disk space, then render the effect again.",
+                    failure.file_type,
+                    failure.video.display()
+                )
+            })
+            .collect()
+    }
+
     /// Starts rendering whatever has changed. Edits don't start it, so a drag can make many changes first.
     pub fn render_changes(&self) {
         self.session.lock().render_all_dirty();

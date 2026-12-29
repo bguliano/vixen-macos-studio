@@ -87,6 +87,7 @@ impl VideoCache {
             live: Mutex::new(HashSet::new()),
             known: Mutex::new(HashSet::new()),
             sizes: Mutex::new(HashMap::new()),
+            failures: Mutex::new(Vec::new()),
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.shutting_down {
@@ -185,8 +186,19 @@ pub struct CacheSession {
     live: Mutex<HashSet<Uuid>>,
     known: Mutex<HashSet<Uuid>>,
     sizes: Mutex<HashMap<Uuid, u64>>,
+    failures: Mutex<Vec<CacheFailure>>,
+}
+/// A conversion that produced no frames, so its effect stays dark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheFailure {
+    pub video: PathBuf,
+    pub file_type: String,
 }
 impl CacheSession {
+    /// The conversions that failed since the last call.
+    pub fn take_failures(&self) -> Vec<CacheFailure> {
+        std::mem::take(&mut *self.failures.lock().unwrap_or_else(|e| e.into_inner()))
+    }
     pub fn set_live_effects(&self, ids: impl IntoIterator<Item = Uuid>) {
         let ids: HashSet<Uuid> = ids.into_iter().collect();
         self.known.lock().unwrap_or_else(|e| e.into_inner()).extend(ids.iter().copied());
@@ -195,7 +207,31 @@ impl CacheSession {
     pub fn frames(&self, instance: Uuid, path: &Path, request: &VideoRequest, variant: &str, cancel: &AtomicBool) -> Option<Arc<CachedFrames>> {
         self.frames_with(instance, path, request, variant, cancel, |sink| video_frames_to_resettable(path, request, cancel, sink))
     }
+    /// Upstream VIX-4072: a conversion that leaves no frames is reported, not passed over in silence. Nothing empty is
+    /// published, so the next render converts again. A cancelled render or a closed sequence isn't a failure.
     fn frames_with(
+        &self,
+        instance: Uuid,
+        path: &Path,
+        request: &VideoRequest,
+        variant: &str,
+        cancel: &AtomicBool,
+        decode: impl FnOnce(&mut dyn FnMut(FrameEvent<'_>) -> bool) -> Option<usize>,
+    ) -> Option<Arc<CachedFrames>> {
+        let frames = self.read_or_convert(instance, path, request, variant, cancel, decode);
+        if frames.is_none() && !self.closed.load(Ordering::Acquire) && !cancel.load(Ordering::Relaxed) {
+            let failure = CacheFailure {
+                video: path.to_path_buf(),
+                file_type: self.cache.options().file_type,
+            };
+            let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+            if !failures.contains(&failure) {
+                failures.push(failure);
+            }
+        }
+        frames
+    }
+    fn read_or_convert(
         &self,
         instance: Uuid,
         path: &Path,
@@ -208,12 +244,12 @@ impl CacheSession {
             return None;
         }
         let options = self.cache.options();
-        let extension = options.file_type.to_ascii_lowercase();
-        let extension = extension.as_str();
-        // The native picker offers BMP/PNG and preserves a legacy third value.
-        // Honor other already-enabled image encoders (e.g. JPG/GIF/ICO), without
-        // rewriting the setting or accepting path-like/unknown extensions.
-        let format = image::ImageFormat::from_extension(extension).filter(image::ImageFormat::writing_enabled)?;
+        // `VideoEffectCacheFileTypes`: the option is normalized before it gets here, so nothing else can arrive.
+        let (extension, format) = match options.file_type.as_str() {
+            "bmp" => ("bmp", image::ImageFormat::Bmp),
+            "png" => ("png", image::ImageFormat::Png),
+            _ => return None,
+        };
         let identity = identity(path, request, variant, &options.file_type)?;
         let key = hash(&identity);
         let lock = {
@@ -555,12 +591,7 @@ fn identity(path: &Path, request: &VideoRequest, variant: &str, file_type: &str)
     )
 }
 fn write_frame(path: &Path, frame: &Frame, format: image::ImageFormat) -> Option<()> {
-    if format == image::ImageFormat::Jpeg {
-        let rgb: Vec<u8> = frame.rgba.chunks_exact(4).flat_map(|pixel| pixel[..3].iter().copied()).collect();
-        image::save_buffer_with_format(path, &rgb, frame.width as u32, frame.height as u32, image::ColorType::Rgb8, format).ok()
-    } else {
-        image::save_buffer_with_format(path, &frame.rgba, frame.width as u32, frame.height as u32, image::ColorType::Rgba8, format).ok()
-    }
+    image::save_buffer_with_format(path, &frame.rgba, frame.width as u32, frame.height as u32, image::ColorType::Rgba8, format).ok()
 }
 fn read_manifest(root: &Path, identity: &str, extension: &str, request: &VideoRequest) -> Option<Manifest> {
     if !owned_dir(root) || !regular(&root.join("manifest.json"), 65_536) {

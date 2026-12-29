@@ -154,6 +154,7 @@ pub struct SequenceSession {
     pub counters: Arc<RenderCounters>,
     effect_defaults: Option<Arc<Mutex<vixen_io::effect_defaults::EffectDefaultsStore>>>,
     problems: Arc<Mutex<Vec<String>>>,
+    video_failures: Vec<vixen_video::cache::CacheFailure>,
     /// Set to abandon renders in progress when the session closes.
     cancel: Arc<AtomicBool>,
     /// See [`UndoAction::RowsRestored`].
@@ -305,6 +306,7 @@ impl SequenceSession {
             counters,
             effect_defaults: None,
             problems,
+            video_failures: Vec::new(),
             cancel,
             rows_restored: Vec::new(),
             studio_agent_flash: Default::default(), // STUDIO: R39
@@ -982,6 +984,13 @@ impl SequenceSession {
     /// Applies finished renders, returning how many took effect. Called from the UI's refresh and by playback.
     pub fn apply_finished_renders(&mut self) -> usize {
         let finished = std::mem::take(&mut *self.results.lock());
+        for failure in self.shared.video_cache.iter().flat_map(|cache| cache.take_failures()) {
+            let message = format!("No '{}' frames were produced for {}.", failure.file_type, failure.video.display());
+            crate::logging::error("VixenModules.Effect.Video.Video", &message, None);
+            if !self.video_failures.contains(&failure) {
+                self.video_failures.push(failure);
+            }
+        }
         if finished.is_empty() {
             return 0;
         }
@@ -1082,6 +1091,12 @@ impl SequenceSession {
     /// The editor closed it (`close_video_cache`): its render worker has stopped for good.
     pub fn is_closed(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Videos whose conversion produced no frames, since the last call. Kept apart from the problems, which stop a scheduled show:
+    /// a dark video doesn't.
+    pub fn take_video_failures(&mut self) -> Vec<vixen_video::cache::CacheFailure> {
+        std::mem::take(&mut self.video_failures)
     }
 
     /// Messages about effects that failed to render, and media that failed to load.

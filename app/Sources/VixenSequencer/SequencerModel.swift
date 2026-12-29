@@ -57,6 +57,7 @@ final class SequencerModel: OpenEditor {
     @ObservationIgnored private var frameTask: Task<Void, Never>?
     @ObservationIgnored private var keyMonitor: Any?
     @ObservationIgnored private var closing = false
+    @ObservationIgnored private var tellingVideoFailure = false
     /// The close prompt or silent save in progress, so a second request to close doesn't stack another on the same window.
     @ObservationIgnored private var closeAnswer: Task<Void, Never>?
     @ObservationIgnored private var saving = false
@@ -480,11 +481,25 @@ final class SequencerModel: OpenEditor {
                 if result.transportActive {
                     self.startFrameTaskIfNeeded()
                 }
+                self.tellVideoFailures()
                 if result.autoSaveDue {
                     // `AutoSaveEventProcessor`: a never-saved sequence raises the save panel (KEEP F15).
                     _ = await self.save(forcePanel: false)
                 }
             }
+        }
+    }
+
+    /// "Video Conversion Produced No Frames" (VIX-4072). One alert at a time, so dragging a slider can't stack them. Polling goes on
+    /// underneath.
+    private func tellVideoFailures() {
+        guard !tellingVideoFailure, let messages = session?.takeVideoFailures(), !messages.isEmpty else { return }
+        tellingVideoFailure = true
+        Task { [weak self] in
+            for message in messages {
+                await SequencerAlerts.tell(title: "Video Conversion Produced No Frames", message: message, style: .error, window: self?.window)
+            }
+            self?.tellingVideoFailure = false
         }
     }
 

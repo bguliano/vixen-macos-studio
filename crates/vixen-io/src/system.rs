@@ -19,7 +19,7 @@ use uuid::{uuid, Uuid};
 use vixen_core::element::{
     property_ids, ElementColorType, ElementTree, NodeId, Orientation, PropertyData, PropertyInstance,
 };
-use vixen_core::Color;
+use vixen_core::{video_cache_types, Color};
 use vixen_xml::{XElement, XNode};
 
 /// `ObjectVersion.SystemConfig`.
@@ -108,7 +108,10 @@ pub struct SystemData {
     /// Milliseconds.
     pub default_update_interval: i32,
     pub clear_effect_cache_on_exit: bool,
+    /// Always one of `video_cache_types::SUPPORTED` once loaded. A save normalizes it too.
     pub video_effect_cache_file_type: String,
+    /// The file's cache file type when it isn't one Vixen supports, for the log.
+    pub unsupported_video_effect_cache_file_type: Option<String>,
     /// `Channels`, in file order. A node's name and its element's name can differ.
     pub channels: Vec<Channel>,
     /// The nodes, with properties resolved from the module store and colour sets from `ColorStaticData`.
@@ -134,7 +137,8 @@ impl Default for SystemData {
             allow_filter_evaluation: true,
             default_update_interval: DEFAULT_UPDATE_INTERVAL,
             clear_effect_cache_on_exit: true,
-            video_effect_cache_file_type: "bmp".to_string(),
+            video_effect_cache_file_type: video_cache_types::DEFAULT.to_string(),
+            unsupported_video_effect_cache_file_type: None,
             channels: Vec::new(),
             tree: ElementTree::new(),
             controllers: Vec::new(),
@@ -308,6 +312,15 @@ pub(crate) fn system_from_xml(mut root: XElement, store: ModuleStore) -> Result<
         tree.roots = roots;
     }
 
+    // `ReadVideoEffectOptions`. The element is repaired in place, or the residue would write the old value back at save.
+    let stored_cache_file_type = root.child("VideoEffectCacheFileType").map(|e| e.text()).unwrap_or_default();
+    let cache_file_type = video_cache_types::normalize(&stored_cache_file_type);
+    if let Some(element) = root.child_mut("VideoEffectCacheFileType") {
+        if stored_cache_file_type != cache_file_type {
+            element.children = vec![XNode::Text(cache_file_type.to_string())];
+        }
+    }
+
     let mut data = SystemData {
         version,
         source_version,
@@ -322,9 +335,10 @@ pub(crate) fn system_from_xml(mut root: XElement, store: ModuleStore) -> Result<
         clear_effect_cache_on_exit: child_value(&root, "ClearEffectCacheOnExit")
             .and_then(|t| parse_bool(&t))
             .unwrap_or(true),
-        video_effect_cache_file_type: root
-            .child("VideoEffectCacheFileType")
-            .map_or_else(|| "bmp".to_string(), |e| e.text()),
+        video_effect_cache_file_type: cache_file_type.to_string(),
+        unsupported_video_effect_cache_file_type: (!stored_cache_file_type.trim().is_empty()
+            && !video_cache_types::is_supported(&stored_cache_file_type))
+        .then_some(stored_cache_file_type),
         channels: read_channels(&root),
         tree,
         controllers: read_controllers(&root),
@@ -556,7 +570,7 @@ fn encode_config(data: &SystemData) -> XElement {
     root.push(XElement::with_text("", "AllowFilterEvaluation", format_bool(data.allow_filter_evaluation)));
     root.push(XElement::with_text("", "DefaultUpdateInterval", data.default_update_interval.to_string()));
     root.push(XElement::with_text("", "ClearEffectCacheOnExit", format_bool(data.clear_effect_cache_on_exit)));
-    root.push(XElement::with_text("", "VideoEffectCacheFileType", data.video_effect_cache_file_type.as_str()));
+    root.push(XElement::with_text("", "VideoEffectCacheFileType", video_cache_types::normalize(&data.video_effect_cache_file_type)));
 
     let mut channels = XElement::new("", "Channels");
     for c in &data.channels {
@@ -1108,6 +1122,35 @@ mod tests {
             let top: Vec<Uuid> = saved.child("Nodes").unwrap().elements().filter_map(|n| attr_guid(n, "id")).collect();
             assert_eq!(top, order.map(id));
         }
+    }
+
+    #[test]
+    fn the_video_cache_file_type_loads_as_a_supported_type_and_saves_repaired() {
+        // `XmlSystemConfigVideoEffectOptionsTests`.
+        const ELEMENT: &str = "<VideoEffectCacheFileType>png</VideoEffectCacheFileType>";
+        for (stored, expected, unsupported) in [
+            (None, "bmp", None),
+            (Some(""), "bmp", None),
+            (Some("png"), "png", None),
+            (Some("PNG"), "png", None),
+            (Some("jpg"), "bmp", Some("jpg")),
+        ] {
+            let element = stored.map_or(String::new(), |s| format!("<VideoEffectCacheFileType>{s}</VideoEffectCacheFileType>"));
+            assert!(CONFIG.contains(ELEMENT));
+            let d = system_from_xml(XElement::parse(&CONFIG.replace(ELEMENT, &element)).unwrap(), store()).unwrap();
+            assert_eq!(d.video_effect_cache_file_type, expected, "{stored:?}");
+            assert_eq!(d.unsupported_video_effect_cache_file_type.as_deref(), unsupported, "{stored:?}");
+            if stored.is_some() {
+                assert_eq!(system_config_xml(&d).child("VideoEffectCacheFileType").unwrap().text(), expected, "{stored:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blank_video_cache_file_type_saves_as_bmp() {
+        let mut d = load();
+        d.video_effect_cache_file_type = String::new();
+        assert_eq!(system_config_xml(&d).child("VideoEffectCacheFileType").unwrap().text(), "bmp");
     }
 
     #[test]

@@ -53,3 +53,7 @@ mtimes, and clear-on-close leaves only the ownership marker. The separate
 actual duration and Quality refresh lifecycle on this same executable.
 
 The fixture serializes the sequence before copying its generated video, preventing cache prewarming. Its stored Video Length is therefore initially zero; **Video Length lifecycle correctness is a separate audit, not covered or claimed by this cache result**. No original show, audio output, device, foreground activation, external network or paid API was used.
+
+## December 2026: upstream VIX-4072
+
+The cache now writes only BMP and PNG. A stored blank or unsupported type (JPG, GIF, ICO and so on) loads and saves as `bmp`, as upstream, so the notes above about legacy image encoders describe the earlier behaviour. A conversion that produces no frames is logged and shown in the sequence editor instead of leaving the effect dark in silence.

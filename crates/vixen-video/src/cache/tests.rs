@@ -408,21 +408,55 @@ fn decoder_retry_resets_only_partial_staging_frames_before_atomic_publish() {
 }
 
 #[test]
-fn legacy_stored_image_types_use_available_encoders_without_rewriting_the_choice() {
-    for format in ["jpg", "GIF", "ico"] {
+fn only_bmp_and_png_are_written() {
+    for format in ["jpg", "GIF", "ico", ""] {
         let f = Fixture::new(false, format);
         let id = Uuid::new_v4();
         let lease = f.lease(id);
-        let frames = lease
+        assert!(lease
             .session()
-            .frames_with(id, &f.source, &f.request, "variant", &AtomicBool::new(false), fake)
-            .unwrap_or_else(|| panic!("could not encode stored {format}"));
-        assert_eq!(f.cache.options().file_type, format);
-        assert_eq!(frames.frame(0).unwrap().width, 8);
-        let first = frames.directory.join(format!("00000000.{}", format.to_ascii_lowercase()));
-        assert_eq!(
-            image::guess_format(&std::fs::read(first).unwrap()).unwrap(),
-            image::ImageFormat::from_extension(format).unwrap()
-        );
+            .frames_with(id, &f.source, &f.request, "variant", &AtomicBool::new(false), missing)
+            .is_none());
+        assert!(f.folders().is_empty());
     }
+}
+
+#[test]
+fn a_conversion_with_no_frames_is_reported_once_and_converts_again_next_time() {
+    let f = Fixture::new(false, "png");
+    let id = Uuid::new_v4();
+    let lease = f.lease(id);
+    let convert = |decode: fn(&mut dyn FnMut(FrameEvent<'_>) -> bool) -> Option<usize>, cancel: bool| {
+        lease.session().frames_with(id, &f.source, &f.request, "variant", &AtomicBool::new(cancel), decode)
+    };
+    assert!(convert(|_| Some(0), false).is_none());
+    assert!(convert(|_| None, false).is_none());
+    assert!(f.folders().is_empty(), "nothing empty is left to be taken for a finished cache");
+    let failure = CacheFailure {
+        video: f.source.clone(),
+        file_type: "png".into(),
+    };
+    assert_eq!(lease.session().take_failures(), [failure]);
+    assert!(convert(|_| None, true).is_none());
+    assert!(lease.session().take_failures().is_empty(), "a cancelled render isn't a failure");
+    assert_eq!(convert(fake, false).unwrap().len(), 4);
+    assert!(lease.session().take_failures().is_empty());
+    lease.close();
+    assert!(convert(fake, false).is_none());
+    assert!(lease.session().take_failures().is_empty(), "nor is a closed sequence");
+}
+
+#[test]
+fn a_cache_folder_left_without_its_frames_is_converted_again() {
+    let f = Fixture::new(false, "bmp");
+    let id = Uuid::new_v4();
+    let lease = f.lease(id);
+    drop(f.build(&lease, id));
+    let folder = f.folders().pop().unwrap();
+    for index in 0..4 {
+        std::fs::remove_file(folder.join(format!("{index:08}.bmp"))).unwrap();
+    }
+    assert_eq!(f.build(&lease, id).len(), 4);
+    assert!(folder.join("00000003.bmp").is_file());
+    assert!(lease.session().take_failures().is_empty());
 }

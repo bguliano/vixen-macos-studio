@@ -15,6 +15,7 @@ pub mod layer;
 pub mod marks;
 pub mod time;
 pub mod value;
+pub mod video_cache_types;
 
 pub use color::{Color, Hsv, Rgb, Xyz};
 pub use curve::Curve;

@@ -51,8 +51,8 @@ struct OptionsForm: View {
             }
             Section("Video Effect Cache") {
                 Picker("Cache File Type:", selection: Binding(get: { current.videoEffectCacheFileType }, set: { change(\.videoEffectCacheFileType, $0) })) {
-                    // A value from the file that isn't one of the two stays on offer, so it survives.
-                    ForEach(fileTypes(including: current.videoEffectCacheFileType), id: \.self) { type in
+                    // Loading the profile turns anything else into bmp, as upstream (VIX-4072).
+                    ForEach(["bmp", "png"], id: \.self) { type in
                         Text(type).tag(type)
                     }
                 }
@@ -67,10 +67,6 @@ struct OptionsForm: View {
         .formStyle(.grouped)
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func fileTypes(including stored: String) -> [String] {
-        ["bmp", "png"].contains(stored) ? ["bmp", "png"] : ["bmp", "png", stored]
     }
 
     private func change<Value>(_ member: WritableKeyPath<OptionsRecord, Value>, _ value: Value) {

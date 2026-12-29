@@ -208,3 +208,27 @@ fn completed_cache_metadata_refreshes_the_editor_without_dirtying_or_undo() {
     assert!(!reopened.is_modified());
     assert!(!reopened.undo_stack().can_undo());
 }
+
+#[test]
+fn a_video_that_converts_to_no_frames_is_reported_without_stopping_a_show() {
+    let f = Fixture::new();
+    f.options(false, "GIF");
+    assert_eq!(f.core.options().video_effect_cache_file_type, "bmp", "an unsupported type becomes the default");
+    let (mut sequence, id) = f.sequence();
+    assert!(sequence.take_video_failures().is_empty());
+
+    // The cache folder can't be made where a file is.
+    let blocked = f.root.join("blocked");
+    std::fs::write(&blocked, b"a file").unwrap();
+    let lease = VideoCache::new(blocked, CacheOptions::default()).session();
+    lease.set_live_effects([sequence.effect(id).unwrap().node.instance_id]);
+    sequence.shared.video_cache = Some(lease.session().clone());
+    sequence.rerender_effects_where(|_| true);
+    sequence.wait_for_renders();
+    let failures = sequence.take_video_failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].file_type, "bmp");
+    assert!(failures[0].video.ends_with("Video/clip.mov"));
+    assert!(sequence.take_video_failures().is_empty());
+    assert!(sequence.take_problems().is_empty(), "the scheduler refuses a sequence with problems");
+}

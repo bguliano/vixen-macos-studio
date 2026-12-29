@@ -137,6 +137,14 @@ pub fn ensure_built_in_element_tags(system: &mut SystemData) {
     }
 }
 
+/// `ReadVideoEffectOptions`' warning. The value itself was replaced when the file was read.
+pub(crate) fn warn_about_video_cache_file_type(system: &mut SystemData) {
+    if let Some(stored) = system.unsupported_video_effect_cache_file_type.take() {
+        let default = vixen_core::video_cache_types::DEFAULT;
+        logging::warn(SYSTEM_LOGGER, &format!("Unsupported Video effect cache file type '{stored}' in system config; using '{default}'."));
+    }
+}
+
 /// `CleanUpOrphanedPreviewModuleData` and `CleanUpOrphanedElementTagAssignments`. In memory: a later save writes the result.
 pub fn cleanup_orphans(system: &mut SystemData) {
     let orphans: Vec<Uuid> = system
@@ -234,6 +242,7 @@ impl AppCore {
 
         progress.report(30, "Loading system config");
         let mut system = load_system_with(&paths, || progress.report(50, "Module config loaded"))?;
+        warn_about_video_cache_file_type(&mut system);
         progress.report(70, "System config loaded");
         ensure_built_in_element_tags(&mut system);
         cleanup_orphans(&mut system);
@@ -395,6 +404,7 @@ impl AppCore {
         let was_open = self.execution().is_open();
         self.execution().close();
         let mut system = vixen_io::load_system(&self.paths)?;
+        warn_about_video_cache_file_type(&mut system);
         ensure_built_in_element_tags(&mut system);
         cleanup_orphans(&mut system);
         {
@@ -454,9 +464,10 @@ impl AppCore {
             vixen_io::save_audio_preferences(&preferences, &dir)?;
             self.playback.set_audio_latency_ms(options.audio_latency_ms);
         }
+        let file_type = vixen_core::video_cache_types::normalize(&options.video_effect_cache_file_type);
         let same = options.update_interval_ms == current.update_interval_ms
             && options.clear_effect_cache_on_exit == current.clear_effect_cache_on_exit
-            && options.video_effect_cache_file_type == current.video_effect_cache_file_type;
+            && file_type == current.video_effect_cache_file_type;
         if same {
             return Ok(());
         }
@@ -464,9 +475,9 @@ impl AppCore {
             let mut system = self.system.write();
             system.default_update_interval = options.update_interval_ms;
             system.clear_effect_cache_on_exit = options.clear_effect_cache_on_exit;
-            system.video_effect_cache_file_type = options.video_effect_cache_file_type.clone();
+            system.video_effect_cache_file_type = file_type.to_string();
         }
-        self.video_cache.set_options(vixen_video::cache::CacheOptions { clear_on_exit: options.clear_effect_cache_on_exit, file_type: options.video_effect_cache_file_type.clone() });
+        self.video_cache.set_options(vixen_video::cache::CacheOptions { clear_on_exit: options.clear_effect_cache_on_exit, file_type: file_type.to_string() });
         self.playback.set_update_interval(options.update_interval_ms);
         self.options_changed.store(true, Ordering::Relaxed);
         Ok(())
