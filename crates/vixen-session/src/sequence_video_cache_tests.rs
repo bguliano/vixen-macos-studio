@@ -232,3 +232,59 @@ fn a_video_that_converts_to_no_frames_is_reported_without_stopping_a_show() {
     assert!(sequence.take_video_failures().is_empty());
     assert!(sequence.take_problems().is_empty(), "the scheduler refuses a sequence with problems");
 }
+
+// STUDIO-BEGIN dark-video-tests: the MCP tools report a dark video and leave the editor's alert its list (B203)
+#[test]
+fn agents_hear_about_a_dark_video_and_the_editors_alert_still_does() {
+    use crate::studio_sequence::execute;
+    use serde_json::json;
+    let f = Fixture::new();
+    let (sequence, id) = f.sequence();
+    let shared = Arc::new(Mutex::new(sequence));
+    f.core.register_sequence_session(&shared);
+    let args = json!({"sequenceId": shared.lock().playback_id().to_string()});
+    let run = |name: &str| execute(&f.core, name, &args, true).unwrap();
+    assert!(run("sequence_render").get("videoFailures").is_none() && run("sequence_status").get("videoFailureCount").is_none());
+
+    // The cache folder can't be made where a file is.
+    let blocked = f.root.join("blocked");
+    std::fs::write(&blocked, b"a file").unwrap();
+    let lease = VideoCache::new(blocked, CacheOptions::default()).session();
+    let working = {
+        let mut s = shared.lock();
+        lease.set_live_effects([s.effect(id).unwrap().node.instance_id]);
+        let working = s.shared.video_cache.replace(lease.session().clone());
+        s.rerender_effects_where(|_| true);
+        working
+    };
+    for name in ["sequence_render", "sequence_render", "sequence_status"] {
+        let told = run(name);
+        let failure = &told["videoFailures"][0];
+        assert_eq!((&told["videoFailureCount"], &failure["video"], &failure["reason"]), (&json!(1), &json!("clip.mov"), &json!("noFrames")), "{name}: {told}");
+        assert_eq!(failure["effectIds"], json!([id.0]));
+    }
+    assert_eq!(shared.lock().take_video_failures().len(), 1, "reading it must not take the alert's message");
+    assert_eq!(run("sequence_render")["videoFailureCount"], 1, "nor may the alert take the agent's");
+
+    // A video that can't be read never gets as far as a conversion.
+    let video = f.core.paths.module_data_dir().join("Video/clip.mov");
+    let good = std::fs::read(&video).unwrap();
+    std::fs::write(&video, b"not a movie").unwrap();
+    let quality = |value| shared.lock().set_param(id, "VideoQuality", ParamValue::Int(value));
+    quality(0);
+    assert_eq!(run("sequence_render")["videoFailures"][0]["reason"], "unreadable");
+    // A saved effect has its video's details already, so nothing asks for them again: the render itself finds out.
+    quality(50);
+    assert_eq!(run("sequence_render")["videoFailures"][0]["reason"], "unreadable");
+    std::fs::remove_file(&video).unwrap();
+    shared.lock().rerender_effects_where(|_| true);
+    assert_eq!(run("sequence_render")["videoFailures"][0]["reason"], "unreadable");
+
+    // Fixed and rendered again, it's no longer reported.
+    std::fs::write(&video, good).unwrap();
+    shared.lock().shared.video_cache = working;
+    shared.lock().rerender_effects_where(|_| true);
+    assert!(run("sequence_render").get("videoFailures").is_none());
+    f.core.studio_display.stop();
+}
+// STUDIO-END dark-video-tests

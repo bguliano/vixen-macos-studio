@@ -70,6 +70,8 @@ pub mod seq_palette;
 mod passages;
 #[path = "studio_unlit.rs"]
 mod unlit;
+#[path = "studio_video_failures.rs"]
+pub(crate) mod video_failures;
 #[path = "studio_layers_report.rs"]
 mod layers_report;
 
@@ -672,7 +674,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
     if is_long_output(name) {
         let in_use = core.studio_display.begin_output(session_id);
         drop(gate);
-        let result = output_turn(core).and_then(|_turn| long_output(core, &shared, name, a));
+        let result = output_turn(core).and_then(|_turn| long_output(core, &shared, name, a)).map(|v| video_failures::warn(&shared.lock(), v));
         // The sequence goes before its mark, so a close never counts this as a window.
         drop(shared);
         drop(in_use);
@@ -735,7 +737,7 @@ fn execute_inner<'a>(core: &'a AppCore, name: &str, a: &Value, agent: bool, mut 
             fields.insert("undo".into(), json!(s.undo_stack().undo_descriptions()));
             fields.insert("redo".into(), json!(s.undo_stack().redo_descriptions()));
             fields.extend(window_chrome::window_chrome(&s, &core.paths.media_dir()).json_fields());
-            status
+            video_failures::warn(&s, status)
         }
         "sequence_effects" => {
             json!({"effects":s.effects().take(10000).map(|e|json!({"id":e.id.0,"typeId":e.node.type_id.to_string(),"startMs":e.node.start.total_ms(),"durationMs":e.node.time_span.total_ms(),"targets":e.node.targets.iter().map(|(id,_)|id.to_string()).collect::<Vec<_>>(),"label":studio_access_label(e)})).collect::<Vec<_>>(),"total":s.effect_count()})
@@ -2226,7 +2228,7 @@ pub fn tools() -> Vec<Value> {
     entries.extend(port_sequence::tools());
     entries.extend(crate::studio_row_height::tools());
     entries.extend(crate::studio_effects_library::tools());
-    entries.into_iter().map(|(name,description,properties,required,read_only)|(name,unlit::described(name,description),properties,required,read_only)).map(|(name,description,properties,required,read_only)|json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":matches!(name,"effect_delete"|"effects_batch"|"section_rebuild"|"sequence_version_restore"|"marks_collection_delete"|"motif_delete"|"sequence_clear"|"sequence_close"|"layer_delete"|"sequence_save"|"sequence_export_fseq"|"library_discard"|"library_export_fseq"|"preview_frame"|"preview_video"|"preview_sheet"|"preview_section_sheet"|"effect_gallery"|"sequence_play"|"sequence_seek"),"openWorldHint":matches!(name,"sequence_play"|"sequence_seek")}})).collect()
+    entries.into_iter().map(|(name,description,properties,required,read_only)|(name,video_failures::described(name,unlit::described(name,description)),properties,required,read_only)).map(|(name,description,properties,required,read_only)|json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":matches!(name,"effect_delete"|"effects_batch"|"section_rebuild"|"sequence_version_restore"|"marks_collection_delete"|"motif_delete"|"sequence_clear"|"sequence_close"|"layer_delete"|"sequence_save"|"sequence_export_fseq"|"library_discard"|"library_export_fseq"|"preview_frame"|"preview_video"|"preview_sheet"|"preview_section_sheet"|"effect_gallery"|"sequence_play"|"sequence_seek"),"openWorldHint":matches!(name,"sequence_play"|"sequence_seek")}})).collect()
 }
 
 /// How long one `sequence_render` call waits. The render itself isn't stopped.
@@ -2256,7 +2258,7 @@ fn finish_render(core: &AppCore, a: &Value, limit: Duration) -> Result<Value, St
             let mut s = shared.lock();
             match s.poll_renders() {
                 RenderWait::Finished => {
-                    return Ok(json!({"effects":s.effect_count(),"rendered":s.effects().filter(|e|e.is_rendered()).count(),"scheduleEntries":s.schedule().entry_count()}));
+                    return Ok(video_failures::warn(&s, json!({"effects":s.effect_count(),"rendered":s.effects().filter(|e|e.is_rendered()).count(),"scheduleEntries":s.schedule().entry_count()})));
                 }
                 RenderWait::Closed => return Err(closed()),
                 RenderWait::Waiting if Instant::now() >= deadline => {

@@ -1099,6 +1099,13 @@ impl SequenceSession {
         std::mem::take(&mut self.video_failures)
     }
 
+    // STUDIO-BEGIN dark-video: read by the MCP tools, which must leave the editor's alert its list (B203)
+    /// Why this effect's latest finished render had no video, if it hadn't. Reading it changes nothing.
+    pub(crate) fn studio_dark_video(&self, entry: &EffectEntry) -> Option<vixen_video::cache::StudioDarkVideo> {
+        self.shared.video_cache.as_ref().filter(|_| entry.is_rendered())?.studio_dark(entry.node.instance_id)
+    }
+    // STUDIO-END dark-video
+
     /// Messages about effects that failed to render, and media that failed to load.
     pub fn take_problems(&self) -> Vec<String> {
         std::mem::take(&mut *self.problems.lock())
@@ -1377,6 +1384,7 @@ fn spawn_render_worker(
                         if cancel.load(Ordering::Relaxed) {
                             return None;
                         }
+                        if let Some(cache) = &shared.video_cache { cache.studio_render_started(task.instance_id); } // STUDIO: B203
                         let mut video_metadata = None;
                         if task.refresh_video_metadata && !task.params.string("FileName").is_empty() {
                             match video_metadata::read(&task.params, shared.module_data_root.as_deref(), &cancel) {
@@ -1388,6 +1396,7 @@ fn spawn_render_worker(
                                     if cancel.load(Ordering::Relaxed) { return None; }
                                     counters.failed.fetch_add(1, Ordering::Relaxed);
                                     problems.lock().push(message);
+                                    if let Some(cache) = &shared.video_cache { cache.studio_note_dark(task.instance_id, vixen_video::cache::StudioDarkVideo::Unreadable); } // STUDIO: B203
                                     return Some(RenderResult { id: task.id, generation: task.generation,
                                         intents: Arc::new(EffectIntents::new()), video_metadata: None });
                                 }

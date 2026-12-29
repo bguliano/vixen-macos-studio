@@ -555,12 +555,18 @@ pub fn is_query(name: &str) -> bool {
 pub fn query(core: &AppCore, name: &str, args: &Value) -> Result<Value, String> {
     let tool = query_tools().into_iter().find(|t| t["name"] == name).ok_or("Unknown tool")?;
     crate::studio_schema::arguments(&tool["inputSchema"], args)?;
-    match name {
+    let result = match name {
         "preview3d_list" => Ok(list(core)),
         "preview3d_get" => describe(core, args["sceneId"].as_str().unwrap_or("")),
         "preview3d_video" => video::execute(core, args),
         _ => frame::execute(core, args),
-    }
+    }?;
+    // Closed since: the picture still stands.
+    let Some(shared) = args["sequenceId"].as_str().and_then(|id| id.parse().ok()).and_then(|id| crate::studio_sequence::find(core, id).ok()) else {
+        return Ok(result);
+    };
+    let session = shared.lock();
+    Ok(crate::studio_sequence::video_failures::warn(&session, result))
 }
 
 pub fn list(core: &AppCore) -> Value {
@@ -690,7 +696,7 @@ pub fn query_tools() -> Vec<Value> {
     ]
     .into_iter()
     .map(|(name, description, properties, required, read_only)| {
-        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":false}})
+        json!({"name":name,"description":crate::studio_sequence::video_failures::described(name,description.into()),"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":false}})
     })
     .collect()
 }

@@ -213,6 +213,14 @@ impl Video<'_> {
         scale_curve_to_value(self.y_offset_curve.get_value(pos), 100.0, -100.0).round_ties_even() as i32
     }
 
+    // STUDIO-BEGIN dark-video-unreadable: tells agents the effect is dark for want of a readable video (B203)
+    fn studio_note_unreadable(&self) {
+        if let Some(cache) = self.cache.filter(|_| !self.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
+            cache.session.studio_note_dark(cache.instance, vixen_video::cache::StudioDarkVideo::Unreadable);
+        }
+    }
+    // STUDIO-END dark-video-unreadable
+
     /// `GetNewImageSize`, using the video's own size.
     fn new_image_size(&self, video: (i32, i32), max_w: i32, max_h: i32) -> (i32, i32) {
         let ratio_x = max_w as f64 / video.0 as f64;
@@ -234,7 +242,7 @@ impl Video<'_> {
         self.video_file_detected = false;
         let (buffer_wi, buffer_ht) = (info.buffer_wi(), info.buffer_ht());
         let fps = 1000.0 / info.frame_time as f64;
-        let Some(video) = video_info_cancelable(path, self.cancel) else { return };
+        let Some(video) = video_info_cancelable(path, self.cancel) else { return self.studio_note_unreadable() }; // STUDIO: B203
         if video.width <= 0 || video.height <= 0 {
             return;
         }
@@ -606,7 +614,7 @@ impl PixelEffect for Video<'_> {
         let Some(dir) = &self.module_dir else { return };
         let path = dir.join(&self.file_name);
         if !path.exists() {
-            return;
+            return self.studio_note_unreadable(); // STUDIO: B203
         }
         self.process_movie(&path, info);
         if self.video_file_detected {

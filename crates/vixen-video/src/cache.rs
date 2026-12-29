@@ -88,6 +88,7 @@ impl VideoCache {
             known: Mutex::new(HashSet::new()),
             sizes: Mutex::new(HashMap::new()),
             failures: Mutex::new(Vec::new()),
+            studio_dark: Mutex::new(HashMap::new()), // STUDIO: B203
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.shutting_down {
@@ -187,7 +188,31 @@ pub struct CacheSession {
     known: Mutex<HashSet<Uuid>>,
     sizes: Mutex<HashMap<Uuid, u64>>,
     failures: Mutex<Vec<CacheFailure>>,
+    studio_dark: Mutex<HashMap<Uuid, StudioDarkVideo>>, // STUDIO: B203
 }
+// STUDIO-BEGIN dark-videos: which effects' latest render had no video, for agents to read without draining the editor alert's list (B203)
+/// Why an effect's video is dark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StudioDarkVideo {
+    /// Its conversion to this file type produced no frames.
+    NoFrames(String),
+    /// It's missing, or its size and length couldn't be read, so it was never converted.
+    Unreadable,
+}
+impl CacheSession {
+    /// A render of this effect is starting, so what the last one found no longer counts.
+    pub fn studio_render_started(&self, instance: Uuid) {
+        self.studio_dark.lock().unwrap_or_else(|e| e.into_inner()).remove(&instance);
+    }
+    pub fn studio_note_dark(&self, instance: Uuid, why: StudioDarkVideo) {
+        self.studio_dark.lock().unwrap_or_else(|e| e.into_inner()).insert(instance, why);
+    }
+    /// Why the effect's latest render had no video, if it hadn't.
+    pub fn studio_dark(&self, instance: Uuid) -> Option<StudioDarkVideo> {
+        self.studio_dark.lock().unwrap_or_else(|e| e.into_inner()).get(&instance).cloned()
+    }
+}
+// STUDIO-END dark-videos
 /// A conversion that produced no frames, so its effect stays dark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheFailure {
@@ -224,6 +249,7 @@ impl CacheSession {
                 video: path.to_path_buf(),
                 file_type: self.cache.options().file_type,
             };
+            self.studio_note_dark(instance, StudioDarkVideo::NoFrames(failure.file_type.clone())); // STUDIO: B203
             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
             if !failures.contains(&failure) {
                 failures.push(failure);
