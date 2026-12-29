@@ -124,7 +124,8 @@ def main():
                                        "scope": "Historical baseline only; current release evidence is recorded separately in currentNativeCheckpoint."}}
     reused = reusable_support(args.reuse_support.resolve()) if args.reuse_support else None
     out.mkdir(parents=True)
-    shutil.copytree(app, out / "Vixen.app")
+    # Sparkle.framework is only valid to codesign with its symlinks kept.
+    shutil.copytree(app, out / "Vixen.app", symlinks=True)
     assert digest(out / "Vixen.app/Contents/MacOS/Vixen") == expected
     shutil.copytree(REPO / "app/Resources", out / "app/Resources")
     shutil.copyfile(REPO / "Cargo.toml", out / "Cargo.toml")

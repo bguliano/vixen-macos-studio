@@ -51,7 +51,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="Vixen relocation ü ", dir="/private/tmp") as folder:
         folder = Path(folder)
         moved = folder / "Moved Apps" / "Vixen ü.app"
-        shutil.copytree(app, moved)
+        # Sparkle.framework is only valid to codesign with its symlinks kept.
+        shutil.copytree(app, moved, symlinks=True)
         moved_executable = moved / "Contents/MacOS/Vixen"
         moved_sha256 = hashlib.sha256(moved_executable.read_bytes()).hexdigest()
         assert moved_sha256 == source_sha256, "Relocated executable differs from source"
