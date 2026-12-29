@@ -91,7 +91,7 @@ Status of every entry in `docs/spec/display-setup.md`, the register of deliberat
 | F75 | Drop refusals | done | `rs/elements.rs` `can_drop_rows` | Rust: a true ancestor test (register) |
 | F153 | Dragging between the trees | done | `OutlineView.validateDrop` answers only the drag its own tree started | Code |
 | F76 | Add row | done | `ControllersPanel` | Harness |
-| F77 | Add Controller | done | `SetupModel.addController`, `rs/controllers.rs` `add_controller` | Harness: name and count prompts, only the new controller selected. It starts at OK, when the engine runs it |
+| F77 | Add Controller | done | `SetupModel.addController`, `rs/controllers.rs` `add_controller` | Harness: name and count prompts, only the new controller selected, also when outputs were selected and hidden by a collapse; a ⇧ range starts from it (VIX-4033). It starts at OK, when the engine runs it |
 | F78 | Move up / down | done | `rs/controllers.rs` `move_controllers` | Harness (register) |
 | F79 | Drag to reorder | done | `rs/controllers.rs` `drop_controllers` | Harness through the drop call (register: no device restarts) |
 | F80 | Controller tree rows | done | `rs/controllers.rs` `controller_rows`, pages over 5,000 outputs | Harness; pages on the synthetic display |
