@@ -32,13 +32,13 @@ The results include `result.json`, three workflow logs, screenshots and private 
 
 ## What runs
 
-The three workflows cover 164 native harness steps:
+The three workflows run native harness steps. `result.json` records how many each one ran (`nativeSteps` in `checks`) and their total:
 
-- Relocated startup, resources and legacy WMA waveform: 26 steps. A separate native-launch-helper check verifies its private process handshake, Stop and descendant cleanup.
-- Two-editor playback ownership, pause and resume: 47 steps.
-- Video selection, MOV/AVI rendering, metadata, Save/reopen and retained cache: 91 steps.
+- Relocated startup, resources and legacy WMA waveform. A separate native-launch-helper check verifies its private process handshake, Stop and descendant cleanup.
+- Two-editor playback ownership, pause and resume.
+- Video selection, MOV/AVI rendering, metadata, Save/reopen and retained cache.
 
-The startup 26 steps are included in 164, not added again. These are muted offscreen app workflows, not physical keyboard/mouse tests.
+These are muted offscreen app workflows, not physical keyboard/mouse tests.
 
 The runner copies the app into its results folder and gives that copy a unique Cocoa preference identifier. It verifies that the identifier/signature changes leave executable code/data identical. Every Vixen launch uses private Rust settings, a disposable profile and muted output. The web listener and external update transport are suppressed. No original show, audio output, controller or external device is used. Media/cache paths are resolved on the destination.
 

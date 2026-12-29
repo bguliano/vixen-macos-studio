@@ -21,6 +21,16 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def native_steps(result_path):
+    """Count the harness steps a finished check recorded: raw harness rows, or its own summary."""
+    result = json.loads(result_path.read_text())
+    if isinstance(result, list):
+        return len(result)
+    if "runs" in result:
+        return sum(run["steps"] for run in result["runs"].values())
+    return result["steps"] + result.get("mediaFallback", {}).get("steps", 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="Fresh results directory outside this immutable pack")
@@ -70,7 +80,8 @@ def main():
         with (out / (name + ".log")).open("w") as log:
             subprocess.run([sys.executable, str(pack / "scripts" / script), "--app", str(app), *map(str, arguments)],
                            cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
-        report["checks"].append({"name": name, "passed": True, "log": name + ".log"})
+        report["checks"].append({"name": name, "passed": True, "log": name + ".log",
+                                 "nativeSteps": native_steps(work / name / "result.json")})
         publish()
     try:
         private = prepare(pack / "Vixen.app", work / "private-app", output_root=work)
@@ -94,7 +105,8 @@ def main():
             assert digest(pack / name) == expected, f"Verification modified packaged input: {name}"
             if "fileModes" in manifest:
                 assert stat.S_IMODE((pack / name).stat().st_mode) == manifest["fileModes"][name], f"Verification changed packaged permissions: {name}"
-        report.update(passed=True, minimumOSVerified=args.require_macos26, nativeSteps=164,
+        report.update(passed=True, minimumOSVerified=args.require_macos26,
+                      nativeSteps=sum(check["nativeSteps"] for check in report["checks"]),
                       inputsUnchanged=True, hostSmokeOnly=not args.require_macos26)
         publish()
         print(json.dumps({"passed": True, "minimumOSVerified": report["minimumOSVerified"], "out": str(out)}))
