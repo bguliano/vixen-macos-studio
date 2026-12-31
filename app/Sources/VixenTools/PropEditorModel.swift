@@ -255,8 +255,8 @@ final class PropEditorModel {
         if let window { return await withCheckedContinuation { continuation in alert.beginSheetModal(for: window) { continuation.resume(returning: $0) } } }
         return alert.runModal()
     }
-    func tell(_ title: String, _ text: String) async {
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = text; alert.addButton(withTitle: "OK"); _ = await show(alert)
+    func tell(_ title: String, _ text: String, style: NSAlert.Style = .warning) async {
+        let alert = NSAlert(); alert.alertStyle = style; alert.messageText = title; alert.informativeText = text; alert.addButton(withTitle: "OK"); _ = await show(alert)
     }
     func prompt(_ text: String, title: String, initial: String, validator: ((String) -> Bool)? = nil) async -> String? {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = text

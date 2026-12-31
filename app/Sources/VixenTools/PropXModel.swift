@@ -40,7 +40,7 @@ extension PropEditorModel {
             }
         } catch {
             busy = false
-            await tell("Model import error", error.userMessage)
+            await tell("Model import error", error.userMessage, style: .critical)
         }
     }
     func importXModel(source: PropModelSource, index: UInt32) async {
@@ -61,7 +61,7 @@ extension PropEditorModel {
             busy = false
         } catch {
             busy = false
-            await tell("Model import error", error.userMessage)
+            await tell("Model import error", error.userMessage, style: .critical)
         }
     }
 }
