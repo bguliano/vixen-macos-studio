@@ -149,7 +149,9 @@ command, edits are live with Undo, and each change is verified with harness runs
    are selected. MCP `controller_overview`. Harness: `scripts/ui/studio-controllers.json` with
    `scripts/check_studio_controllers.py`. Adding a controller selects only the new one (upstream VIX-4033), also between
    controllers of one type and size: `scripts/ui/studio-controllers-add.json` with
-   `scripts/check_studio_controllers_add.py`.
+   `scripts/check_studio_controllers_add.py`. The Add menu's Intelligent Fixture opens its wizard from the section too;
+   while it's open, Undo waits and leaving the section asks before cancelling it:
+   `scripts/ui/studio-display-fixture-wizard.json` with `scripts/check_studio_display_fixture_wizard.py`.
 4. **Sequences library**: real modified times, rendered/unsaved/missing-audio badges, "New Sequence from Audio…" by
    dropping an MP3, a context menu (Reveal, Duplicate, Export FSEQ).
    *Done:* the Sequences section's rows carry badges (`StudioSequenceLibrary.swift`, `studio_library.rs`): Unsaved

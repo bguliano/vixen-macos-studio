@@ -62,11 +62,22 @@ public struct SetupScene: Scene {
 
 enum SetupWindows {
     static let fixtureWizard = "setup-fixture-wizard"
+    // STUDIO-BEGIN setup-wizard-leave: leaving the Display section would take the wizard's working copy, so it asks as the close box does
+    /// False while the wizard is still open: its window comes forward, asking whether to cancel it.
+    @MainActor
+    static func fixtureWizardMayClose(_ setup: SetupModel) -> Bool {
+        guard setup.fixtureWizard != nil, let window = FixtureWizardCloseGuard.window,
+              window.delegate?.windowShouldClose?(window) == false else { return true }
+        window.makeKeyAndOrderFront(nil)
+        return false
+    }
+    // STUDIO-END setup-wizard-leave
 }
 
 /// Gives the model what it needs to open and close the wizard's window, and registers the test hooks when a script is running.
-private struct SetupWindowOpeners: View {
+struct SetupWindowOpeners: View { // STUDIO: not private, the show window's Display pane uses it too
     let model: SetupModel
+    var installsHooks = true // STUDIO: the pane installs its own when it registers
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -87,7 +98,7 @@ private struct SetupWindowOpeners: View {
                         }
                     }
                 }
-                if UITestHarness.isActive {
+                if installsHooks, UITestHarness.isActive { // STUDIO: not twice
                     SetupTestHooks.install(model: model)
                 }
             }

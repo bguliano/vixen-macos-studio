@@ -37,6 +37,8 @@ struct StudioDisplaySetupPane: View {
             }
         }
         .background(StudioPaneWindowReader())
+        // The Intelligent Fixture wizard has a window of its own, which only a view can open.
+        .background(SetupWindowOpeners(model: model, installsHooks: false))
         .onAppear {
             live.paneVisible = true
             // The Previews pane had the window's undo stack; rebuild this pane's steps on the next tick.
@@ -83,12 +85,12 @@ struct StudioDisplaySetupPane: View {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
             .help(live.undoLabel.map { "Undo \($0)" } ?? "Nothing to undo")
-            .disabled(live.undoLabel == nil || live.blocked != nil || live.working)
+            .disabled(live.undoLabel == nil || live.blocked != nil || live.working || model.fixtureWizard != nil)
             Button { live.redo(model: model, app: app) } label: {
                 Label("Redo", systemImage: "arrow.uturn.forward")
             }
             .help(live.redoLabel.map { "Redo \($0)" } ?? "Nothing to redo")
-            .disabled(live.redoLabel == nil || live.blocked != nil || live.working)
+            .disabled(live.redoLabel == nil || live.blocked != nil || live.working || model.fixtureWizard != nil)
             Button("Help") { model.help() }
         }
         .labelStyle(.titleAndIcon)
@@ -229,6 +231,7 @@ final class StudioDisplayLive {
         commission = testCommission ?? test.flatMap { try? JSONDecoder().decode(StudioCommissionStatus.self, from: Data($0.utf8)) }
         // A template's elements, colour handling and preview shape publish together, as one undo step.
         guard !working, !model.addingFromTemplate else { return }
+        if notice == Self.wizardOpenNotice { notice = nil }
         // A setup sheet applies as it's used (B9); everything done while it's open is one step, named for it.
         if case .dialog(let request, _) = model.sheet?.kind {
             heldSheet = Self.stepName(request)
@@ -307,7 +310,7 @@ final class StudioDisplayLive {
 
     private func reload(model: SetupModel) {
         // A prompt or a long edit still needs the working copy it started with; try again on the next tick.
-        guard model.sheet == nil, model.alert == nil, !model.isBusy else { return }
+        guard model.sheet == nil, model.alert == nil, model.fixtureWizard == nil, !model.isBusy else { return }
         model.studioCloseLive()
         model.studioOpenLive()
     }
@@ -390,7 +393,21 @@ final class StudioDisplayLive {
         }
     }
 
+    private static let wizardOpenNotice = "Finish or cancel the Intelligent Fixture wizard first."
+
+    /// Undo and the display commands end with a fresh working copy, which would close an open wizard and lose its answers.
+    private func wizardIsOpen(_ model: SetupModel) -> Bool {
+        guard model.fixtureWizard != nil else { return false }
+        notice = Self.wizardOpenNotice
+        return true
+    }
+
     private func step(undo: Bool, model: SetupModel, app: AppModel) {
+        guard !wizardIsOpen(model) else {
+            // The window's undo stack has already moved; the next look at the history rebuilds it.
+            history = ""
+            return
+        }
         guard let core = app.core, !working, blocked == nil else { return }
         Task {
             // An edit made in the last half second goes first, so Undo takes back what's on screen.
@@ -423,6 +440,7 @@ final class StudioDisplayLive {
     /// edit made in the last half second publishes first; the command is then one step on the shared history, and the
     /// working copy reloads to show it.
     func perform(command: String, arguments: [String: Any], model: SetupModel, app: AppModel, label: String? = nil) {
+        guard !wizardIsOpen(model) else { return }
         guard let core = app.core, !working, blocked == nil,
               let data = try? JSONSerialization.data(withJSONObject: arguments),
               let json = String(data: data, encoding: .utf8) else { return }
@@ -572,6 +590,9 @@ extension SetupModel {
         StudioDisplayPane.make = { controllers in AnyView(StudioDisplaySetupPane(model: model, controllers: controllers).environment(app)) }
         StudioDisplayPane.confirmLeave = { [weak model] in
             guard let model else { return true }
+            // A Finish already running still adds its elements.
+            while model.fixtureWizard?.isFinishing == true { try? await Task.sleep(for: .milliseconds(20)) }
+            guard SetupWindows.fixtureWizardMayClose(model) else { return false }
             await StudioDisplayLive.shared.flush(model: model, app: app)
             model.studioCloseLive()
             return true

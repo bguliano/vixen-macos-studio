@@ -739,6 +739,10 @@
   "file": "app/Sources/VixenSetup/SetupScene.swift",
   "hash": "bcab80b9586a49f9"
  },
+ "block:setup-wizard-leave": {
+  "file": "app/Sources/VixenSetup/SetupScene.swift",
+  "hash": "7d8bf9eebfa97941"
+ },
  "block:shared-sequence-wrapper": {
   "file": "crates/vixen-ffi/src/sequence.rs",
   "hash": "4c20c38ec9352f9e"
@@ -1938,6 +1942,18 @@
  "line:app/Sources/VixenSetup/SetupScene.swift:56cceaeeda81458f": {
   "file": "app/Sources/VixenSetup/SetupScene.swift",
   "hash": "56cceaeeda81458f"
+ },
+ "line:app/Sources/VixenSetup/SetupScene.swift:ac7b411db7b5dfea": {
+  "file": "app/Sources/VixenSetup/SetupScene.swift",
+  "hash": "ac7b411db7b5dfea"
+ },
+ "line:app/Sources/VixenSetup/SetupScene.swift:cc5e70dcca541aa8": {
+  "file": "app/Sources/VixenSetup/SetupScene.swift",
+  "hash": "cc5e70dcca541aa8"
+ },
+ "line:app/Sources/VixenSetup/SetupScene.swift:e097914ac3f1aca9": {
+  "file": "app/Sources/VixenSetup/SetupScene.swift",
+  "hash": "e097914ac3f1aca9"
  },
  "line:app/Sources/VixenSetup/SetupScene.swift:e87f61f00d5a4379": {
   "file": "app/Sources/VixenSetup/SetupScene.swift",
