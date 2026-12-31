@@ -26,6 +26,7 @@ final class FixtureWizardModel {
     var showsCurveEditor = false
     var editor: FixtureEditorModel?
     var confirmOverwrite = false
+    var confirmCancel = false
 
     init(session: DisplaySetupSession, completion: @escaping (SetupEditResult?) -> Void) {
         self.session = session
@@ -51,7 +52,8 @@ final class FixtureWizardModel {
                 let current = self.state ?? state
                 let info: [String: Any] = ["name": current.profileName, "manufacturer": current.manufacturer,
                     "page": String(describing: current.page), "existing": current.selectExisting,
-                    "canFinish": current.canFinish, "confirmOverwrite": self.confirmOverwrite, "done": self.isDone]
+                    "canFinish": current.canFinish, "confirmOverwrite": self.confirmOverwrite,
+                    "confirmCancel": self.confirmCancel, "done": self.isDone]
                 guard let data = try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]),
                       let text = String(data: data, encoding: .utf8) else { return "FAIL serialization" }
                 return text
@@ -118,11 +120,27 @@ final class FixtureWizardModel {
         }
     }
 
+    /// The Cancel button. Orc.Wizard always asks first, whatever has been entered.
     func cancel() {
+        guard !isFinishing, !isDone else { return }
+        confirmCancel = true
+    }
+
+    /// The user agreed to lose the answers.
+    func cancelConfirmed() {
+        confirmCancel = false
         done(nil)
     }
 
-    /// The close box. A Finish already running still reports what it made.
+    /// The close box and ⌘W, which ask as Cancel does (Orc's `WizardViewModel.CancelAsync`). Nothing is lost before the wizard has loaded or once it's done,
+    /// and a Finish already running carries on without its window.
+    func windowShouldClose() -> Bool {
+        guard state != nil, !isFinishing, !isDone else { return true }
+        cancel()
+        return false
+    }
+
+    /// The window has gone. A Finish already running still reports what it made.
     func windowClosed() {
         if !isFinishing {
             done(nil)

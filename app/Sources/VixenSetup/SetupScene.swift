@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VixenBridge
 import VixenKit
@@ -75,7 +76,17 @@ private struct SetupWindowOpeners: View {
             .onAppear {
                 model.openWizardWindow = { openWindow(id: SetupWindows.fixtureWizard) }
                 model.openSetupWindow = { openWindow(id: WindowID.displaySetup) }
-                model.dismissWizardWindow = { dismissWindow(id: SetupWindows.fixtureWizard) }
+                model.dismissWizardWindow = { [weak model] in
+                    Task {
+                        // SwiftUI ignores a dismissal while the alert that confirmed it is still on the window.
+                        for _ in 0..<100 where FixtureWizardCloseGuard.window?.attachedSheet != nil {
+                            try? await Task.sleep(for: .milliseconds(20))
+                        }
+                        if model?.fixtureWizard == nil {
+                            dismissWindow(id: SetupWindows.fixtureWizard)
+                        }
+                    }
+                }
                 if UITestHarness.isActive {
                     SetupTestHooks.install(model: model)
                 }
@@ -83,7 +94,7 @@ private struct SetupWindowOpeners: View {
     }
 }
 
-/// The wizard while it's running. The close box counts as Cancel.
+/// The wizard while it's running. The close box counts as Cancel, so it asks first.
 private struct FixtureWizardWindowContent: View {
     let setup: SetupModel
 
@@ -96,6 +107,81 @@ private struct FixtureWizardWindowContent: View {
                 Color.clear
                     .frame(width: 1, height: 1)
             }
+        }
+        .background(FixtureWizardCloseGuard(setup: setup))
+    }
+}
+
+/// Sits in the wizard window's delegate's way for one question: may it close? It hands the window back when its content goes.
+private struct FixtureWizardCloseGuard: NSViewRepresentable {
+    let setup: SetupModel
+
+    static var window: NSWindow? {
+        NSApp.windows.first { $0.delegate is CloseDelegate }
+    }
+
+    final class Marker: NSView {
+        var onWindow: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                onWindow?(window)
+            }
+        }
+    }
+
+    final class CloseDelegate: NSObject, NSWindowDelegate {
+        nonisolated(unsafe) private(set) weak var original: NSWindowDelegate?
+        let setup: SetupModel
+
+        init(original: NSWindowDelegate?, setup: SetupModel) {
+            self.original = original
+            self.setup = setup
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            guard let wizard = setup.fixtureWizard else { return true }
+            // A sheet, such as the curve editor, has to be answered first.
+            return sender.attachedSheet == nil && wizard.windowShouldClose()
+        }
+
+        nonisolated override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || original?.responds(to: selector) == true
+        }
+
+        nonisolated override func forwardingTarget(for selector: Selector!) -> Any? {
+            original
+        }
+    }
+
+    final class Coordinator {
+        weak var window: NSWindow?
+        var delegate: CloseDelegate?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> Marker {
+        let marker = Marker()
+        let coordinator = context.coordinator
+        marker.onWindow = { [setup] window in
+            guard !(window.delegate is CloseDelegate) else { return }
+            let delegate = CloseDelegate(original: window.delegate, setup: setup)
+            coordinator.window = window
+            coordinator.delegate = delegate
+            window.delegate = delegate
+        }
+        return marker
+    }
+
+    func updateNSView(_ marker: Marker, context: Context) {}
+
+    static func dismantleNSView(_ marker: Marker, coordinator: Coordinator) {
+        if let delegate = coordinator.delegate, coordinator.window?.delegate === delegate {
+            coordinator.window?.delegate = delegate.original
         }
     }
 }

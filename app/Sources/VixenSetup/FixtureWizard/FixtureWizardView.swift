@@ -60,6 +60,12 @@ struct FixtureWizardView: View {
         } message: {
             Text("A profile with this name already exists. Finishing will replace its saved definition.")
         }
+        .alert("Intelligent Fixture Wizard", isPresented: Binding(get: { model.confirmCancel }, set: { model.confirmCancel = $0 })) {
+            Button("Cancel Wizard", role: .destructive) { model.cancelConfirmed() }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("Are you sure you want to cancel the wizard?")
+        }
         .alert(
             model.alert?.title ?? "",
             isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })
