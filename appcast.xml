@@ -6,6 +6,16 @@
     <description>Vixen Studio updates (unofficial alphas)</description>
     <language>en</language>
     <item>
+      <title>Vixen Studio 3.13.4 alpha 27</title>
+      <pubDate>Fri, 01 Jan 2027 18:11:34 GMT</pubDate>
+      <sparkle:version>9179</sparkle:version>
+      <sparkle:shortVersionString>3.13.4 alpha 27</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/bguliano/vixen-macos-studio/releases/tag/v3.13.4-studio-alpha.27</sparkle:fullReleaseNotesLink>
+      <description>&lt;h3&gt;Changes&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Backlog B231: Open the Intelligent Fixture wizard from the Display section (cfa683c10)&lt;/li&gt;&lt;li&gt;Backlog B228: Ask before cancelling the Intelligent Fixture wizard (b044f7c97)&lt;/li&gt;&lt;li&gt;Upstream VIX-4079: Show the xModel import error as an error (db013d23d)&lt;/li&gt;&lt;li&gt;VIX-4079 Record Milestone 6 in the plan (c6657d71f)&lt;/li&gt;&lt;li&gt;VIX-4079 Size shared message dialog like the originals (3b1de0368)&lt;/li&gt;&lt;li&gt;VIX-4079 Pin System.Drawing.Common and System.IO.Ports to 10.0 (aae91b963)&lt;/li&gt;&lt;li&gt;VIX-4079 Remove Orchestra and Windows API Code Pack (4c47576c8)&lt;/li&gt;&lt;li&gt;VIX-4079 Add shared WPF message dialog (fc1bac7d7)&lt;/li&gt;&lt;li&gt;VIX-4079 Add tests for the shared message dialog (9b714ac63)&lt;/li&gt;&lt;li&gt;VIX-4079 Initial plan and issue update (5930ba84f)&lt;/li&gt;&lt;/ul&gt;</description>
+      <enclosure url="https://github.com/bguliano/vixen-macos-studio/releases/download/v3.13.4-studio-alpha.27/Vixen-Studio-3.13.4-studio-alpha.27.zip" sparkle:edSignature="qCBFli6xRDKIgY6wyTBKX9oM00G04oMIqLrg2F5h52O/aSXSAbFK0DoUU1DE0OYumdwxu9NYftnki2WaZpkeBg==" length="53136575" type="application/octet-stream" />
+    </item>
+    <item>
       <title>Vixen Studio 3.13.4 alpha 26</title>
       <pubDate>Thu, 31 Dec 2026 02:13:03 GMT</pubDate>
       <sparkle:version>9165</sparkle:version>
